@@ -1,0 +1,12 @@
+name: ExpertBridgeAnimationExample
+version: ${bridgeVersion}
+main: dev.expertbridge.animationexample.AnimationExample
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgeanimation:
+    permission: expertbridge.example.animation
+    usage: /bridgeanimation <setup|pose|clip|ticks|scene|preview|markers|pause|seek|resume|starve|stop|clear|status> [viewer]
+permissions:
+  expertbridge.example.animation:
+    default: op

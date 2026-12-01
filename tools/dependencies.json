@@ -1,0 +1,47 @@
+[
+  {
+    "file": "adventure-api-4.26.1.jar",
+    "url": "https://repo.maven.apache.org/maven2/net/kyori/adventure-api/4.26.1/adventure-api-4.26.1.jar",
+    "sha256": "551e536b9ea868f30e72c7900a309b35124ee7d4889fa3b3aed0910299751a26"
+  },
+  {
+    "file": "adventure-key-4.26.1.jar",
+    "url": "https://repo.maven.apache.org/maven2/net/kyori/adventure-key/4.26.1/adventure-key-4.26.1.jar",
+    "sha256": "eec172d63db77b40eb7abeeb25f65eedea89bd30264d057b68b12fecb731be5e"
+  },
+  {
+    "file": "annotations-26.0.2.jar",
+    "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/26.0.2/annotations-26.0.2.jar",
+    "sha256": "2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297"
+  },
+  {
+    "file": "examination-api-1.3.0.jar",
+    "url": "https://repo.maven.apache.org/maven2/net/kyori/examination-api/1.3.0/examination-api-1.3.0.jar",
+    "sha256": "c9237ffecb05428f6eff86216246ac70ce0b47b04c08ea7ca35020fde57f8492"
+  },
+  {
+    "file": "examination-string-1.3.0.jar",
+    "url": "https://repo.maven.apache.org/maven2/net/kyori/examination-string/1.3.0/examination-string-1.3.0.jar",
+    "sha256": "7d01fc25a4bb3af0e1662685455f4541fbf4626216ea5846e455c1491e156b8c"
+  },
+  {
+    "file": "guice-7.0.0.jar",
+    "url": "https://repo.maven.apache.org/maven2/com/google/inject/guice/7.0.0/guice-7.0.0.jar",
+    "sha256": "de5b0e359bd7b03ca42806b368846efd95484380fe05ae2a4ea71bc338c59c00"
+  },
+  {
+    "file": "slf4j-api-2.0.17.jar",
+    "url": "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar",
+    "sha256": "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832"
+  },
+  {
+    "file": "spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar",
+    "url": "https://hub.spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/1.21.11-R0.1-SNAPSHOT/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar",
+    "sha256": "ef11cf3f570a0dd0bd556dea59ca9314f814a4c3d41b2b1304cecb8897a8c18b"
+  },
+  {
+    "file": "velocity-api-3.4.0-20260121.190037-118.jar",
+    "url": "https://repo.papermc.io/repository/maven-public/com/velocitypowered/velocity-api/3.4.0-SNAPSHOT/velocity-api-3.4.0-20260121.190037-118.jar",
+    "sha256": "4c6317e73f8194383c77313e7eb4ae27941681718680ceb77b3c092b0b6713d4"
+  }
+]

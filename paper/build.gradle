@@ -1,0 +1,16 @@
+repositories { maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' } }
+dependencies { implementation project(':core'); compileOnly files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
+base { archivesName='expertbridge-paper' }
+jar { from project(':api').sourceSets.main.output; from project(':core').sourceSets.main.output }
+
+// Only the bundled Paper default is templated; existing server configs are untouched.
+// A dedicated token avoids evaluating unrelated ${...} or other YAML placeholders.
+// 2.0.3 is server-only; recommend the client release that is already available.
+def recommendedClientVersion = '2.0.1'
+tasks.named('processResources', org.gradle.language.jvm.tasks.ProcessResources) {
+    inputs.property('recommendedBridgeVersion', recommendedClientVersion)
+    filesMatching('config.yml') {
+        filter(org.apache.tools.ant.filters.ReplaceTokens,
+                tokens: [bridgeRecommendedVersion: recommendedClientVersion])
+    }
+}

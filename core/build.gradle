@@ -1,0 +1,2 @@
+dependencies { api project(':api') }
+base { archivesName='expertbridge-core' }

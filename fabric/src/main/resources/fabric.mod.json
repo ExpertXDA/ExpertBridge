@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "expertbridge",
+  "version": "${bridgeVersion}",
+  "name": "ExpertBridge",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.expertbridge.fabric.FabricBridge"
+    ],
+    "client": [
+      "dev.expertbridge.fabric.FabricClient"
+    ]
+  },
+  "mixins": [
+    "expertbridge.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.2",
+    "fabric-api": "*",
+    "minecraft": "1.21.11",
+    "java": ">=21"
+  },
+  "license": "All-Rights-Reserved"
+}

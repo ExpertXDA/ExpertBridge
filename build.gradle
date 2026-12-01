@@ -1,0 +1,48 @@
+plugins {
+    id 'fabric-loom' version '1.14.10' apply false
+    id 'net.neoforged.moddev' version '2.0.148' apply false
+}
+
+apply from: 'gradle/windows-test-classpath.gradle'
+
+allprojects {
+    group = 'dev.expertbridge'
+    version = '2.1.0-dev.6'
+    repositories { mavenCentral() }
+}
+
+subprojects {
+    apply plugin: 'java-library'
+
+    // Keep module artifact paths stable for the local launchers and consumers.
+    layout.buildDirectory.set(rootProject.layout.projectDirectory.dir(project.name + '/build'))
+
+    java {
+        toolchain.languageVersion = JavaLanguageVersion.of(21)
+        withSourcesJar()
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 21
+    }
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+    }
+    tasks.withType(ProcessResources).configureEach {
+        inputs.property('bridgeVersion', project.version.toString())
+        filesMatching([
+            'assets/expertbridge/build.properties', 'fabric.mod.json',
+            'META-INF/mods.toml', 'META-INF/neoforge.mods.toml', 'plugin.yml', 'velocity-plugin.json'
+        ]) {
+            expand(bridgeVersion: project.version.toString())
+        }
+    }
+    dependencies {
+        testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}

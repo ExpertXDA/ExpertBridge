@@ -1,0 +1,15 @@
+name: ExpertBridge
+version: ${bridgeVersion}
+main: dev.expertbridge.paper.BridgePlugin
+api-version: '1.21.11'
+author: ExpertX_DA
+commands:
+  expertbridge:
+    description: ExpertBridge status and download links
+    usage: /expertbridge <status|download|animation|resources>
+
+
+permissions:
+  expertbridge.admin.status:
+    description: View client status, animation diagnostics and resource delivery diagnostics
+    default: op

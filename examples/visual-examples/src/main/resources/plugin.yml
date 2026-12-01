@@ -1,0 +1,13 @@
+name: ExpertBridgeVisualExamples
+version: 1.1.0-dev.2
+main: dev.expertbridge.examples.VisualExamplesPlugin
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgevisual:
+    description: Independent declarative rendering examples
+    permission: expertbridge.examples.visual
+    usage: /bridgevisual <mob player entityUUID|world player x y z|clear player>
+permissions:
+  expertbridge.examples.visual:
+    default: op

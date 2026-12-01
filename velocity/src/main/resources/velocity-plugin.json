@@ -1,0 +1,2 @@
+{"id":"expertbridge","name":"ExpertBridge","version":"${bridgeVersion}","description":"Authenticated dynamic keybind bridge","authors":["ExpertX_DA"],"main":"dev.expertbridge.velocity.VelocityBridge","dependencies":[]}
+

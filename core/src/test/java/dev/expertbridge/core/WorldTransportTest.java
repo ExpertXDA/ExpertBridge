@@ -1,0 +1,209 @@
+package dev.expertbridge.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import dev.expertbridge.api.*;
+import dev.expertbridge.api.WorldVisuals.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.Test;
+
+class WorldTransportTest {
+    @Test void replacingAProgramKeepsTheNewReceiptAndAccountsOnlyForTheCurrentDefinition() {
+        var f=new Fixture(); f.negotiate();
+        var old=program();
+        var replacement=new Program(PROGRAM,List.of(new Particle(new byte[]{4,2})),old.displays(),old.emitters());
+        assertTrue(f.world.register(old));assertTrue(f.world.prepare(VIEWER,PROGRAM));f.world.tick();
+        var first=f.complete().getFirst();f.sent.clear();
+        f.world.unregister(PROGRAM);
+        assertEquals(0L,f.world.diagnostics().get("programBytes"));
+        assertTrue(f.world.register(replacement));assertTrue(f.world.prepare(VIEWER,PROGRAM));f.world.tick();
+        var current=f.complete().getFirst();var bytes=WorldCodec.encode(replacement);
+        assertArrayEquals(bytes,WorldCodec.encode(current.value()));
+        assertEquals(WorldCodec.hash(bytes),current.hash());
+        assertEquals((long)bytes.length,f.world.diagnostics().get("programBytes"));
+        f.reply(current.ticket(),PROGRAM,current.hash(),true);
+        f.reply(first.ticket(),PROGRAM,first.hash(),true);
+        f.reply(first.ticket(),PROGRAM,first.hash(),false);
+        assertTrue(f.world.ready(VIEWER,PROGRAM));
+    }
+
+    @Test void cachedCanonicalBytesPreserveFragmentHeadersAndBodiesIncludingChunkBoundaries() {
+        for(int size:new int[]{1,WorldWire.CHUNK_BYTES,WorldWire.CHUNK_BYTES+1,WorldVisuals.MAX_FRAME_BYTES}){
+            var bytes=new byte[size];new Random(size).nextBytes(bytes);String hash=WorldCodec.hash(bytes);
+            var fragments=WorldWire.fragments(7,WorldWire.Kind.PROGRAM,bytes,hash);
+            for(int i=0;i<fragments.size();i++){
+                var fragment=fragments.get(i);
+                assertEquals(7,fragment.ticket());assertEquals(WorldWire.Kind.PROGRAM,fragment.kind());
+                assertEquals(i,fragment.index());assertEquals(fragments.size(),fragment.count());assertEquals(size,fragment.totalBytes());
+                assertEquals(hash,fragment.hash());
+                assertArrayEquals(Arrays.copyOfRange(bytes,i*WorldWire.CHUNK_BYTES,Math.min(size,(i+1)*WorldWire.CHUNK_BYTES)),fragment.bytes());
+            }
+        }
+        assertThrows(IllegalArgumentException.class,()->WorldWire.fragments(1,WorldWire.Kind.PROGRAM,new byte[0],"0".repeat(64)));
+        assertThrows(IllegalArgumentException.class,()->WorldWire.fragments(1,WorldWire.Kind.PROGRAM,new byte[WorldVisuals.MAX_FRAME_BYTES+1],"0".repeat(64)));
+    }
+    @Test void repeatedImmutableProgramIsAcceptedButConflictingDefinitionIsRejected() {
+        var f=new Fixture();var original=program();
+        assertTrue(f.world.register(original));
+        assertTrue(f.world.register(original));
+        assertEquals(1L,f.world.diagnostics().get("programEncodes"));
+        assertTrue(f.world.register(program()));
+        var changed=new Program(original.id(),List.of(new Particle(new byte[]{8})),
+                original.displays(),original.emitters());
+        assertFalse(f.world.register(changed));
+        f.world.unregister(original.id());
+        assertTrue(f.world.register(changed));
+    }
+    private static final UUID VIEWER=new UUID(12,1),SCOPE=new UUID(12,2),INSTANCE=new UUID(12,3);
+    private static final ActionId PROGRAM=new ActionId("test:world-program");
+    private static Program program() {
+        Expr index=new Expr(List.of(Term.operation(Op.INDEX)));
+        var particle=new ParticleEmitter(7,3,Expr.constant(1),Expr.constant(0),new Point(index,Expr.parameter(0),Expr.constant(0)),
+                Point.fixed(.1,.2,.3),Expr.constant(0),Expr.constant(.4));
+        Pose pose=new Pose(Point.fixed(1,2,3),Quaternion.identity(),Point.fixed(.2,.3,.4),Quaternion.identity(),true);
+        return new Program(PROGRAM,List.of(new Particle(new byte[]{1,2,3,4})),
+                List.of(new DisplayTemplate(DisplayKind.TEXT,new byte[]{9,8,7,6})),
+                List.of(particle,new DisplayEmitter(2,Expr.constant(1),Expr.constant(0),Point.fixed(0,1,0),pose),
+                        new LineEmitter(5,Expr.constant(1),Expr.constant(0),Point.fixed(0,0,0),Point.fixed(1,2,3),Expr.constant(.04),.025)));
+    }
+    private static State state(long elapsed) {
+        return new State(INSTANCE,2,PROGRAM,"minecraft:overworld",new Visuals.Vec(3,4,5),Visuals.Rotation.IDENTITY,
+                elapsed,.5,Clock.SERVER_TICKS,99,List.of(4d,8d),6000,
+                Visuals.Attachment.entity("minecraft:overworld",new UUID(4,8),Visuals.Bone.BODY_ROOT,Visuals.Vec.ZERO));
+    }
+    private static Frame frame(int parts,int metadataBytes) {
+        List<Display> displays=new ArrayList<>();for(int i=0;i<parts;i++)
+            displays.add(new Display(new UUID(0,i),new DisplayTemplate(DisplayKind.BLOCK,new byte[metadataBytes]),new Visuals.Vec(i,1,2),13,25,true));
+        return new Frame(SCOPE,1,73,"minecraft:overworld",false,List.of(new Particle(new byte[]{4,3,2,1})),displays,List.of(new UUID(0,999)),6000);
+    }
+
+    @Test void allowlistedRecordsAndOpaqueNativeOptionsRoundTripWithoutDataLossOrAliasing() {
+        for(Object source:List.of(program(),state(1400),frame(3,40))) {
+            byte[] encoded=WorldCodec.encode(source);Object decoded=WorldCodec.decode(encoded);
+            assertEquals(source.getClass(),decoded.getClass());assertArrayEquals(encoded,WorldCodec.encode(decoded));
+        }
+        byte[] source={1,2,3};var particle=new Particle(source);source[0]=9;
+        assertArrayEquals(new byte[]{1,2,3},particle.payload());byte[] exposed=particle.payload();exposed[0]=8;
+        assertArrayEquals(new byte[]{1,2,3},particle.payload());
+        Frame decoded=(Frame)WorldCodec.decode(WorldCodec.encode(frame(1,20)));
+        assertThrows(UnsupportedOperationException.class,()->decoded.displays().clear());
+        assertThrows(IllegalArgumentException.class,()->WorldCodec.encode(new Object()));
+        byte[] encoded=WorldCodec.encode(program());assertThrows(IllegalArgumentException.class,()->WorldCodec.decode(Arrays.copyOf(encoded,encoded.length+1)));
+        assertThrows(IllegalArgumentException.class,()->WorldCodec.decode(new byte[WorldVisuals.MAX_FRAME_BYTES+1]));
+    }
+
+    @Test void fragmentsCommitOnlyAfterEveryMatchingPieceAndRemainAtomicOnConflictsAndBadHashes() {
+        var source=frame(3,45_000);var pieces=WorldWire.fragments(8,WorldWire.Kind.FRAME,source);
+        assertTrue(pieces.size()>1);var assembly=new WorldAssembly();
+        assertNull(assembly.accept(pieces.getFirst(),0));assertNull(assembly.accept(pieces.getFirst(),0));
+        WorldAssembly.Completed complete=null;for(int i=pieces.size()-1;i>0;i--)complete=assembly.accept(pieces.get(i),0);
+        assertNotNull(complete);assertArrayEquals(WorldCodec.encode(source),WorldCodec.encode(complete.value()));assertEquals(0,assembly.pending());
+        var first=pieces.getFirst();byte[] bad=first.bytes();bad[0]^=1;
+        var poisoned=new WorldWire.Fragment(first.ticket(),first.kind(),first.index(),first.count(),first.totalBytes(),first.hash(),bad);
+        assembly.accept(first,0);assertThrows(IllegalArgumentException.class,()->assembly.accept(poisoned,0));assembly.clear();
+        assembly.accept(poisoned,0);
+        assertThrows(IllegalArgumentException.class,()->{for(int i=1;i<pieces.size();i++)assembly.accept(pieces.get(i),0);});
+        assertEquals(0,assembly.pending());
+        assembly.accept(first,0);assembly.expire(2001);assertEquals(0,assembly.pending());
+        var envelope=new WorldWire.Envelope(17,9,1000,first);assertEquals(envelope.epoch(),WorldWire.decode(WorldWire.encode(envelope)).epoch());
+        assertArrayEquals(first.bytes(),((WorldWire.Fragment)WorldWire.decode(WorldWire.encode(envelope)).message()).bytes());
+        assertThrows(IllegalArgumentException.class,()->new WorldWire.Fragment(1,WorldWire.Kind.FRAME,0,2,1,first.hash(),new byte[]{1}));
+        assertThrows(IllegalArgumentException.class,()->new WorldWire.Lease(List.of(SCOPE,SCOPE),6000));
+        assertThrows(IllegalArgumentException.class,()->new WorldWire.Lease(List.of(SCOPE),999));
+    }
+
+    @Test void incompleteTransfersHaveBoundedResidencyAndExpiryDoesNotExtendTheirOriginalDeadline() {
+        var source=frame(2,30_000);var assembly=new WorldAssembly();
+        for(int i=1;i<=8;i++)assertNull(assembly.accept(WorldWire.fragments(i,WorldWire.Kind.FRAME,source).getFirst(),0));
+        assertEquals(8,assembly.pending());
+        assertThrows(IllegalArgumentException.class,()->assembly.accept(WorldWire.fragments(9,WorldWire.Kind.FRAME,source).getFirst(),1000));
+        assembly.accept(WorldWire.fragments(1,WorldWire.Kind.FRAME,source).getFirst(),1500);
+        assembly.expire(2001);assertEquals(0,assembly.pending());
+    }
+
+    @Test void wholeFrameRefusalKeepsTheAlreadyAcceptedFrameAndNeverCreatesAPartialScope() {
+        var f=new Fixture();assertFalse(f.world.submit(VIEWER,frame(1,10)));
+        f.negotiate();assertTrue(f.world.submit(VIEWER,frame(1,10)));
+        UUID rejected=UUID.randomUUID();Frame huge=new Frame(rejected,1,1,"minecraft:overworld",true,List.of(),frame(4,65_536).displays(),List.of(),6000);
+        assertFalse(f.world.submit(VIEWER,huge));assertFalse(f.world.lease(VIEWER,List.of(rejected),6000));
+        f.world.tick();List<WorldAssembly.Completed> values=f.complete();
+        assertEquals(1,values.stream().filter(value->value.kind()==WorldWire.Kind.FRAME).count());
+        Frame accepted=(Frame)values.stream().filter(value->value.kind()==WorldWire.Kind.FRAME).findFirst().orElseThrow().value();
+        assertEquals(SCOPE,accepted.scope());assertEquals(1,accepted.displays().size());
+    }
+
+    @Test void programWaitsForItsExactHashReceiptAndStableStateCoalescesUsingItsSourceClock() {
+        var f=new Fixture();f.negotiate();assertTrue(f.world.register(program()));
+        assertFalse(f.world.state(VIEWER,state(100)));
+        assertTrue(f.world.prepare(VIEWER,PROGRAM));assertFalse(f.world.ready(VIEWER,PROGRAM));f.world.tick();
+        var definition=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.PROGRAM).findFirst().orElseThrow();
+        f.reply(definition.ticket(),PROGRAM,"0".repeat(64),true);assertFalse(f.world.ready(VIEWER,PROGRAM));
+        // Wrong-hash feedback must not steal the in-flight transfer's valid receipt.
+        f.reply(definition.ticket(),PROGRAM,WorldCodec.hash(WorldCodec.encode(program())),true);assertTrue(f.world.ready(VIEWER,PROGRAM));
+        f.world.sourceClock(VIEWER,1000);f.sent.clear();assertTrue(f.world.state(VIEWER,state(100)));f.world.tick();
+        assertEquals(1,f.complete().stream().filter(value->value.kind()==WorldWire.Kind.STATE).count());
+        f.sent.clear();assertTrue(f.world.state(VIEWER,state(100)));f.world.tick();
+        assertTrue(f.complete().stream().noneMatch(value->value.kind()==WorldWire.Kind.STATE));
+        f.sent.clear();assertTrue(f.world.state(VIEWER,state(126)));f.world.tick();
+        assertEquals(1,f.complete().stream().filter(value->value.kind()==WorldWire.Kind.STATE).count());
+    }
+
+    @Test void nackReportsTheOriginalScopeIdentityOnceAndScopeLeasesExpireIndependently() {
+        var f=new Fixture();f.negotiate();List<Failure> failures=new ArrayList<>();f.world.onFailure(failures::add);
+        assertTrue(f.world.submit(VIEWER,frame(1,20)));f.world.tick();
+        var sent=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.FRAME).findFirst().orElseThrow();
+        f.reply(sent.ticket(),null,"",false);f.reply(sent.ticket(),null,"",false);
+        assertEquals(1,failures.size());assertEquals(SCOPE,failures.getFirst().scope());assertEquals(73,failures.getFirst().ticket());
+        assertFalse(f.world.lease(VIEWER,List.of(SCOPE),6000));
+        UUID second=UUID.randomUUID();assertTrue(f.world.submit(VIEWER,new Frame(second,1,1,"minecraft:overworld",true,List.of(),List.of(),List.of(),1000)));
+        assertTrue(f.world.submit(VIEWER,new Frame(SCOPE,2,74,"minecraft:overworld",true,List.of(),List.of(),List.of(),6000)));
+        f.clock.addAndGet(1000);f.world.tick();assertFalse(f.world.lease(VIEWER,List.of(second),6000));assertTrue(f.world.lease(VIEWER,List.of(SCOPE),6000));
+        f.world.disconnect(VIEWER);assertFalse(f.world.ready(VIEWER));
+    }
+
+    @Test void anUnacknowledgedFrameReportsTimeoutOnceAndNeverReplaysItsParticlesEarly() {
+        var f=new Fixture();f.negotiate();List<Failure> failures=new ArrayList<>();f.world.onFailure(failures::add);
+        assertTrue(f.world.submit(VIEWER,frame(1,20)));f.world.tick();
+        var transfer=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.FRAME).findFirst().orElseThrow();
+        f.sent.clear();f.clock.set(3499);f.world.tick();assertTrue(failures.isEmpty());assertTrue(f.complete().isEmpty());
+        f.sent.clear();f.clock.set(3500);f.world.tick();assertEquals(1,failures.size());
+        assertEquals(SCOPE,failures.getFirst().scope());assertEquals(73,failures.getFirst().ticket());
+        assertFalse(f.world.lease(VIEWER,List.of(SCOPE),6000));assertTrue(f.complete().isEmpty());
+        f.reply(transfer.ticket(),null,"",true);f.clock.set(4000);f.world.tick();assertEquals(1,failures.size());
+    }
+
+    @Test void aProgramResourceTimeoutAllowsAFreshPrepareInsteadOfRemainingPermanentlyPending() {
+        var f=new Fixture();f.negotiate();assertTrue(f.world.register(program()));assertTrue(f.world.prepare(VIEWER,PROGRAM));
+        f.world.tick();long first=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.PROGRAM).findFirst().orElseThrow().ticket();
+        f.clock.set(6000);f.sent.clear();f.world.tick();assertFalse(f.world.ready(VIEWER,PROGRAM));
+        assertTrue(f.world.prepare(VIEWER,PROGRAM));f.world.tick();
+        var repeated=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.PROGRAM).findFirst().orElseThrow();
+        assertTrue(repeated.ticket()>first);
+        f.reply(first,PROGRAM,WorldCodec.hash(WorldCodec.encode(program())),true);assertFalse(f.world.ready(VIEWER,PROGRAM));
+        f.reply(repeated.ticket(),PROGRAM,WorldCodec.hash(WorldCodec.encode(program())),true);assertTrue(f.world.ready(VIEWER,PROGRAM));
+    }
+
+    @Test void frameScopesAndProgramInstancesCannotOverwriteEachOtherWithTheSameUuid() {
+        var f=new Fixture();f.negotiate();assertTrue(f.world.register(program()));assertTrue(f.world.prepare(VIEWER,PROGRAM));f.world.tick();
+        var definition=f.complete().stream().filter(value->value.kind()==WorldWire.Kind.PROGRAM).findFirst().orElseThrow();
+        f.reply(definition.ticket(),PROGRAM,WorldCodec.hash(WorldCodec.encode(program())),true);
+        Frame collision=new Frame(INSTANCE,1,1,"minecraft:overworld",true,List.of(),List.of(),List.of(),6000);
+        assertTrue(f.world.submit(VIEWER,collision));assertFalse(f.world.state(VIEWER,state(0)));
+        assertTrue(f.world.lease(VIEWER,List.of(INSTANCE),6000));f.world.clear(VIEWER,INSTANCE);
+        assertTrue(f.world.state(VIEWER,state(0)));assertFalse(f.world.submit(VIEWER,collision));
+        assertTrue(f.world.lease(VIEWER,List.of(INSTANCE),6000));
+    }
+
+    private static final class Fixture {
+        final AtomicLong clock=new AtomicLong(1000);final List<byte[]> sent=new ArrayList<>();
+        final ServerWorldVisuals world=new ServerWorldVisuals(id->true,(id,bytes)->sent.add(bytes),clock::get);
+        long received;
+        void negotiate(){world.negotiate(VIEWER,17,1,WorldVisuals.NATIVE_FORMAT);received=0;}
+        List<WorldAssembly.Completed> complete(){var assembly=new WorldAssembly();List<WorldAssembly.Completed> result=new ArrayList<>();
+            for(byte[] bytes:sent){var message=WorldWire.decode(((Wire.WorldData)Wire.decode(bytes)).payload()).message();
+                if(message instanceof WorldWire.Fragment fragment){var value=assembly.accept(fragment,clock.get());if(value!=null)result.add(value);}}
+            return result;}
+        void reply(long ticket,ActionId program,String hash,boolean accepted){world.receive(VIEWER,WorldWire.encode(new WorldWire.Envelope(17,++received,clock.get(),new WorldWire.Feedback(ticket,program,hash,accepted,accepted?"":"native-rejected"))));}
+    }
+}

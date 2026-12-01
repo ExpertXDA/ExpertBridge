@@ -1,0 +1,104 @@
+package dev.expertbridge.client;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.network.chat.Component;
+
+/** Native focus, narration and keyboard activation, with ExpertBridge palette. */
+public class BridgeButton extends Button {
+    private final int accent;
+    private dev.expertbridge.api.UiPresentation presentation =
+            dev.expertbridge.api.UiPresentation.DEFAULTS;
+    private boolean selected, pending;
+
+    public void presentation(
+            dev.expertbridge.api.UiPresentation value, boolean selected, boolean pending) {
+        this.presentation = value;
+        this.selected = selected;
+        this.pending = pending;
+    }
+
+    public BridgeButton(int x, int y, int w, int h, Component label, int accent, OnPress onPress) {
+        super(x, y, w, h, label, onPress, DEFAULT_NARRATION);
+        this.accent = accent;
+    }
+
+    @Override
+    protected void renderContents(GuiGraphics g, int mx, int my, float dt) {
+        if (presentation == dev.expertbridge.api.UiPresentation.DEFAULTS) {
+            legacyContents(g);
+            return;
+        }
+        var theme = presentation.theme();
+        boolean focus = isHoveredOrFocused();
+        int border =
+                pending
+                        ? theme.interactive()
+                        : selected
+                                ? theme.selected()
+                                : active
+                                        ? (focus ? theme.interactive() : theme.border())
+                                        : theme.border();
+        ArcaneSurface.frame(g, getX(), getY(), width, height, border, focus || selected || pending);
+        if ((focus || selected || pending) && width >= 28) {
+            g.fillGradient(
+                    getX() + 7,
+                    getY() + 2,
+                    getX() + width - 7,
+                    getY() + height - 2,
+                    ArcaneSurface.alpha(border, .14),
+                    ArcaneSurface.alpha(border, .02));
+            ArcaneSurface.diamond(g, getX() + 7, getY() + height / 2., 2, border);
+        }
+        var font = net.minecraft.client.Minecraft.getInstance().font;
+        String label = (pending ? "… " : "") + getMessage().getString();
+        if (font.width(label) > Math.max(1, width - 6))
+            label =
+                    width < 28
+                            ? font.plainSubstrByWidth(label, Math.max(1, width - 4))
+                            : font.plainSubstrByWidth(label, Math.max(1, width - 24)) + "...";
+        g.drawCenteredString(
+                font,
+                label,
+                getX() + width / 2,
+                getY() + (height - 8) / 2,
+                active || pending ? theme.text() : theme.muted());
+    }
+
+    private void legacyContents(GuiGraphics g) {
+        boolean focus = isHoveredOrFocused();
+        int border = active ? (focus ? accent : 0xff48465c) : 0xff34333f;
+        g.fill(getX(), getY(), getX() + width, getY() + height, border);
+        g.fill(
+                getX() + 1,
+                getY() + 1,
+                getX() + width - 1,
+                getY() + height - 1,
+                focus ? 0xff292637 : 0xff1b1a25);
+        if (focus) g.fill(getX() + 2, getY() + 3, getX() + 4, getY() + height - 3, accent);
+        var font = net.minecraft.client.Minecraft.getInstance().font;
+        String label = (pending ? "… " : "") + getMessage().getString();
+        if (font.width(label) > width - 12)
+            label = font.plainSubstrByWidth(label, Math.max(1, width - 24)) + "...";
+        g.drawCenteredString(
+                font,
+                label,
+                getX() + width / 2,
+                getY() + (height - 8) / 2,
+                active ? 0xfff7f4ff : 0xff767480);
+    }
+
+    @Override
+    public void playDownSound(net.minecraft.client.sounds.SoundManager manager) {
+        if (presentation == dev.expertbridge.api.UiPresentation.DEFAULTS) {
+            super.playDownSound(manager);
+            return;
+        }
+        if (presentation.sounds() && presentation.volume() > 0)
+            manager.play(
+                    net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(
+                            net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK.value(),
+                            1,
+                            (float) presentation.volume()));
+    }
+}

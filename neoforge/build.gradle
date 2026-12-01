@@ -1,0 +1,9 @@
+plugins { id 'net.neoforged.moddev' }
+base { archivesName='expertbridge' }
+neoForge { version='21.11.48'; runs { client { client(); gameDirectory=file('../run/neoforge') }; server { server(); programArguments.add('--nogui');gameDirectory=file('../run/neoforge-server') } }; mods { expertbridge { sourceSet sourceSets.main } } }
+dependencies { implementation project(':core') }
+sourceSets.main.java.srcDir '../minecraft-common/src/main/java'
+sourceSets.main.resources.srcDir '../minecraft-common/src/main/resources'
+jar { archiveClassifier='neoforge'; from project(':api').sourceSets.main.output; from project(':core').sourceSets.main.output }
+
+apply from: "../gradle/animation-compat.gradle"

@@ -1,0 +1,13 @@
+// Optional native-model adapters. Compile-only libraries are never bundled.
+repositories {
+    maven {
+        url = uri('https://api.modrinth.com/maven')
+        content { includeGroup 'maven.modrinth' }
+    }
+}
+dependencies {
+    compileOnly('maven.modrinth:custom-player-models:oGp97F4J') { transitive = false } // 0.6.27a, Mojang 1.21.11
+    compileOnly('maven.modrinth:entity-model-features:rTNUkkIb') { transitive = false } // 3.3.12
+    compileOnly('maven.modrinth:entitytexturefeatures:vzyBmB9u') { transitive = false } // 7.2.7
+}
+

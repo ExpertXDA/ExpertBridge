@@ -1,0 +1,16 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+[[mods]]
+modId="expertbridge"
+version="${bridgeVersion}"
+displayName="ExpertBridge"
+description="Dynamic server-declared keybinds. Development build."
+[[mixins]]
+config="expertbridge.mixins.json"
+[[dependencies.expertbridge]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.11]"
+side="BOTH"
+

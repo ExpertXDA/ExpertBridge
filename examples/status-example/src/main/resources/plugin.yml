@@ -1,0 +1,12 @@
+name: ExpertBridgeStatusExample
+version: ${bridgeVersion}
+main: dev.expertbridge.statusexample.StatusExample
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgestatus:
+    description: Toggle the independent HUD and read-only inventory preview
+    permission: expertbridge.status-example
+permissions:
+  expertbridge.status-example:
+    default: op

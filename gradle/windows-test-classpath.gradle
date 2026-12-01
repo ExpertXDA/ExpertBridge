@@ -1,0 +1,34 @@
+// Windows java launchers may decode @argfiles using a non-UTF-8 native code page.
+// Keep test classpath arguments ASCII; JAR manifest URLs preserve Unicode paths.
+if (System.getProperty('os.name').startsWith('Windows')) {
+    subprojects {
+        tasks.withType(Test).configureEach {
+            doFirst { Test testTask ->
+                def entries = testTask.classpath.files
+                if (entries.any { !it.absolutePath.chars().allMatch { c -> c < 128 } }) {
+                    def bases = [new File(System.getProperty('java.io.tmpdir')), gradle.gradleUserHomeDir]
+                    def base = bases.find { it.absolutePath.chars().allMatch { c -> c < 128 } }
+                    if (base == null) {
+                        throw new GradleException('Windows Unicode test paths need an ASCII TEMP or GRADLE_USER_HOME for the classpath manifest.')
+                    }
+                    def identity = rootProject.projectDir.absolutePath + '|' + project.path + '|' + name
+                    def digest = java.security.MessageDigest.getInstance('SHA-256')
+                            .digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                            .encodeHex().toString()
+                    def directory = new File(base, 'expertbridge-test-classpaths')
+                    if (!directory.isDirectory() && !directory.mkdirs()) {
+                        throw new GradleException('Cannot create test classpath manifest directory: ' + directory)
+                    }
+                    def pathingJar = new File(directory, digest + '.jar')
+                    def manifest = new java.util.jar.Manifest()
+                    manifest.mainAttributes.putValue('Manifest-Version', '1.0')
+                    manifest.mainAttributes.putValue('Class-Path', entries.collect { it.toURI().toASCIIString() }.join(' '))
+                    new java.util.jar.JarOutputStream(new FileOutputStream(pathingJar), manifest).close()
+                    testTask.classpath = project.files(pathingJar)
+                    logger.info('Using ASCII classpath manifest for Windows Unicode test paths: ' + pathingJar)
+                }
+            }
+        }
+    }
+}
+

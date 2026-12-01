@@ -1,0 +1,34 @@
+plugins { id 'java'; id 'net.minecraftforge.gradle' version '7.0.40' }
+group='dev.expertbridge';version = '2.1.0-dev.6'
+base { archivesName='expertbridge' }
+java { toolchain.languageVersion=JavaLanguageVersion.of(21); withSourcesJar() }
+minecraft { mappings channel:'official',version:'1.21.11'; runs { configureEach { workingDir=layout.projectDirectory.dir('../run/forge'); mods { expertbridge { source sourceSets.main } };args '--mixin.config=expertbridge.mixins.json' };register('client');register('server') {args '--nogui'} } }
+repositories { minecraft.mavenizer(it);maven fg.forgeMaven;maven fg.minecraftLibsMaven;mavenCentral() }
+// ForgeGradle's Mavenizer has its own offline flag, separate from Gradle's resolver.
+if (gradle.startParameter.offline) {
+    minecraft.mavenizerArguments.add('--offline')
+    // A new isolated staging directory has no generated Maven repository yet.
+    if (!providers.gradleProperty('bridgeMavenizerRebuild').isPresent()) minecraft.mavenizerArguments.add('--cache-only')
+}
+dependencies { implementation minecraft.dependency('net.minecraftforge:forge:1.21.11-61.2.4') }
+sourceSets.main.java {srcDir '../api/src/main/java';srcDir '../core/src/main/java';srcDir '../minecraft-common/src/main/java'}
+// Forge adds a texture/sampler map to RenderSetup's constructor.
+def sharedLightingMixin = file('../minecraft-common/src/main/java/dev/expertbridge/mixin/RenderSetupLightingMixin.java')
+sourceSets.main.java.exclude { it.file == sharedLightingMixin }
+sourceSets.main.resources.srcDir '../minecraft-common/src/main/resources'
+sourceSets.main.resources.srcDir '../core/src/main/resources'
+sourceSets.main.output.resourcesDir=layout.buildDirectory.dir('classes/java/main').get().asFile
+tasks.named('processResources') { destinationDir=layout.buildDirectory.dir('classes/java/main').get().asFile;dependsOn tasks.named('compileJava') }
+tasks.withType(JavaCompile).configureEach {options.encoding='UTF-8';options.release=21}
+tasks.withType(AbstractArchiveTask).configureEach {preserveFileTimestamps=false;reproducibleFileOrder=true}
+jar {archiveClassifier='forge';manifest.attributes('MixinConfigs':'expertbridge.mixins.json,expertbridge.forge.mixins.json')}
+
+minecraft.runs.named('client') { args '--mixin.config=expertbridge.forge.mixins.json' }
+minecraft.runs.named('server') { workingDir=layout.projectDirectory.dir('../run/forge-server') }
+tasks.matching {it.name=='runServer'}.configureEach {standardInput=System.in}
+
+
+tasks.withType(org.gradle.language.jvm.tasks.ProcessResources).configureEach { inputs.property("bridgeVersion", project.version.toString()); filesMatching(["assets/expertbridge/build.properties", "fabric.mod.json", "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "plugin.yml"]) { expand(bridgeVersion: project.version.toString()) } }
+
+
+apply from: "../gradle/animation-compat.gradle"

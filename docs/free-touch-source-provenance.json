@@ -1,0 +1,46 @@
+{
+  "source": "LovsPlayer1.5.0 recovered named Java source; authorized analysis and adaptation",
+  "sources": {
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/TouchZones.java": {
+      "sha256": "0a72404386a6f7152fcc0023af687f32671265edd81e0ecea83353020cc694cc"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/TouchContact.java": {
+      "sha256": "7f3f794c381829e8d3949bb3394926ca940139940207e044d7c61f3bd13a5046"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/TouchFacing.java": {
+      "sha256": "8662b7d7c6afda37de6b3e81b547bd76e64ab379ce52c0067ff0a68186515c46"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/client/InteractionClient.java": {
+      "sha256": "1cae78c2e11553f8ee1d75b5eea3fcf05b42258a6103c74ee2a2f857c76a7aee"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/InteractionServer.java": {
+      "sha256": "1e10a7e355bf9a9f60aa28630d360ff8e670ef94b4f13367290bb83ac378fb4a"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/client/PlayerTouchReaction.java": {
+      "sha256": "e92bb0b320aa21549e149c980a6a71f67f6f23499f0cf2abc1b218fdefec388f"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/client/PlayerAnimation.java": {
+      "sha256": "1b5827ebec80a4acdcf28dcc6a4cd5274d9a0dfc79ee5eff9698f0543f4b91ee"
+    },
+    "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/client/ScenePetClient.java": {
+      "sha256": "b1cf5f662c66b44ba8a48847f17e41a83d783a7aab4d4d80a07ed7f389075574"
+    }
+  },
+  "differential": "590718 exact comparisons: vanilla1.20.1 float-trig Vec3d, actual modern AABB clip via test adapter, recovered TouchZones/localForce/TouchContact",
+  "lifecycle": "29 FreeTouchDirector checks and14 ScenePetBinding checks",
+  "limits": [
+    "No original mod binary execution",
+    "Mapped compile and pure tests do not prove native GPU/multiplayer parity",
+    "Source mouth-zone11 initiator reach and unassigned TorsoContact stay dormant"
+  ],
+  "entrypoints": [
+    "api/AvatarFreeTouches",
+    "core/FreeTouchWire envelope42 version1",
+    "core/ServerAvatarFreeTouches",
+    "client/ClientAvatarFreeTouchInput",
+    "paper/PaperFreeTouchRuntime",
+    "paper/PaperScenePetBinding"
+  ],
+  "pet_target_audit": "ScenePetPoint.target is inert source metadata; admission rejection removed after full consumer audit and30000 source comparisons.",
+  "binding_integration": "92 real ServerAvatars/ServerAvatarFreeTouches checks, including old null-placement/hash collision reproduction, exact Paper helpers, shared observer with concurrent identical-appearance scenes, ACK/ownership/lease cleanup"
+}

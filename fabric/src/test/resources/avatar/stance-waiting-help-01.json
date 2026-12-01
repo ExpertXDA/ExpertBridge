@@ -1,0 +1,10 @@
+{
+  "description": "Exact AnimationWire.encodeClip(LovsRescueCompiler.waiting(test:waiting, LovsClipConverter.convert(shipped help/01, AvatarRigSchema.rig()).npc().clip())). No clock/phase modification. Root rx -91.901 degrees at tick0, not rest.",
+  "fixture_sha256": "e184bc945948633eac59458df6f31a5187ad09d2520d595fbd74f02d73053430",
+  "source_checkpoint": "d1c157360f4e5a19",
+  "source_json_sha256": "d0390316864ed38d67a8cef3631860bac7ad7fe0f56b67696ba14fad63265656",
+  "converter_sha256": "572d8a76771722021600988c7511b12fcdb4640abc5c1f3883bc997c85be46a3",
+  "waiting_compiler_sha256": "12b4a2894fbb47fcae4a759d17d436daef7c8749667a76b292ff98f2a3907ec1",
+  "generator_jar_sha256": "cc368159953ffbb0445576f02772f97eae9f2b52ac32e33ba5f3ce0278f9b972",
+  "test_registration": "Standard fabric/src/test/java and fabric/src/test/resources, root useJUnitPlatform. Run gradlew :fabric:test --tests dev.expertbridge.client.AvatarStanceMappedTest. No LovsPlayer JAR required to run permanent tests."
+}

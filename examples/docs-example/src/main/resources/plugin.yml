@@ -1,0 +1,5 @@
+name: MyBridgePlugin
+version: 1.0.0-dev.1
+main: example.MyBridgePlugin
+api-version: '1.21.11'
+depend: [ExpertBridge]

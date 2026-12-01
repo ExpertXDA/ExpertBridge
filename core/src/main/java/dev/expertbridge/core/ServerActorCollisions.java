@@ -1,0 +1,22 @@
+package dev.expertbridge.core;
+import dev.expertbridge.api.*;import java.util.*;import java.util.function.*;
+public final class ServerActorCollisions implements ActorCollisions {
+ public interface Authority{boolean owns(UUID viewer,ActionId owner,Anchor anchor);}
+ private final Thread thread=Thread.currentThread();private final Predicate<UUID> active;private final BiConsumer<UUID,byte[]> send;private final LongSupplier clock;private final Authority authority;private final Map<UUID,Long> epochs=new HashMap<>(),sequences=new HashMap<>();private final Map<UUID,Live> grants=new HashMap<>();
+ private static final class Live{UUID viewer,token,scene;ActionId owner;Rule rule;BooleanSupplier allowed;long expires,sequence,ack;}
+ public ServerActorCollisions(Predicate<UUID>a,BiConsumer<UUID,byte[]>s,LongSupplier c,Authority auth){active=a;send=s;clock=c;authority=auth;}
+ private void check(){if(Thread.currentThread()!=thread)throw new IllegalStateException("Collision thread");}private long next(UUID v){return sequences.merge(v,1L,Long::sum);}private void emit(UUID v,ActorCollisionWire.Message m){send.accept(v,Wire.encode(new Wire.ActorCollisionData(ActorCollisionWire.encode(m))));}
+ public void negotiate(UUID v,long epoch,int version){check();if(!active.test(v))return;if(!Objects.equals(epochs.get(v),epoch)||version!=VERSION)disconnect(v);if(version==VERSION)epochs.put(v,epoch);}
+ public boolean supported(UUID v){check();return active.test(v)&&epochs.containsKey(v);}
+ private boolean allowed(Live l){try{return l.allowed.getAsBoolean()&&authority.owns(l.viewer,l.owner,l.rule.first())&&(l.rule.second()==null||authority.owns(l.viewer,l.owner,l.rule.second()));}catch(RuntimeException e){return false;}}
+ private void lease(int lease){if(lease<50||lease>30000)throw new IllegalArgumentException("Collision lease");}
+ public UUID start(UUID v,ActionId owner,UUID scene,Rule rule,int lease,BooleanSupplier consent){check();lease(lease);Objects.requireNonNull(owner);Objects.requireNonNull(scene);Objects.requireNonNull(rule);Objects.requireNonNull(consent);if(!supported(v)||grants.size()>=4096||grants.values().stream().filter(l->l.viewer.equals(v)).count()>=32)throw new IllegalStateException("Collision unsupported/budget");Live l=new Live();l.viewer=v;l.token=UUID.randomUUID();l.owner=owner;l.scene=scene;l.rule=rule;l.allowed=consent;if(!allowed(l))throw new IllegalStateException("Collision ownership/consent");grants.put(l.token,l);try{renew(v,l.token,rule,lease);return l.token;}catch(RuntimeException e){grants.remove(l.token);throw e;}}
+ public boolean renew(UUID v,UUID token,Rule rule,int lease){check();lease(lease);Live l=grants.get(token);if(l==null||!l.viewer.equals(v))return false;if(!l.rule.first().actor().equals(rule.first().actor())||!Objects.equals(l.rule.peer(),rule.peer())||l.rule.policy()!=rule.policy()||!l.rule.dimension().equals(rule.dimension()))throw new IllegalArgumentException("Collision authority changed");l.rule=rule;if(!supported(v)||!allowed(l)){stop(v,token);return false;}l.expires=clock.getAsLong()+lease;l.sequence=next(v);l.ack=0;emit(v,new ActorCollisionWire.Set(epochs.get(v),l.sequence,token,l.scene,rule,lease));return true;}
+ public void acknowledge(UUID v,ActorCollisionWire.Ready r){check();Live l=grants.get(r.token());if(l!=null&&l.viewer.equals(v)&&supported(v)&&r.epoch()==epochs.get(v)&&r.sequence()==l.sequence&&l.expires>clock.getAsLong()&&allowed(l))l.ack=l.sequence;}
+ public boolean authorized(UUID v,UUID token){check();Live l=grants.get(token);return l!=null&&l.viewer.equals(v)&&supported(v)&&l.expires>clock.getAsLong()&&allowed(l);}
+ public boolean ready(UUID v,UUID token){check();Live l=grants.get(token);return l!=null&&l.viewer.equals(v)&&supported(v)&&l.ack==l.sequence&&l.expires>clock.getAsLong()&&allowed(l);}
+ public void stop(UUID v,UUID token){check();Live l=grants.get(token);if(l!=null&&l.viewer.equals(v)){grants.remove(token);if(epochs.containsKey(v))emit(v,new ActorCollisionWire.Stop(epochs.get(v),next(v),token));}}
+ public void stopOwner(ActionId owner){check();for(var l:List.copyOf(grants.values()))if(l.owner.equals(owner))stop(l.viewer,l.token);}
+ public void disconnect(UUID v){check();for(var l:List.copyOf(grants.values()))if(l.viewer.equals(v))stop(v,l.token);epochs.remove(v);sequences.remove(v);}
+ public void tick(){check();for(var l:List.copyOf(grants.values()))if(!supported(l.viewer)||clock.getAsLong()>=l.expires||!allowed(l))stop(l.viewer,l.token);}
+}

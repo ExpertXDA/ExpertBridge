@@ -1,0 +1,11 @@
+name: ExpertBridgeExample
+version: 1.0.0-dev.1
+main: dev.expertbridge.example.ScarfExample
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgeexample:
+    usage: /bridgeexample <grant|revoke|fallback> [player]
+permissions:
+  expertbridge.example.admin:
+    default: op

@@ -1,0 +1,608 @@
+package dev.expertbridge.api;
+
+import java.util.*;
+
+/** Immutable, validated UI data. Contains no executable commands or platform objects. */
+public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
+    public static final int SCHEMA = 32, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int MIN_SCHEMA = 9;
+
+    public enum Surface {
+        WINDOW,
+        PLAYER_INVENTORY,
+        HUD
+    }
+
+    public UiDocument(ActionId template, int schema, Node root) {
+        this(template, schema, root, Surface.WINDOW);
+    }
+
+    public enum Kind {
+        PANEL,
+        ROW,
+        COLUMN,
+        TEXT,
+        BUTTON,
+        TEXT_FIELD,
+        SCROLL,
+        LIST,
+        CHECKBOX,
+        PROGRESS,
+        ICON,
+        ITEM_SLOT,
+        READ_ONLY_SLOT,
+        NUMBER_FIELD,
+        SLIDER,
+        TOGGLE,
+        SEARCH,
+        GRAPH,
+        MULTILINE,
+        DROPDOWN,
+        RADIO,
+        CANVAS,
+        ADAPTIVE,
+        METRIC,
+        ACTION_FEEDBACK,
+        CARD,
+        ENTITY_PREVIEW,
+        MESH,
+        ACTOR_SCENE,
+        PLAYER_PORTRAIT,
+        RADIAL,
+        PREVIEW_EDITOR,
+        SCROLL_LIST,
+        SCENE_OVERLAY
+    }
+
+    public sealed interface Control
+            permits Plain,
+                    Toggle,
+                    Numeric,
+                    VirtualPage,
+                    Selection,
+                    Graph,
+                    Choice,
+                    ButtonState,
+                    UiPresentation,
+                    UiCanvas.Scene,
+                    Adaptive,
+                    UiEffects.Button,
+                    UiEffects.Replies,
+                    UiMetric,
+                    UiCard,
+                    UiEntityPreview,
+                    UiInsets,
+                    UiMesh.Scene,
+                    UiActorScene,
+                    UiPlayerPortrait,
+                    UiEntityAim,
+                    UiRadial,
+                    UiPreviewEditor,
+                    UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram {}
+
+    /** One, two or three semantic panes selected by logical viewport width. */
+    public record Adaptive(String primary, String secondary, int twoColumnsAt, int threeColumnsAt)
+            implements Control {
+        public Adaptive {
+            if (primary == null
+                    || secondary == null
+                    || !primary.matches("[a-zA-Z0-9_.-]{1,96}")
+                    || !secondary.matches("[a-zA-Z0-9_.-]{1,96}")
+                    || primary.equals(secondary)
+                    || twoColumnsAt < 256
+                    || threeColumnsAt <= twoColumnsAt
+                    || threeColumnsAt > 4096)
+                throw new IllegalArgumentException("Invalid adaptive pane policy");
+        }
+    }
+
+    public record ButtonState(boolean selected) implements Control {}
+
+    /** A selectable table row; child cells remain read-only presentation. */
+    public record Selection(boolean selected) implements Control {}
+
+    public record Link(String from, String to) {
+        public Link {
+            if (from == null
+                    || to == null
+                    || !from.matches("[a-zA-Z0-9_.-]{1,96}")
+                    || !to.matches("[a-zA-Z0-9_.-]{1,96}")
+                    || from.equals(to)) throw new IllegalArgumentException("Invalid graph link");
+        }
+    }
+
+    public record Graph(List<Link> links, boolean movable) implements Control {
+        public Graph {
+            links = List.copyOf(links);
+            if (links.size() > 128 || new HashSet<>(links).size() != links.size())
+                throw new IllegalArgumentException("Graph link budget/duplicate");
+        }
+    }
+
+    public record Option(String value, String label, boolean enabled) {
+        public Option {
+            if (value == null
+                    || !value.matches("[a-zA-Z0-9_.-]{1,96}")
+                    || label == null
+                    || label.length() > 256)
+                throw new IllegalArgumentException("Invalid choice option");
+        }
+    }
+
+    public record Choice(List<Option> options, String selected) implements Control {
+        public Choice {
+            options = List.copyOf(options);
+            Objects.requireNonNull(selected);
+            if (options.size() > 128
+                    || options.stream().map(Option::value).distinct().count() != options.size()
+                    || !selected.isEmpty()
+                            && options.stream()
+                                    .noneMatch(option -> option.value().equals(selected)))
+                throw new IllegalArgumentException("Invalid choice set/selection");
+        }
+    }
+
+    public record Plain() implements Control {}
+
+    public record Toggle(boolean checked) implements Control {}
+
+    /** A bounded loaded page of a larger server-owned data set; row children remain ordinary SDK nodes. */
+    public record VirtualPage(
+            int total, int start, int pageSize, int rowHeight, long generation, boolean failed)
+            implements Control {
+        public VirtualPage(int total, int start, int pageSize, int rowHeight) {
+            this(total, start, pageSize, rowHeight, 0, false);
+        }
+
+        public VirtualPage(int total, int start, int pageSize, int rowHeight, long generation) {
+            this(total, start, pageSize, rowHeight, generation, false);
+        }
+
+        public VirtualPage {
+            if (total < 0
+                    || total > 1_000_000
+                    || start < 0
+                    || start > Math.max(0, total - pageSize)
+                    || pageSize < 1
+                    || pageSize > 128
+                    || rowHeight < 10
+                    || rowHeight > 64
+                    || generation < 0)
+                throw new IllegalArgumentException("Invalid virtual list page");
+        }
+
+        public int count() {
+            return Math.min(pageSize, total - start);
+        }
+    }
+
+    public record Numeric(double value, double minimum, double maximum, double step)
+            implements Control {
+        public Numeric {
+            if (!Double.isFinite(value)
+                    || !Double.isFinite(minimum)
+                    || !Double.isFinite(maximum)
+                    || !Double.isFinite(step)
+                    || Math.abs(minimum) > 1e9
+                    || Math.abs(maximum) > 1e9
+                    || minimum >= maximum
+                    || step < 0
+                    || step > maximum - minimum
+                    || step > 0 && (maximum - minimum) / step > 1e6
+                    || !valid(value, minimum, maximum, step))
+                throw new IllegalArgumentException("Invalid numeric UI control");
+        }
+
+        private static boolean valid(double value, double minimum, double maximum, double step) {
+            if (step == 0) return Double.isFinite(value) && value >= minimum && value <= maximum;
+            double steps = (value - minimum) / step;
+            return Double.isFinite(value)
+                    && value >= minimum
+                    && value <= maximum
+                    && Math.abs(steps - Math.rint(steps)) < 1e-6;
+        }
+
+        public boolean accepts(double candidate) {
+            return valid(candidate, minimum, maximum, step);
+        }
+
+        public double snap(double candidate) {
+            if (step == 0) return Math.clamp(candidate, minimum, maximum);
+            return Math.clamp(
+                    minimum + Math.rint((candidate - minimum) / step) * step,
+                    minimum,
+                    minimum + Math.floor((maximum - minimum) / step + 1e-7) * step);
+        }
+    }
+
+    public record Bounds(double x, double y, double width, double height) {
+        public Bounds {
+            if (!Double.isFinite(x)
+                    || !Double.isFinite(y)
+                    || !Double.isFinite(width)
+                    || !Double.isFinite(height)
+                    || width < 0
+                    || height < 0
+                    || Math.abs(x) > 32768
+                    || Math.abs(y) > 32768
+                    || width > 32768
+                    || height > 32768) throw new IllegalArgumentException("Invalid UI bounds");
+        }
+    }
+
+    public record Node(
+            String key,
+            Kind kind,
+            Bounds bounds,
+            String text,
+            ActionId action,
+            boolean enabled,
+            List<Node> children,
+            Control control,
+            String tooltip) {
+        public Node(
+                String key,
+                Kind kind,
+                Bounds bounds,
+                String text,
+                ActionId action,
+                boolean enabled,
+                List<Node> children) {
+            this(
+                    key,
+                    kind,
+                    bounds,
+                    text,
+                    action,
+                    enabled,
+                    children,
+                    kind == Kind.CHECKBOX || kind == Kind.TOGGLE ? new Toggle(false) : new Plain(),
+                    "");
+        }
+
+        public Node {
+            Objects.requireNonNull(key);
+            Objects.requireNonNull(kind);
+            Objects.requireNonNull(bounds);
+            Objects.requireNonNull(text);
+            children = List.copyOf(children);
+            Objects.requireNonNull(control);
+            Objects.requireNonNull(tooltip);
+            if (tooltip.length() > 1024) throw new IllegalArgumentException("Tooltip limit");
+            boolean appropriate =
+                    switch (kind) {
+                        case SCENE_OVERLAY -> control instanceof UiSceneOverlay;
+                        case SCROLL_LIST -> control instanceof UiScrollList;
+                        case PREVIEW_EDITOR -> control instanceof UiPreviewEditor;
+                        case RADIAL -> control instanceof UiRadial;
+                        case ACTOR_SCENE -> control instanceof UiActorScene;
+                        case PLAYER_PORTRAIT -> control instanceof UiPlayerPortrait;
+                        case MESH -> control instanceof UiMesh.Scene;
+                        case ENTITY_PREVIEW ->
+                                control instanceof UiEntityPreview
+                                        || control instanceof UiEntityAim;
+                        case CARD -> control instanceof UiCard;
+                        case ACTION_FEEDBACK -> control instanceof UiEffects.Replies;
+                        case METRIC -> control instanceof UiMetric;
+                        case ADAPTIVE -> control instanceof Adaptive;
+                        case CANVAS -> control instanceof UiCanvas.Scene;
+                        case DROPDOWN, RADIO -> control instanceof Choice;
+                        case GRAPH -> control instanceof Graph;
+                        case CHECKBOX, TOGGLE -> control instanceof Toggle;
+                        case NUMBER_FIELD, SLIDER -> control instanceof Numeric;
+                        default ->
+                                control instanceof Plain
+                                        || kind == Kind.LIST && control instanceof VirtualPage
+                                        || kind == Kind.ROW && control instanceof Selection
+                                        || kind == Kind.BUTTON
+                                                && (control instanceof ButtonState
+                                                        || control instanceof UiLocalFolder
+                                                        || control instanceof UiEffects.Button)
+                                        || (kind == Kind.COLUMN || kind == Kind.PANEL)
+                                                && (control instanceof UiPresentation
+                                                        || control instanceof UiStyledWindow
+                                                        || control instanceof UiHudProgram
+                                                        || control instanceof UiInsets);
+                    };
+            if (!appropriate) throw new IllegalArgumentException("UI control type mismatch");
+            if (kind == Kind.ACTION_FEEDBACK
+                    && (!text.isEmpty()
+                            || bounds.width() != 0
+                            || bounds.height() != 0
+                            || action != null))
+                throw new IllegalArgumentException("Action feedback is nonvisual data");
+            if (control instanceof Adaptive a
+                    && (children.size() < 2
+                            || children.size() > 3
+                            || children.stream().anyMatch(n -> n.kind() != Kind.SCROLL)
+                            || children.stream().noneMatch(n -> n.key().equals(a.primary()))
+                            || children.stream().noneMatch(n -> n.key().equals(a.secondary()))))
+                throw new IllegalArgumentException(
+                        "Adaptive layout requires two or three named scroll panes");
+            if (kind == Kind.RADIAL && (((UiRadial)control).sectors(children.size()) < 2 || ((UiRadial)control).sectors(children.size()) > 12
+                    || children.stream().anyMatch(n -> n.kind() != Kind.BUTTON
+                        || !(n.control() instanceof Plain) || n.text().length() > 160)))
+                throw new IllegalArgumentException("Radial requires 2..12 plain button sectors");
+            if(control instanceof UiRadial radial&&radial.chrome()!=null){int first=radial.sectors(children.size());for(int i=0;i<radial.chrome().buttons().size();i++)if(!children.get(first+i).key().equals(radial.chrome().buttons().get(i)))throw new IllegalArgumentException("Radial auxiliary order");}
+            if (kind == Kind.RADIO
+                    && (bounds.width() < 64 || bounds.height() < (text.isBlank() ? 20 : 34)))
+                throw new IllegalArgumentException("Radio viewport needs one readable row");
+            if (control instanceof Graph graph) {
+                var keys = new HashSet<String>();
+                for (var child : children) {
+                    if (!keys.add(child.key())
+                            || child.kind() != Kind.BUTTON
+                            || child.action() == null
+                            || Math.abs(child.bounds().x()) > 4096
+                            || Math.abs(child.bounds().y()) > 4096
+                            || child.bounds().width() < 16
+                            || child.bounds().height() < 14
+                            || child.bounds().width() > 512
+                            || child.bounds().height() > 24)
+                        throw new IllegalArgumentException(
+                                "Graph nodes must be bounded native action buttons");
+                }
+                if (children.size() > 64
+                        || graph.links().stream()
+                                .anyMatch(
+                                        link ->
+                                                !keys.contains(link.from())
+                                                        || !keys.contains(link.to()))
+                        || graph.movable() != (action != null))
+                    throw new IllegalArgumentException("Graph links/drag action mismatch");
+            }
+            if (control instanceof Selection
+                    && (action == null
+                            || children.isEmpty()
+                            || children.stream()
+                                    .anyMatch(
+                                            n -> n.kind() != Kind.TEXT || !n.children().isEmpty())))
+                throw new IllegalArgumentException(
+                        "Selectable rows require an action and plain text cells");
+            if (control instanceof VirtualPage page
+                    && (children.size() != page.count()
+                            || children.stream()
+                                    .anyMatch(
+                                            n ->
+                                                    n.bounds().y() != 0
+                                                            || n.bounds().height()
+                                                                    != page.rowHeight())))
+                throw new IllegalArgumentException(
+                        "Virtual list rows must match the declared page and row height");
+            if (!key.matches("[a-zA-Z0-9_.-]{1,96}"))
+                throw new IllegalArgumentException("Invalid UI key");
+            if (kind == Kind.PROGRESS) {
+                double fraction;
+                try {
+                    fraction = Double.parseDouble(text);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("Invalid progress fraction", e);
+                }
+                if (!Double.isFinite(fraction) || fraction < 0 || fraction > 1)
+                    throw new IllegalArgumentException("Progress outside 0..1");
+            }
+            if (text.length() > 4096 || children.size() > MAX_NODES)
+                throw new IllegalArgumentException("UI node limit");
+            if (action != null
+                    && !(kind == Kind.ROW && control instanceof Selection)
+                    && !Set.of(
+                                    Kind.CARD,
+                                    Kind.BUTTON,
+                                    Kind.TEXT_FIELD,
+                                    Kind.CHECKBOX,
+                                    Kind.ITEM_SLOT,
+                                    Kind.NUMBER_FIELD,
+                                    Kind.SLIDER,
+                                    Kind.TOGGLE,
+                                    Kind.SEARCH,
+                                    Kind.LIST,
+                                    Kind.GRAPH,
+                                    Kind.MULTILINE,
+                                    Kind.DROPDOWN,
+                                    Kind.RADIO,
+                                    Kind.PREVIEW_EDITOR, Kind.SCROLL_LIST, Kind.SCENE_OVERLAY)
+                            .contains(kind))
+                throw new IllegalArgumentException("Noninteractive node has action");
+            if (kind == Kind.CANVAS
+                    && (children.size() > 65
+                            || children.stream()
+                                    .anyMatch(
+                                            n ->
+                                                    n.kind() != Kind.BUTTON
+                                                                    && n.kind() != Kind.CANVAS
+                                                            || n.kind() == Kind.CANVAS
+                                                                    && !n.children().isEmpty()
+                                                            || n.bounds().width() > 4096
+                                                            || n.bounds().height() > 4096
+                                                            || n.kind() == Kind.BUTTON
+                                                                    && (n.bounds().width() < 14
+                                                                            || n.bounds().height()
+                                                                                    < 14))))
+                throw new IllegalArgumentException(
+                        "Canvas children must be bounded point buttons or one-level decorative layers");
+            if (!children.isEmpty()
+                    && switch (kind) {
+                        case PANEL, ROW, COLUMN, SCROLL, LIST, GRAPH, ADAPTIVE, CANVAS, RADIAL, SCENE_OVERLAY -> false;
+                        default -> true;
+                    }) throw new IllegalArgumentException("Leaf component has children");
+        }
+
+        public static Node leaf(String key, Kind kind, Bounds bounds, String text) {
+            return new Node(key, kind, bounds, text, null, true, List.of());
+        }
+    }
+
+    public UiDocument {
+        Objects.requireNonNull(template);
+        Objects.requireNonNull(root);
+        Objects.requireNonNull(surface);
+        if (schema < MIN_SCHEMA || schema > SCHEMA)
+            throw new IllegalArgumentException("Unsupported UI schema");
+        if(surface==Surface.HUD&&root.control() instanceof UiStyledWindow&&schema<30)throw new IllegalArgumentException("Styled HUD requires UI30");
+        if(root.control() instanceof UiHudProgram&&(surface!=Surface.HUD||!root.children().isEmpty()))throw new IllegalArgumentException("HUD program surface/root");
+        validate(root, template.value().split(":", 2)[0], new HashSet<>(), 1, schema);
+    }
+
+    private static void validate(Node node, String owner, Set<String> keys, int depth, int schema) {
+        if (depth > MAX_DEPTH || !keys.add(node.key()) || keys.size() > MAX_NODES)
+            throw new IllegalArgumentException("UI depth, count or duplicate key");
+        if (node.action() != null && !node.action().value().split(":", 2)[0].equals(owner))
+            throw new IllegalArgumentException("Foreign action namespace");
+        if(node.control() instanceof UiHudProgram p){if(schema<32||depth!=1||p.contact()!=null&&!p.contact().owner().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("HUD program schema/ownership/root");}
+        if(node.control() instanceof UiStyledWindow w){var p=w.presentation();if(p.closeBinding()!=null&&!p.closeBinding().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("Foreign presentation key action");}
+        if(schema<30&&node.control() instanceof UiStyledWindow&&node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS))throw new IllegalArgumentException("Styled progress requires UI30");
+        if(schema<30&&node.control() instanceof UiStyledWindow window&&window.presentation().extended())throw new IllegalArgumentException("Ellipsis requires UI30");
+        if(schema<31&&node.control() instanceof UiScrollList list&&list.buttonRows()!=null)throw new IllegalArgumentException("Button rows require UI31");
+        if(schema<29&&node.kind()==Kind.SCENE_OVERLAY)throw new IllegalArgumentException("Scene overlay requires UI29");
+        if(node.control() instanceof UiLocalFolder folder&&(schema<28||!folder.relativePath().startsWith("mods/"+owner+"/")))throw new IllegalArgumentException("Local folder ownership/schema");
+        if(schema<28&&node.control() instanceof UiRadial radial&&radial.chrome()!=null)throw new IllegalArgumentException("Radial chrome requires schema28");
+        if(schema<28&&node.control() instanceof UiPreviewEditor editor&&editor.bodyView()!=null)throw new IllegalArgumentException("Body preview requires schema28");
+        if (schema < 28 && node.control() instanceof UiStyledWindow styled && !styled.presentation().equals(UiWidgetPresentation.DEFAULT)) throw new IllegalArgumentException("Widget presentation requires schema 28");
+        if (schema < 28 && node.kind() == Kind.SCROLL_LIST) throw new IllegalArgumentException("Scroll list requires schema 28");
+        if (schema < 27 && node.control() instanceof Numeric number && number.step() == 0)
+            throw new IllegalArgumentException("Continuous numeric requires schema 27");
+        if (schema < 27 && node.control() instanceof UiStyledWindow)
+            throw new IllegalArgumentException("Styled layout requires schema 27");
+        if (schema < 26 && node.kind() == Kind.PREVIEW_EDITOR)
+            throw new IllegalArgumentException("Preview editor requires schema 26");
+        if (schema < 25 && node.kind() == Kind.RADIAL)
+            throw new IllegalArgumentException("Radial requires UI schema 25");
+        if (schema < 24 && node.control() instanceof UiEntityAim)
+            throw new IllegalArgumentException("Directed actor requires UI schema 24");
+        if (schema < 23 && node.kind() == Kind.CANVAS && !node.children().isEmpty())
+            throw new IllegalArgumentException("Canvas hit areas require UI schema 23");
+        if (schema < 20 && node.control() instanceof UiInsets)
+            throw new IllegalArgumentException("Insets require UI schema 20");
+        if (schema < 22 && (node.kind() == Kind.ACTOR_SCENE || node.kind() == Kind.PLAYER_PORTRAIT))
+            throw new IllegalArgumentException("Actor scenes and portraits require UI schema 22");
+        if (schema < 21 && node.kind() == Kind.MESH)
+            throw new IllegalArgumentException("Meshes require UI schema 21");
+        if (schema < 20 && node.kind() == Kind.ENTITY_PREVIEW)
+            throw new IllegalArgumentException("Entity previews require UI schema 20");
+        if (schema < 19 && node.kind() == Kind.CARD)
+            throw new IllegalArgumentException("Illustrated cards require UI schema 19");
+        if (schema < 18
+                && (node.kind() == Kind.METRIC
+                        || node.kind() == Kind.ACTION_FEEDBACK
+                        || node.control() instanceof UiEffects.Button))
+            throw new IllegalArgumentException("Metrics/action visuals require UI schema 18");
+        if (schema < 17 && node.kind() == Kind.ADAPTIVE)
+            throw new IllegalArgumentException("Adaptive layout requires UI schema 17");
+        if (schema < 16
+                && (node.kind() == Kind.CANVAS
+                        || node.control() instanceof UiPresentation
+                        || node.control() instanceof ButtonState))
+            throw new IllegalArgumentException("Canvas/presentation require UI schema 16");
+        if (schema < 15 && node.kind() == Kind.RADIO)
+            throw new IllegalArgumentException("Radio groups require UI schema 15");
+        if (schema < 14 && node.kind() == Kind.DROPDOWN)
+            throw new IllegalArgumentException("Dropdowns require UI schema 14");
+        if (schema < 13 && node.kind() == Kind.MULTILINE)
+            throw new IllegalArgumentException("Multiline fields require UI schema 13");
+        if (schema < 12 && node.control() instanceof Graph)
+            throw new IllegalArgumentException("Graphs require UI schema 12");
+        if (schema < 11 && node.control() instanceof Selection)
+            throw new IllegalArgumentException("Selectable rows require UI schema 11");
+        if (schema < 10 && node.control() instanceof VirtualPage)
+            throw new IllegalArgumentException("Paged lists require UI schema 10");
+        for (Node child : node.children()) validate(child, owner, keys, depth + 1, schema);
+    }
+
+    public int minimumSchema() {
+        return Math.max(surface==Surface.HUD&&root.control() instanceof UiStyledWindow?30:MIN_SCHEMA,minimumSchema(root));
+    }
+
+    public static int minimumSchema(Kind kind) {
+        return switch (kind) {
+            case ACTOR_SCENE, PLAYER_PORTRAIT -> 22;
+            case MESH -> 21;
+            case ENTITY_PREVIEW -> 20;
+            case CARD -> 19;
+            case METRIC, ACTION_FEEDBACK -> 18;
+            case ADAPTIVE -> 17;
+            case SCENE_OVERLAY -> 29;
+            case SCROLL_LIST -> 28;
+            case PREVIEW_EDITOR -> 26;
+            case RADIAL -> 25;
+            case GRAPH -> 12;
+            case MULTILINE -> 13;
+            case DROPDOWN -> 14;
+            case RADIO -> 15;
+            case CANVAS -> 16;
+            default -> MIN_SCHEMA;
+        };
+    }
+
+    private static int minimumSchema(Node node) {
+        int required =
+                Math.max(
+                        minimumSchema(node.kind()),
+                        node.control() instanceof UiHudProgram ? 32 :
+                        node.control() instanceof UiStyledWindow && node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS) ? 30 :
+                        node.control() instanceof UiStyledWindow window && window.presentation().extended() ? 30 :
+                        node.control() instanceof UiScrollList list&&list.buttonRows()!=null ? 31 :
+                        node.control() instanceof UiLocalFolder ? 28 :
+                        node.control() instanceof UiRadial radial&&radial.chrome()!=null ? 28 :
+                        node.control() instanceof UiPreviewEditor editor && editor.bodyView()!=null ? 28 :
+                        node.control() instanceof UiStyledWindow styled && !styled.presentation().equals(UiWidgetPresentation.DEFAULT) ? 28 : node.control() instanceof UiStyledWindow
+                                || node.control() instanceof Numeric number && number.step() == 0
+                                ? 27
+                                : node.control() instanceof UiEntityAim
+                                ? 24
+                                : node.kind() == Kind.CANVAS && !node.children().isEmpty()
+                                        ? 23
+                                        : node.control() instanceof UiInsets
+                                                ? 20
+                                                : node.control() instanceof UiEffects.Button
+                                                        ? 18
+                                                        : node.control() instanceof UiPresentation
+                                                                        || node.control()
+                                                                                instanceof
+                                                                                ButtonState
+                                                                ? 16
+                                                                : node.control()
+                                                                                instanceof Selection
+                                                                        ? 11
+                                                                        : node.control()
+                                                                                        instanceof
+                                                                                        VirtualPage
+                                                                                ? 10
+                                                                                : MIN_SCHEMA);
+        for (var child : node.children()) required = Math.max(required, minimumSchema(child));
+        return required;
+    }
+
+    public Set<String> enabledKeys() {
+        var keys = new HashSet<String>();
+        enabledKeys(root, true, keys);
+        return Set.copyOf(keys);
+    }
+
+    private static void enabledKeys(Node node, boolean parent, Set<String> keys) {
+        boolean value = parent && node.enabled();
+        if (value) keys.add(node.key());
+        for (var child : node.children()) enabledKeys(child, value, keys);
+    }
+
+    public boolean enabled(String key) {
+        return enabled(root, key, true);
+    }
+
+    private static boolean enabled(Node node, String key, boolean parent) {
+        boolean value = parent && node.enabled();
+        if (node.key().equals(key)) return value;
+        for (var child : node.children()) if (enabled(child, key, value)) return true;
+        return false;
+    }
+
+    public Map<String, Node> index() {
+        var result = new LinkedHashMap<String, Node>();
+        index(root, result);
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static void index(Node node, Map<String, Node> result) {
+        result.put(node.key(), node);
+        node.children().forEach(child -> index(child, result));
+    }
+}

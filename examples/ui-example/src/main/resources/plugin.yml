@@ -1,0 +1,63 @@
+name: ExpertBridgeUIExample
+version: ${bridgeVersion}
+main: dev.expertbridge.uiexample.UiExample
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgeaim:
+    description: Independent read-only UI24 directed actor preview
+    permission: expertbridge.ui-example
+  bridgecanvasinput:
+    description: Open an independent UI23 canvas with native point hit areas
+    permission: expertbridge.ui-example
+  bridgeentity:
+    description: Open an independent native GUI scene without gameplay effects
+    permission: expertbridge.ui-example
+  bridgecardclip:
+    description: Isolated oversized vector clipping probe
+    permission: expertbridge.ui-example
+  bridgecards:
+    description: Open generic illustrated choices with local bounded art
+    permission: expertbridge.ui-example
+  bridgepanes:
+    description: Open one, two or three generic adaptive panes
+    permission: expertbridge.ui-example
+  bridgecanvas:
+    description: Open a bounded generic canvas and local timeline example
+    permission: expertbridge.ui-example
+  bridgeradio:
+    description: Open a server-confirmed radio group with bounded scrolling
+    permission: expertbridge.ui-example
+  bridgeselect:
+    description: Open bounded dropdowns with mouse and keyboard selection
+    permission: expertbridge.ui-example
+  bridgenotes:
+    description: Open a multiline editor with confirmed server text
+    permission: expertbridge.ui-example
+  bridgegraph:
+    description: Open a graph with zoom, pan and non-item node dragging
+    permission: expertbridge.ui-example
+  bridgetable:
+    description: Open a sortable table with selectable rows
+    permission: expertbridge.ui-example
+  bridgecatalog:
+    description: Open a paged catalog of 10000 records
+    permission: expertbridge.ui-example
+  bridgeuilate:
+    description: Isolated delayed-snapshot regression proof
+    permission: expertbridge.ui-example
+  bridgecontrols:
+    description: Open the typed input and slider example
+    permission: expertbridge.ui-example
+  bridgehud:
+    description: Show the noninteractive HUD example
+    permission: expertbridge.ui-example
+  bridgeslot:
+    description: Isolated real cursor proof, no persistent storage guarantees
+    permission: expertbridge.ui-example
+  bridgeui:
+    description: Open the independent UI example
+    permission: expertbridge.ui-example
+permissions:
+  expertbridge.ui-example:
+    default: op

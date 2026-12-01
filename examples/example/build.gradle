@@ -1,0 +1,3 @@
+repositories { maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' } }
+dependencies { compileOnly project(':api'); compileOnly files('../../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
+base { archivesName='expertbridge-example' }
