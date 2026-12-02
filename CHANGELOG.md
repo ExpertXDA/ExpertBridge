@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.21
+
+- Velocity checks backend frame authentication and player identity before reserving relay queue capacity. Authentication work has a separate per-connection limit.
+
 ## 3.0.0-dev.20
 
 - Adds bounded Velocity backend ingress and releases action definitions when their last active peer goes away.
