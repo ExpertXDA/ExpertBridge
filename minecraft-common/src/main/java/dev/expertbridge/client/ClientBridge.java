@@ -42,6 +42,7 @@ public final class ClientBridge {
     private static final ClientRemoteUi REMOTE_UI = new ClientRemoteUi();
     private static final ClientInputRouter INPUT = new ClientInputRouter();
     private static final ClientProfileStore PROFILES = new ClientProfileStore();
+    private static final ClientResourceReadiness RESOURCE_READINESS = new ClientResourceReadiness();
     private static final Set<String> sessionTrust = new HashSet<>();
 
     private static Consumer<byte[]> sender;
@@ -229,6 +230,7 @@ public final class ClientBridge {
         REMOTE_UI.reset();
         resetInput();
         PROFILES.clearOverrides();
+        RESOURCE_READINESS.clear();
         epoch = packet.epoch();
         ClientVisuals.reset(epoch);
         ClientAnimations.reset(epoch);
@@ -468,6 +470,10 @@ public final class ClientBridge {
         retryHello(now);
         showConsent(minecraft);
         INPUT.tick(minecraft, now);
+        if (sender != null && active()) {
+            var ready = RESOURCE_READINESS.poll(now);
+            if (ready != null) sender.accept(Wire.encode(ready));
+        }
     }
 
     private static void retryHello(long now) {
@@ -505,6 +511,7 @@ public final class ClientBridge {
     }
 
     private static void resetVisuals(long epoch) {
+        RESOURCE_READINESS.clear();
         catalogNegotiated = false;
         visualAnnounced = false;
         visualCrypto = null;
@@ -536,7 +543,7 @@ public final class ClientBridge {
 
     static void send(Wire.Packet packet) {
         if (sender != null && Minecraft.getInstance().getConnection() != null) {
-            sender.accept(Wire.encode(packet));
+            if (!RESOURCE_READINESS.enqueue(packet)) sender.accept(Wire.encode(packet));
         }
     }
 
