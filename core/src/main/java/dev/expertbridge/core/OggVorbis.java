@@ -109,13 +109,13 @@ public final class OggVorbis {
         private void finishPacket() {
             if (packetNumber < 3) {
                 int type = packetNumber == 0 ? 1 : packetNumber == 1 ? 3 : 5;
-                if (packetLength < 7 || prefixLength < 7 || u8(packetPrefix, 0) != type)
+                if (packetLength < 7 || prefixLength < 7 || OggVorbis.u8(packetPrefix, 0) != type)
                     throw new IllegalArgumentException("Vorbis header");
                 for (int i = 0; i < VORBIS.length; i++) if (packetPrefix[i + 1] != VORBIS[i])
                     throw new IllegalArgumentException("Vorbis header");
                 if (packetNumber == 0) identification();
             } else {
-                if (prefixLength < 1 || (u8(packetPrefix, 0) & 1) != 0)
+                if (prefixLength < 1 || (OggVorbis.u8(packetPrefix, 0) & 1) != 0)
                     throw new IllegalArgumentException("Vorbis audio packet");
                 audioPackets++;
             }
@@ -124,13 +124,13 @@ public final class OggVorbis {
         }
 
         private void identification() {
-            if (packetLength != 30 || prefixLength != 30 || littleInt(packetPrefix, 7) != 0)
+            if (packetLength != 30 || prefixLength != 30 || OggVorbis.littleInt(packetPrefix, 7) != 0)
                 throw new IllegalArgumentException("Vorbis identification");
-            channels = u8(packetPrefix, 11);
-            long sampleRate = Integer.toUnsignedLong(littleInt(packetPrefix, 12));
-            int blockSizes = u8(packetPrefix, 28), small = blockSizes & 15, large = blockSizes >>> 4;
+            channels = OggVorbis.u8(packetPrefix, 11);
+            long sampleRate = Integer.toUnsignedLong(OggVorbis.littleInt(packetPrefix, 12));
+            int blockSizes = OggVorbis.u8(packetPrefix, 28), small = blockSizes & 15, large = blockSizes >>> 4;
             if (sampleRate < MIN_RATE || sampleRate > MAX_RATE || channels < 1 || channels > MAX_CHANNELS
-                    || small < 6 || large < small || large > 13 || u8(packetPrefix, 29) != 1)
+                    || small < 6 || large < small || large > 13 || OggVorbis.u8(packetPrefix, 29) != 1)
                 throw new IllegalArgumentException("Vorbis bounds");
             rate = (int) sampleRate;
             // Adjacent Vorbis windows contribute at most half the largest declared block per packet.
@@ -147,7 +147,7 @@ public final class OggVorbis {
         }
 
         private int u8(int index) { return data[index] & 255; }
-        private int littleInt(int index) { return littleInt(data, index); }
+        private int littleInt(int index) { return OggVorbis.littleInt(data, index); }
         private long littleLong(int index) {
             long value = 0;
             for (int i = 7; i >= 0; i--) value = value << 8 | u8(index + i);
