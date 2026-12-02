@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0-dev.20
+
+- Adds bounded Velocity backend ingress and releases action definitions when their last active peer goes away.
+- Bounds client bundle assembly and cached archive copies, including retries after assemblies stop making progress.
+- Drops invalid extension frames before platform error logging. Duplicate consent preserves the pending manifest revision.
+- Schedules physics objects across owners with a rotating queue and charges overruns to the object that used the slice.
+- Includes the complete English-first and Russian guides and reproducible release archives.
+
 ## 3.0.0-dev.19
 
 - Fabric includes the same ERP 1.2.1 artifact that can be installed standalone. ERP coordinates the native resource stack and shows Bridge transfer and preparation progress.
