@@ -1,1 +1,2 @@
 *.wat text eol=lf
+gradlew text eol=lf
