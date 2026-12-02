@@ -10,18 +10,30 @@ import java.util.zip.ZipInputStream;
 
 /** Bounded authenticated resource stream. Archives and their entries never touch disk in plaintext. */
 final class ClientResourceBundle {
+    // The protocol permits at most eight concurrently installed namespaces of up to 8 MiB each.
+    private static final long MAX_REFERENCED_BYTES_PER_SESSION = 64L * 1024 * 1024;
     private static final class Pending {
         final String hash, scope; final byte[] data; final int count; int next;
         Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); }
+        boolean duplicateFirst(VisualWire.ResourceChunk c, String incomingScope) {
+            if (next < 1 || !scope.equals(incomingScope) || !hash.equals(c.sha256())
+                    || data.length != c.totalBytes() || count != c.count()) return false;
+            byte[] bytes = c.bytes();
+            for (int i = 0; i < bytes.length; i++) if (data[i] != bytes[i]) return false;
+            return true;
+        }
     }
     private static final Map<String, Pending> pending = new HashMap<>();
     private record Installed(String hash, int definitions) {}
+    private record Installing(String scope, String namespace, String hash, long session) {}
     private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
+    private static final Set<Installing> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
     private static final java.util.concurrent.ExecutorService worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2), r -> {
         var thread = new Thread(r, "ExpertBridge bundle unpack"); thread.setDaemon(true); return thread;
     });
     private static volatile long generation;
+    private static long referencedBytes;
     static long chunksReceived, referencesReceived;
     private ClientResourceBundle() {}
     static void clear() {
@@ -29,6 +41,7 @@ final class ClientResourceBundle {
         installed.clear();
         residentDefinitions.clear();
         generation++;
+        resetReferenceBudget();
         ClientResourcePacks.clear();
         ClientPcmBank.clear();
     }
@@ -46,19 +59,17 @@ final class ClientResourceBundle {
                 referencesReceived++;
                 if (acknowledgeInstalled(ref.namespace(), ref.sha256(), true)) return true;
                 ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
-                var data = MeshCacheClient.getBytes(scope, ref.sha256());
-                if (data.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
-                ClientResourcePacks.progress(ref.namespace(), ref.sha256());
-                return install(ref.namespace(), ref.sha256(), data.get(), epoch, scope);
+                var handle = MeshCacheClient.getBytesHandle(scope, ref.sha256());
+                if (handle.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
+                return installCached(ref.namespace(), ref.sha256(), handle.get(), epoch, scope);
             }
             if (operation instanceof VisualWire.ResourceChunk c) {
                 chunksReceived++;
                 if (acknowledgeInstalled(c.namespace(), c.sha256(), c.index() == 0)) return true;
                 var p = pending.get(c.namespace());
-                // A newer authenticated sequence with index zero explicitly restarts this namespace.
-                // Duplicate/old epoch frames have already been rejected by ClientVisuals.
-                if (p == null || c.index() == 0) {
-                    if (c.index() != 0 || p == null && pending.size() >= 2) return false;
+                if (p != null && c.index() == 0) return p.duplicateFirst(c, scope);
+                if (p == null) {
+                    if (c.index() != 0 || pending.size() >= 2) return false;
                     p = new Pending(c, scope); pending.put(c.namespace(), p);
                 }
                 if (!p.scope.equals(scope) || !p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
@@ -90,11 +101,51 @@ final class ClientResourceBundle {
     }
 
     private static boolean install(String namespace, String hash, byte[] data, long epoch, String scope) {
+        return submitInstall(scope, namespace, hash, 0,
+                session -> unpack(namespace, hash, data, epoch, session, scope));
+    }
+    private static boolean installCached(String namespace, String hash, MeshCacheClient.BytesHandle handle,
+                                         long epoch, String scope) {
+        return submitInstall(scope, namespace, hash, handle.size(), session -> {
+            ClientResourcePacks.progress(namespace, hash);
+            unpack(namespace, hash, handle.copyForWorker(), epoch, session, scope);
+        });
+    }
+    private static boolean submitInstall(String scope, String namespace, String hash, int referenceBytes,
+                                         java.util.function.LongConsumer task) {
         final long session = generation;
+        var key = new Installing(scope, namespace, hash, session);
+        if (!installing.add(key)) return true;
+        if (referenceBytes > 0 && !reserveReferenceBytes(session, referenceBytes)) {
+            installing.remove(key);
+            failed(namespace, hash, session);
+            return false;
+        }
         installed.remove(namespace);
         ClientResourcePacks.showLoading(namespace, hash, "verify", 0, -1);
-        try { worker.execute(() -> unpack(namespace, hash, data, epoch, session, scope)); return true; }
-        catch (java.util.concurrent.RejectedExecutionException busy) { failed(namespace, hash, session); return false; }
+        try {
+            worker.execute(() -> {
+                try { task.accept(session); }
+                finally { installing.remove(key); }
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            installing.remove(key);
+            if (referenceBytes > 0) releaseReferenceBytes(session, referenceBytes);
+            failed(namespace, hash, session);
+            return false;
+        }
+    }
+    private static synchronized boolean reserveReferenceBytes(long session, int bytes) {
+        if (session != generation || referencedBytes > MAX_REFERENCED_BYTES_PER_SESSION - bytes) return false;
+        referencedBytes += bytes;
+        return true;
+    }
+    private static synchronized void releaseReferenceBytes(long session, int bytes) {
+        if (session == generation) referencedBytes -= bytes;
+    }
+    private static synchronized void resetReferenceBudget() {
+        referencedBytes = 0;
     }
     private static void unpack(String namespace, String hash, byte[] data, long epoch, long session, String scope) {
         if (!VisualMeshAssembly.sha256(data).equals(hash) || data.length < 4

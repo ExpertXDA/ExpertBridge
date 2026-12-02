@@ -23,6 +23,13 @@ final class MeshCacheClient {
     private static final int MAX_PENDING_DISK_BYTES = 16 * 1024 * 1024;
     private static final AtomicLong pendingBytes = new AtomicLong();
     private record Entry(byte[] data, VisualMesh.Asset mesh) {}
+    static final class BytesHandle {
+        private final byte[] data;
+
+        private BytesHandle(byte[] data) { this.data = data; }
+        int size() { return data.length; }
+        byte[] copyForWorker() { return data.clone(); }
+    }
     private static final AvatarAssetCache<Entry> resident = new AvatarAssetCache<>(900, 48 * 1024 * 1024);
     private static final ExecutorService io = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(124), task -> {
@@ -83,8 +90,8 @@ final class MeshCacheClient {
         return lookup(origin, hash).map(Entry::mesh);
     }
 
-    static synchronized Optional<byte[]> getBytes(String origin, String hash) {
-        return lookup(origin, hash).map(entry -> entry.data().clone());
+    static synchronized Optional<BytesHandle> getBytesHandle(String origin, String hash) {
+        return lookup(origin, hash).map(entry -> new BytesHandle(entry.data()));
     }
 
     static void put(String origin, VisualMesh.Asset mesh) {
