@@ -41,7 +41,9 @@ public final class ClientVisuals {
     public static void cacheInventory(String scope, java.util.function.Consumer<List<String>> callback) {
         MeshCacheClient.inventory(scope, callback);
     }
-    public static void cacheMiss(String scope) { MeshCacheClient.clearInventory(scope); }
+    public static List<String> meshResyncInventory(String scope) {
+        return MeshCacheClient.meshResyncInventory(scope);
+    }
 
     private static final Map<String, ItemDisplay> displays = new HashMap<>();
     private static final Map<UUID, Entity> entities = new HashMap<>();
@@ -166,9 +168,10 @@ public final class ClientVisuals {
             preparedState.clear();
         }
         boolean accepted = replica.accept(frame, now);
-        if (accepted) accepted = ClientResourceBundle.accept(
-                frame.operation(), activeEpoch, ClientBridge.cacheScope());
         if (accepted) {
+            // Bundle rejection has its own acknowledgement and retry policy. This frame
+            // still belongs to the accepted scene sequence.
+            ClientResourceBundle.accept(frame.operation(), activeEpoch, ClientBridge.cacheScope());
             clockOffset = Math.min(clockOffset, now - frame.sentMillis());
             if (frame.operation() instanceof VisualWire.Unprepare release
                     && prepared.remove(release.asset(), release.request())) preparedState.remove(release.asset());

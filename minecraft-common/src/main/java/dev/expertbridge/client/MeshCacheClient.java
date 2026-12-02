@@ -114,19 +114,13 @@ final class MeshCacheClient {
         residentBundles.clear();
     }
 
-    static void clearInventory(String origin) {
-        synchronized (MeshCacheClient.class) {
-            if (!matches(origin)) return;
-            generation++;
-            warmed = true;
-            resident.clear();
-            residentBundles.clear();
-        }
-        disk.thenAccept(cache -> submit(() -> {
-            if (cache != null) {
-                try { cache.clearScope(origin); } catch (IOException failure) { }
-            }
-        }, () -> {}));
+    static synchronized List<String> meshResyncInventory(String origin) {
+        if (!matches(origin)) return List.of();
+        warmed = true;
+        // A new scene snapshot must retransmit its mesh definitions. Resource archives
+        // have independent integrity checks and must remain available to outstanding offers.
+        for (String hash : resident.keys()) if (!residentBundles.contains(hash)) resident.remove(hash);
+        return residentBundles.stream().sorted().toList();
     }
 
     private static synchronized long open(String origin) {

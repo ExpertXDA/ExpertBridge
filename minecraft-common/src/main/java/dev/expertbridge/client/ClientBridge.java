@@ -379,8 +379,10 @@ public final class ClientBridge {
 
     private static void resyncVisuals() {
         if (!ClientVisuals.resyncDue()) return;
-        ClientVisuals.cacheMiss(cacheScope());
-        if (sendInventory(List.of())) send(new Wire.VisualResync(epoch));
+        var bundles = ClientVisuals.meshResyncInventory(cacheScope());
+        if (Boolean.getBoolean("expertbridge.lab"))
+            LogUtils.getLogger().info("BRIDGE_VISUAL_RESYNC retainedBundleReferences={}", bundles.size());
+        if (sendInventory(bundles)) send(new Wire.VisualResync(epoch));
     }
 
     private static void receiveProtectedVisual(Wire.Packet packet) {
