@@ -175,10 +175,8 @@ public final class ClientResourcePacks {
         tail=tail.handle((v,e)->null).thenComposeAsync(v->{
             if(token!=generation) return CompletableFuture.failedFuture(new IllegalStateException("Expired resource session"));
             if (sameAssets(packs.get(namespace), assets)) return CompletableFuture.completedFuture(null);
-            long bytes=assets.values().stream().mapToLong(a->a.length).sum();
-            long pixels=pixelCount(assets), fonts=fontCount(assets);
-            for(var e:packs.entrySet()) if(!e.getKey().equals(namespace)) { bytes+=e.getValue().values().stream().mapToLong(a->a.length).sum(); pixels+=pixelCount(e.getValue()); fonts+=fontCount(e.getValue()); }
-            if(pixels>16_777_216 || fonts>8 || bytes>32L*1024*1024 || (!packs.containsKey(namespace)&&packs.size()>=8)) return CompletableFuture.failedFuture(new IllegalArgumentException("Session GUI budget"));
+            if (!fitsGuiBudget(namespace, assets))
+                return CompletableFuture.failedFuture(new IllegalArgumentException("Session GUI budget"));
             if (!reloads.reserve()) return CompletableFuture.failedFuture(new IllegalStateException("Bridge resource reload budget"));
             var client = Minecraft.getInstance();
             var timer = CompletableFuture.delayedExecutor(reloads.delay(System.nanoTime()), TimeUnit.NANOSECONDS, client);
@@ -222,16 +220,7 @@ public final class ClientResourcePacks {
                 if (session != generation) throw new IllegalStateException("Expired resource session");
                 previous = packs.get(namespace);
                 if (sameAssets(previous, assets)) return false;
-                long bytes = assets.values().stream().mapToLong(data -> data.length).sum();
-                long pixels = pixelCount(assets);
-                long fonts = fontCount(assets);
-                for (var entry : packs.entrySet()) {
-                    if (entry.getKey().equals(namespace)) continue;
-                    bytes += entry.getValue().values().stream().mapToLong(data -> data.length).sum();
-                    pixels += pixelCount(entry.getValue());
-                    fonts += fontCount(entry.getValue());
-                }
-                if (pixels > 16_777_216 || fonts > 8 || bytes > 32L * 1024 * 1024 || (previous == null && packs.size() >= 8)) {
+                if (!fitsGuiBudget(namespace, assets)) {
                     throw new IllegalArgumentException("Session GUI budget");
                 }
                 if (!reloads.reserve()) throw new IllegalStateException("Bridge resource reload budget");
@@ -264,6 +253,22 @@ public final class ClientResourcePacks {
         if (previous == null) return next.isEmpty();
         return previous.size() == next.size() && next.entrySet().stream()
                 .allMatch(entry -> Arrays.equals(previous.get(entry.getKey()), entry.getValue()));
+    }
+
+    private static boolean fitsGuiBudget(String namespace, Map<Identifier,byte[]> assets) {
+        if (!packs.containsKey(namespace) && packs.size() >= 8) return false;
+        long bytes = byteCount(assets), pixels = pixelCount(assets), fonts = fontCount(assets);
+        for (var entry : packs.entrySet()) {
+            if (entry.getKey().equals(namespace)) continue;
+            bytes += byteCount(entry.getValue());
+            pixels += pixelCount(entry.getValue());
+            fonts += fontCount(entry.getValue());
+        }
+        return bytes <= 32L * 1024 * 1024 && pixels <= 16_777_216 && fonts <= 8;
+    }
+
+    private static long byteCount(Map<Identifier,byte[]> assets) {
+        return assets.values().stream().mapToLong(data -> data.length).sum();
     }
     private static long pixelCount(Map<Identifier,byte[]> assets) {
         long total=0;
