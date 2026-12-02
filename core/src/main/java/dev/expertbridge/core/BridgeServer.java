@@ -791,8 +791,9 @@ public final class BridgeServer implements ExpertBridgeApi {
             failures.run(() -> resetHolds(player, session));
             failures.run(() -> changed(player, session));
             failures.throwIfAny();
-        } else if (session.state == ClientState.CONSENT_PENDING
-                || session.state == ClientState.DENIED) {
+        } else if (!session.consent
+                && (session.state == ClientState.CONSENT_PENDING
+                        || session.state == ClientState.DENIED)) {
             session.consent = true;
             session.state = ClientState.CONSENT_PENDING;
             manifest(player, session, true);
