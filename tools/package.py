@@ -7,6 +7,8 @@ import shutil
 import struct
 import zipfile
 
+from release_sources import write_tracked_source_zip
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.search(r"version\s*=\s*'([^']+)'", (ROOT / 'build.gradle').read_text(encoding='utf-8')).group(1)
 OUT = ROOT / 'dist'
@@ -16,7 +18,8 @@ TOOLS = {'build.ps1', 'capture-client.py', 'launch-client.py', 'platform_test.py
          'proxy_network_test.py', 'proxy_test.py', 'native_test.py', 'consent_test.py',
          'no_mod_test.py', 'prototype_test.py', 'chat_probe.cjs', 'protocol_load.cjs',
          'install_protocol_lab.py', 'requirements-test.txt', 'fetch-dependencies.py',
-         'dependencies.json', 'fetch_spigot.py', 'fetch_velocity.py', 'package.py'}
+         'dependencies.json', 'fetch_spigot.py', 'fetch_velocity.py', 'package.py',
+         'release_sources.py'}
 
 
 def sha(path):
@@ -90,18 +93,18 @@ def archive(path, files):
         assert z.testzip() is None
 
 
-source_files = []
-for p in ROOT.rglob('*'):
-    if not p.is_file():
-        continue
-    rel = p.relative_to(ROOT)
-    if any(part in {'build', '.gradle', '.git', 'run', 'dist', 'evidence', '__pycache__', 'node_modules'} for part in rel.parts):
-        continue
-    if rel.parts[0] == 'tools' and (len(rel.parts) != 2 or p.name not in TOOLS):
-        continue
-    source_files.append((p, rel.as_posix()))
+excluded_sources = {'build', '.gradle', '.git', 'run', 'dist', 'evidence', '__pycache__', 'node_modules'}
+
+
+def include_source(path):
+    if set(path.parts) & excluded_sources:
+        return False
+    return path.parts[0] != 'tools' or len(path.parts) == 2 and path.name in TOOLS
+
+
 sources = OUT / f'ExpertBridge-{VERSION}-sources.zip'
-archive(sources, source_files)
+source_files = write_tracked_source_zip(
+    sources, ROOT, include_source, date_time=(2026, 10, 29, 0, 0, 0))
 docs = [(ROOT / n, n) for n in ('README.md', 'KNOWN_ISSUES.md')]
 docs += [(p, p.relative_to(ROOT).as_posix()) for p in (ROOT / 'docs').glob('*.md')]
 configs = []
