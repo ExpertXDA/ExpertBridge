@@ -16,7 +16,14 @@ import java.util.UUID;
 
 /** Server-thread registry for action definitions, player availability, and contexts. */
 final class BridgeActionCatalog {
-    private final Map<ActionId, ActionDefinition> definitions = new TreeMap<>();
+    enum Owner {
+        PROXY,
+        BACKEND
+    }
+
+    private record OwnedDefinition(ActionDefinition definition, Owner owner) {}
+
+    private final Map<ActionId, OwnedDefinition> definitions = new TreeMap<>();
     private final Map<UUID, Set<ActionId>> availability = new HashMap<>();
     private final Map<ActionId, InputContext> contexts = new TreeMap<>();
     private final int maxActions;
@@ -27,7 +34,8 @@ final class BridgeActionCatalog {
     }
 
     ActionDefinition definition(ActionId action) {
-        return definitions.get(action);
+        var registered = definitions.get(action);
+        return registered == null ? null : registered.definition();
     }
 
     Set<ActionId> visibleActions(UUID player) {
@@ -46,20 +54,23 @@ final class BridgeActionCatalog {
         manifestBudget = bytes;
     }
 
-    void register(ActionDefinition definition) {
+    void register(Owner owner, ActionDefinition definition) {
         if (encodedSize(definition) > manifestBudget) {
             throw new IllegalArgumentException("Action exceeds manifest budget");
         }
-        if (definitions.putIfAbsent(definition.id(), definition) != null) {
+        if (definitions.putIfAbsent(definition.id(), new OwnedDefinition(definition, owner))
+                != null) {
             throw new IllegalArgumentException("Action already owned: " + definition.id());
         }
     }
 
-    void update(ActionDefinition definition) {
+    void update(Owner owner, ActionDefinition definition) {
         var action = definition.id();
-        if (!definitions.containsKey(action)) {
+        var registered = definitions.get(action);
+        if (registered == null) {
             throw new IllegalArgumentException("Unknown action");
         }
+        requireOwner(action, registered, owner);
         for (var available : availability.values()) {
             if (available.contains(action)
                     && available.stream()
@@ -68,32 +79,43 @@ final class BridgeActionCatalog {
                                                     encodedSize(
                                                             id.equals(action)
                                                                     ? definition
-                                                                    : definitions.get(id)))
+                                                                    : definitions
+                                                                            .get(id)
+                                                                            .definition()))
                                     .sum()
                             > manifestBudget) {
                 throw new IllegalArgumentException("Updated action exceeds player manifest budget");
             }
         }
-        definitions.put(action, definition);
+        definitions.put(action, new OwnedDefinition(definition, owner));
     }
 
-    void unregister(ActionId action) {
+    boolean unregister(Owner owner, ActionId action) {
+        var registered = definitions.get(action);
+        if (registered == null) return false;
+        requireOwner(action, registered, owner);
         definitions.remove(action);
         availability.values().forEach(available -> available.remove(action));
+        return true;
     }
 
-    void setAvailability(UUID player, ActionId action, boolean available) {
-        if (!definitions.containsKey(action)) {
+    void setAvailability(Owner owner, UUID player, ActionId action, boolean available) {
+        var registered = definitions.get(action);
+        if (registered == null) {
             throw new IllegalArgumentException("Unregistered action: " + action);
         }
+        requireOwner(action, registered, owner);
         var actions = availability.computeIfAbsent(player, key -> new HashSet<>());
         if (available) {
             if (!actions.contains(action)) {
                 if (actions.size() >= maxActions) {
                     throw new IllegalStateException("Action limit exceeded");
                 }
-                if (actions.stream().mapToInt(id -> encodedSize(definitions.get(id))).sum()
-                                + encodedSize(definitions.get(action))
+                if (actions.stream()
+                                        .mapToInt(
+                                                id -> encodedSize(definitions.get(id).definition()))
+                                        .sum()
+                                + encodedSize(registered.definition())
                         > manifestBudget) {
                     throw new IllegalArgumentException("Player manifest byte budget exceeded");
                 }
@@ -109,8 +131,9 @@ final class BridgeActionCatalog {
         if (actions != null) {
             actions.removeIf(
                     id -> {
-                        var definition = definitions.get(id);
-                        return definition == null || definition.scope() == Scope.BACKEND;
+                        var registered = definitions.get(id);
+                        return registered == null
+                                || registered.definition().scope() == Scope.BACKEND;
                     });
         }
     }
@@ -143,6 +166,13 @@ final class BridgeActionCatalog {
         return contexts.values().stream().anyMatch(context -> context.actions().contains(action))
                 ? 750
                 : 3000;
+    }
+
+    private static void requireOwner(
+            ActionId action, OwnedDefinition registered, Owner expected) {
+        if (registered.owner() != expected) {
+            throw new IllegalArgumentException("Action owned by another source: " + action);
+        }
     }
 
     private static int encodedSize(ActionDefinition definition) {

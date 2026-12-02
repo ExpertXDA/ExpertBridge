@@ -148,7 +148,7 @@ public final class VelocityBridge {
         bridge.manifestBudget(Integer.parseInt(config.getProperty("limits.max-manifest-bytes")));
         bridge.input().onInput(this::input);
         bridge.clients().onSession(this::session);
-        actions = new BackendActions(log, bridge.input(), peers);
+        actions = new BackendActions(log, bridge.backendInput(), peers);
         BridgeServices.install(bridge);
         visualRelay = new BackendVisualRelay(bridge.visuals());
         visualRelay.onResourceTimeout((player, resource) -> {

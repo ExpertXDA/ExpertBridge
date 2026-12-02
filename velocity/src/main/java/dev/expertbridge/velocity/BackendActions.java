@@ -9,6 +9,7 @@ import dev.expertbridge.core.Wire;
 
 import org.slf4j.Logger;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -17,6 +18,9 @@ import java.util.Set;
 import java.util.UUID;
 
 final class BackendActions {
+    private record DefinitionChange(
+            ActionDefinition previous, ActionDefinition current) {}
+
     private final Logger log;
     private final BridgeInput input;
     private final Map<UUID, BackendPeer> peers;
@@ -55,11 +59,12 @@ final class BackendActions {
         for (var id : m.removes()) next.remove(id);
         for (var a : m.upserts()) next.add(a.id());
         if (next.size() > 128) return;
+        long additions = m.upserts().stream().filter(a -> !registry.containsKey(a.id())).count();
+        if (registry.size() + additions > 4096) {
+            log.warn("Backend action registry limit reached");
+            return;
+        }
         for (var a : m.upserts()) {
-            if (!registry.containsKey(a.id()) && registry.size() >= 4096) {
-                log.warn("Backend action registry limit reached");
-                return;
-            }
             var prior = registry.get(a.id());
             if (prior != null && !prior.equals(a)) {
                 boolean usedElsewhere =
@@ -78,19 +83,80 @@ final class BackendActions {
                 }
             }
         }
+        var definitions = new ArrayList<DefinitionChange>();
+        var revoked = new ArrayList<ActionId>();
+        var granted = new ArrayList<ActionId>();
         try {
             for (var a : m.upserts()) {
-                var prior = registry.put(a.id(), a);
-                if (prior == null) input.register(a);
-                else if (!prior.equals(a)) input.update(a);
+                var prior = registry.get(a.id());
+                if (prior == null) {
+                    input.register(a);
+                    registry.put(a.id(), a);
+                    definitions.add(new DefinitionChange(null, a));
+                } else if (!prior.equals(a)) {
+                    input.update(a);
+                    registry.put(a.id(), a);
+                    definitions.add(new DefinitionChange(prior, a));
+                }
             }
-            for (var id : new HashSet<>(peer.ids))
-                if (!next.contains(id)) input.availability(player, id, false);
-            for (var id : next) input.availability(player, id, true);
+            for (var id : new HashSet<>(peer.ids)) {
+                if (!next.contains(id)) {
+                    input.availability(player, id, false);
+                    revoked.add(id);
+                }
+            }
+            for (var id : next) {
+                input.availability(player, id, true);
+                if (!peer.ids.contains(id)) granted.add(id);
+            }
             peer.ids = next;
         } catch (IllegalArgumentException | IllegalStateException e) {
+            rollback(player, granted, revoked, definitions);
             log.warn("Rejected backend action manifest: {}", e.getMessage());
         }
+    }
+
+    private void rollback(
+            UUID player,
+            List<ActionId> granted,
+            List<ActionId> revoked,
+            List<DefinitionChange> definitions) {
+        RuntimeException failure = null;
+        for (int i = granted.size() - 1; i >= 0; i--) {
+            try {
+                input.availability(player, granted.get(i), false);
+            } catch (RuntimeException error) {
+                failure = suppress(failure, error);
+            }
+        }
+        for (int i = revoked.size() - 1; i >= 0; i--) {
+            try {
+                input.availability(player, revoked.get(i), true);
+            } catch (RuntimeException error) {
+                failure = suppress(failure, error);
+            }
+        }
+        for (int i = definitions.size() - 1; i >= 0; i--) {
+            var change = definitions.get(i);
+            try {
+                if (change.previous() == null) {
+                    input.unregister(change.current().id());
+                    registry.remove(change.current().id(), change.current());
+                } else {
+                    input.update(change.previous());
+                    registry.put(change.previous().id(), change.previous());
+                }
+            } catch (RuntimeException error) {
+                failure = suppress(failure, error);
+            }
+        }
+        if (failure != null) log.error("Failed to roll back backend action manifest", failure);
+    }
+
+    private static RuntimeException suppress(RuntimeException failure, RuntimeException error) {
+        if (failure == null) return error;
+        if (failure != error && failure.getSuppressed().length < 16) failure.addSuppressed(error);
+        return failure;
     }
 
     void clearContexts(UUID player) {

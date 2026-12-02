@@ -259,6 +259,7 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     private final BridgeActionCatalog actions;
+    private final BridgeInput backendInput = new BackendInput();
     private final Map<UUID, Session> sessions = new HashMap<>();
     private final List<Consumer<InputEvent>> inputs = new ArrayList<>();
     private final List<Consumer<SessionEvent>> changes = new ArrayList<>();
@@ -273,6 +274,59 @@ public final class BridgeServer implements ExpertBridgeApi {
     private final Consumer<RuntimeException> errors;
     private final java.util.concurrent.ThreadPoolExecutor outboundWorkers;
     private final OutboundPreparation outboundPreparation;
+
+    private final class BackendInput implements BridgeInput {
+        @Override
+        public void register(ActionDefinition action) {
+            BridgeServer.this.register(BridgeActionCatalog.Owner.BACKEND, action);
+        }
+
+        @Override
+        public void update(ActionDefinition action) {
+            BridgeServer.this.update(BridgeActionCatalog.Owner.BACKEND, action);
+        }
+
+        @Override
+        public void unregister(ActionId id) {
+            BridgeServer.this.unregister(BridgeActionCatalog.Owner.BACKEND, id);
+        }
+
+        @Override
+        public void availability(UUID player, ActionId id, boolean available) {
+            BridgeServer.this.availability(
+                    BridgeActionCatalog.Owner.BACKEND, player, id, available);
+        }
+
+        @Override
+        public Subscription onInput(Consumer<InputEvent> listener) {
+            return BridgeServer.this.onInput(listener);
+        }
+
+        @Override
+        public boolean hasContextInput() {
+            return BridgeServer.this.hasContextInput();
+        }
+
+        @Override
+        public void registerContext(InputContext context) {
+            BridgeServer.this.registerContext(context);
+        }
+
+        @Override
+        public void unregisterContext(ActionId id) {
+            BridgeServer.this.unregisterContext(id);
+        }
+
+        @Override
+        public boolean supportsContexts(UUID player) {
+            return BridgeServer.this.supportsContexts(player);
+        }
+
+        @Override
+        public boolean supportsWheelInput(UUID player) {
+            return BridgeServer.this.supportsWheelInput(player);
+        }
+    }
 
     public BridgeServer(
             String network,
@@ -361,6 +415,12 @@ public final class BridgeServer implements ExpertBridgeApi {
         if (Thread.currentThread() != owner)
             throw new IllegalStateException(
                     "ExpertBridge API must run on the owning server thread");
+    }
+
+    /** Platform adapter view whose actions cannot mutate proxy-owned registrations. */
+    public BridgeInput backendInput() {
+        thread();
+        return backendInput;
     }
 
     public void connect(UUID player) {
@@ -961,14 +1021,22 @@ public final class BridgeServer implements ExpertBridgeApi {
 
     @Override
     public void register(ActionDefinition definition) {
+        register(BridgeActionCatalog.Owner.PROXY, definition);
+    }
+
+    private void register(BridgeActionCatalog.Owner owner, ActionDefinition definition) {
         thread();
-        actions.register(definition);
+        actions.register(owner, definition);
     }
 
     @Override
     public void update(ActionDefinition definition) {
+        update(BridgeActionCatalog.Owner.PROXY, definition);
+    }
+
+    private void update(BridgeActionCatalog.Owner owner, ActionDefinition definition) {
         thread();
-        actions.update(definition);
+        actions.update(owner, definition);
         for (var entry : sessions.entrySet()) {
             var player = entry.getKey();
             var session = entry.getValue();
@@ -987,16 +1055,28 @@ public final class BridgeServer implements ExpertBridgeApi {
 
     @Override
     public void unregister(ActionId action) {
-        actionPickService.release(action);
+        unregister(BridgeActionCatalog.Owner.PROXY, action);
+    }
+
+    private void unregister(BridgeActionCatalog.Owner owner, ActionId action) {
         thread();
-        actions.unregister(action);
+        actions.unregister(owner, action);
+        actionPickService.release(action);
         for (var entry : sessions.entrySet()) manifest(entry.getKey(), entry.getValue(), false);
     }
 
     @Override
     public void availability(UUID player, ActionId action, boolean available) {
+        availability(BridgeActionCatalog.Owner.PROXY, player, action, available);
+    }
+
+    private void availability(
+            BridgeActionCatalog.Owner owner,
+            UUID player,
+            ActionId action,
+            boolean available) {
         thread();
-        actions.setAvailability(player, action, available);
+        actions.setAvailability(owner, player, action, available);
         var session = sessions.get(player);
         if (session != null) manifest(player, session, false);
     }
