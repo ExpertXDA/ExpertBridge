@@ -1,0 +1,24 @@
+# Java SDK
+
+Подключи JAR нужной версии `expertbridge-api` с областью `compileOnly`. Для Paper укажи `depend: [ExpertBridge]` и получи сервис Bukkit при включении плагина.
+
+```java
+var bridge = getServer().getServicesManager().load(ExpertBridgeApi.class);
+if (bridge != null && bridge.hasPhysics()) {
+    getLogger().info("Bridge Physics is available");
+}
+```
+
+| API | Назначение |
+| --- | --- |
+| `input()`, `clients()` | Регистрация действий, ввод, согласованные возможности и события сессии |
+| `uis()`, `itemStores()` | GUI-документы, слоты и сохранение предметов |
+| `visuals()`, `worldVisuals()` | Локальные визуальные ресурсы и мировые программы |
+| `animations()`, `cameras()`, `actorControl()` | Позы игроков, камера и управление актёрами |
+| `resourceProfiles()` | Версионированные зависимости и готовность на зрителя |
+| `physics()` | Общие программы движения и авторитетные обновления |
+| `sceneMedia()`, `clientNotices()` | Проигрывание сцен и уведомления клиента |
+
+Проверяй наличие сервиса и возможности зрителя. Регистрируй объекты на потоке владельца. Перед обработкой ввода перепроверяй владельца и игровые права. При отключении плагина закрывай владельцев и подписки.
+
+Установи [пример Spring-chain](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) и выполни `bridgephysics <игрок>`. Пример регистрирует собственный Wasm-модуль. Его [исходник на WAT](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) находится в репозитории. Другие интеграции описаны в [примерах Java API](../API.md) и [быстром старте GUI](../PLUGIN_QUICKSTART.md).

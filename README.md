@@ -1,34 +1,25 @@
 # ExpertBridge
 
-ExpertBridge связывает плагины Paper и Leaf с клиентом Minecraft. Плагины могут регистрировать действия, интерфейсы, анимации, камеру, локальные визуальные эффекты, ресурсы и переносимые программы движения. Игровые события и урон остаются на сервере.
+[English documentation](docs/en/README.md) | [Русский](README.ru.md)
 
-## Установка
+ExpertBridge connects Paper and Leaf plugins to the Minecraft client. Plugins can register actions, interfaces, animations, local effects, camera controls, resources and portable movement programs. The server remains authoritative for gameplay and damage.
 
-1. На Minecraft 1.21.11 с Java 21 положи серверный JAR Bridge для Paper в `plugins`. Leaf использует тот же JAR.
-2. Установи Fabric Loader 0.19.2 и Fabric API 0.141.6+1.21.11. Положи клиентский Bridge в `mods` и подтверди доверие серверу в игре.
-3. Проверь своё подключение командой `/expertbridge`. Администратор может использовать `/expertbridge status <игрок>`, `/expertbridge resources <игрок>` и `/expertbridge physics`.
+## Install
 
-ERP 1.2.1 уже вложен в клиентский Fabric JAR. Тот же артефакт доступен как отдельный ERP. На сервере без Bridge встроенный ERP обслуживает обычные ресурс-паки. При загрузке ресурсов Bridge этот же интерфейс показывает передачу, проверку, применение и подготовку.
+1. Run Minecraft 1.21.11 and Java 21. Put the Paper build of Bridge in the Paper or Leaf server's `plugins` directory.
+2. On the client, install Fabric Loader 0.19.2 and Fabric API 0.141.6+1.21.11, then put the Fabric Bridge JAR in `mods`.
+3. Connect and grant consent to the server's Bridge features. `/expertbridge` shows your session. Admins can use `/expertbridge status <player>`, `/expertbridge resources <player>` and `/expertbridge physics`.
 
-Velocity устанавливается отдельным JAR на прокси. Настрой идентификаторы и общий секрет по [инструкции конфигурации](docs/CONFIGURATION.md).
+Fabric Bridge includes ERP 1.2.1. The same ERP artifact is available separately. The bundled ERP handles ordinary packs on a server that has no Bridge. When Bridge transfers resources, the ERP interface shows download, verification, apply and preparation progress.
 
-## Быстрый старт SDK
+## Develop
 
-Добавь `expertbridge-api` в класспас плагина с областью `compileOnly`. Получи сервис через Bukkit после загрузки Bridge.
+Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertBridgeApi` from Bukkit's `ServicesManager`. Install the [Spring-chain example](examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>` to use an independent Wasm kernel.
 
-```java
-ExpertBridgeApi bridge = getServer().getServicesManager().load(ExpertBridgeApi.class);
-if (bridge != null && bridge.hasPhysics()) {
-    // Здесь адаптер может подключить собственный модуль через bridge.physics().
-}
-```
+- [Java SDK](docs/en/SDK.md)
+- [Installation and configuration](docs/en/INSTALL.md)
+- [Build, verification and rollback](docs/en/BUILD.md)
+- [Compatibility](docs/en/COMPATIBILITY.md)
+- [Security](docs/en/SECURITY.md)
 
-[Пример Spring-chain](examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) запускается командой `bridgephysics <игрок>` после установки JAR примера. [Навигатор документации](docs/README.md) ведёт к контрактам сервисов, Wasm ABI, ресурсам и протоколу.
-
-## Сборка и обновление
-
-[Сборка, проверка и откат](docs/BUILD_UPDATE.md) описывают wrapper, зависимости, отдельный checkout ERP и безопасную замену JAR. [Совместимость](docs/COMPATIBILITY.md) перечисляет подтверждённые платформы и границы текущего кандидата.
-
-Текущая версия — `3.0.0-dev.19`. Состояние предрелиза описано в [changelog](CHANGELOG.md). Условия распространения приведены в [уведомлениях](docs/NOTICES.md).
-
-[English](docs/README_EN.md)
+The current version is `3.0.0-dev.19`. See the [changelog](CHANGELOG.md) for its status and [notices](docs/NOTICES.md) for distribution information.
