@@ -543,7 +543,9 @@ public final class BridgeServer implements ExpertBridgeApi {
                 try {var message=ActorCollisionWire.decode(collision.payload());if(message instanceof ActorCollisionWire.Features f && f.epoch()==s.epoch)collisionService.negotiate(player,s.epoch,f.version());else if(message instanceof ActorCollisionWire.Ready r)collisionService.acknowledge(player,r);}catch(IllegalArgumentException invalid){}
             }
             case Wire.ActorControlData actor when s.state == ClientState.ACTIVE && !backendUiRelay -> {
-                try { var message=ActorControlWire.decode(actor.payload());
+                try { final ActorControlWire.Message message;
+                    try { message=ActorControlWire.decode(actor.payload()); }
+                    catch(IllegalArgumentException invalid){return;}
                     if(message instanceof ActorControlWire.Features f && actorControlService.consumeInputFreezeFeatures(player,s.epoch,f)) { /* consumed */ }
                     else if(message instanceof ActorControlWire.Features f && f.epoch()==s.epoch){actorControlService.negotiate(player,s.epoch,f.version());if(f.version()==ActorControl.VERSION){actorControlService.offerInputFreeze(player,s.epoch);actorControlService.offerPeerSync(player,s.epoch);actorControlService.offerPeerSyncNoclip(player,s.epoch);}}
                     else if(message instanceof ActorControlWire.Ready ready)actorControlService.acknowledge(player,ready);
@@ -557,14 +559,18 @@ public final class BridgeServer implements ExpertBridgeApi {
                 } catch (IllegalArgumentException invalid) { /* No client-origin notices or actions. */ }
             }
             case Wire.SceneMediaData media when s.state == ClientState.ACTIVE && !backendUiRelay -> {
-                try {var message=SceneMediaWire.decode(media.payload());
+                try {final SceneMediaWire.Message message;
+                    try {message=SceneMediaWire.decode(media.payload());}
+                    catch(IllegalArgumentException invalid){return;}
                     if(message instanceof SceneMediaWire.Features f && f.epoch()==s.epoch)sceneMediaService.negotiate(player,s.epoch,f.version());
                     else if(message instanceof SceneMediaWire.Ready r)sceneMediaService.acknowledge(player,r);
                     else if(message instanceof SceneMediaWire.Prepared p)sceneMediaService.prepared(player,p);
                 } catch(IllegalArgumentException invalid) {errors.accept(invalid);}
             }
             case Wire.AvatarConstraintData peer when s.state == ClientState.ACTIVE && !backendUiRelay -> {
-                try {var message=AvatarConstraintWire.decode(peer.payload());
+                try {final AvatarConstraintWire.Message message;
+                    try {message=AvatarConstraintWire.decode(peer.payload());}
+                    catch(IllegalArgumentException invalid){return;}
                     if(message instanceof AvatarConstraintWire.Features f && f.epoch()==s.epoch){avatarConstraintService.negotiate(player,s.epoch,f.version());avatarConstraintService.offerRelative(player,s.epoch);avatarConstraintService.offerPoseProgram(player,s.epoch);avatarConstraintService.offerAdvancedPose(player,s.epoch);avatarConstraintService.offerRootedPose(player,s.epoch);avatarConstraintService.offerRelativeProgram(player,s.epoch);avatarConstraintService.offerAuthoredPeerBase(player,s.epoch);}
                     else if(message instanceof AvatarConstraintWire.RelativeFeatures f && f.epoch()==s.epoch)avatarConstraintService.relativeFeatures(player,s.epoch);
                     else if(message instanceof AvatarConstraintWire.Ready r)avatarConstraintService.acknowledge(player,r);
@@ -580,7 +586,9 @@ public final class BridgeServer implements ExpertBridgeApi {
                 } catch(IllegalArgumentException invalid) { /* Invalid extension never grants authority. */ }
             }
             case Wire.AvatarData avatar when s.state == ClientState.ACTIVE && !backendUiRelay -> {
-                try { var message=AvatarWire.decode(avatar.payload());
+                try { final AvatarWire.Message message;
+                    try { message=AvatarWire.decode(avatar.payload()); }
+                    catch(IllegalArgumentException invalid){return;}
                     // Always consume reserved lighting versions before general negotiate, even when invalid.
                     if(message instanceof AvatarWire.Features f && avatarConstraintService.consumeAuthoredPeerBaseFeatures(player,s.epoch,f)) { /* consumed */ }
                     else if(message instanceof AvatarWire.Features f && avatarConstraintService.consumeRelativeProgramFeatures(player,s.epoch,f)) { /* consumed */ }
