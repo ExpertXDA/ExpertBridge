@@ -48,6 +48,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -73,6 +74,7 @@ public final class VelocityBridge {
     private BackendWorldRelay worldRelay;
     private BackendUiRelay uiRelay;
     private BackendActions actions;
+    private ClientIngressAdmission clientIngress;
     private Properties config;
     private String secret;
 
@@ -100,13 +102,16 @@ public final class VelocityBridge {
     }
 
     private void initializeBridge() {
+        int inputRate =
+                Integer.parseInt(config.getProperty("limits.max-input-events-per-second"));
+        clientIngress = new ClientIngressAdmission(inputRate);
         bridge =
                 new BridgeServer(
                         config.getProperty("identity.network-id"),
                         "proxy",
                         config.getProperty("client.minimum-version"),
                         Integer.parseInt(config.getProperty("limits.max-actions-per-player")),
-                        Integer.parseInt(config.getProperty("limits.max-input-events-per-second")),
+                        inputRate,
                         Long.parseLong(config.getProperty("protocol.handshake-timeout-ms")),
                         new BridgeServer.Transport() {
                             @Override
@@ -248,7 +253,20 @@ public final class VelocityBridge {
 
     @Subscribe
     public void disconnect(DisconnectEvent event) {
-        executor.execute(() -> disconnect(event.getPlayer().getUniqueId()));
+        UUID player = event.getPlayer().getUniqueId();
+        clientIngress.beginDisconnect(player);
+        try {
+            executor.execute(
+                    () -> {
+                        try {
+                            disconnect(player);
+                        } finally {
+                            clientIngress.finishDisconnect(player);
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            clientIngress.finishDisconnect(player);
+        }
     }
 
     private void disconnect(UUID player) {
@@ -271,15 +289,40 @@ public final class VelocityBridge {
     public void message(PluginMessageEvent event) {
         if (!event.getIdentifier().equals(MAIN) && !event.getIdentifier().equals(INTERNAL)) return;
         event.setResult(PluginMessageEvent.ForwardResult.handled());
-        byte[] bytes = event.getData().clone();
-        if (bytes.length > Wire.MAX_BYTES) return;
+        byte[] data = event.getData();
+        if (data.length > Wire.MAX_BYTES) return;
         if (event.getIdentifier().equals(MAIN) && event.getSource() instanceof Player player) {
-            executor.execute(() -> receiveClient(player.getUniqueId(), bytes));
+            enqueueClient(player.getUniqueId(), data);
         } else if (event.getIdentifier().equals(INTERNAL)
                 && event.getSource() instanceof ServerConnection connection) {
             UUID player = connection.getPlayer().getUniqueId();
             String backend = connection.getServerInfo().getName();
+            byte[] bytes = data.clone();
             executor.execute(() -> receiveBackend(player, backend, connection, bytes));
+        }
+    }
+
+    private void enqueueClient(UUID player, byte[] data) {
+        var lease = clientIngress.acquire(player, data.length, now());
+        if (lease == null) return;
+        final byte[] bytes;
+        try {
+            bytes = data.clone();
+        } catch (RuntimeException | Error failure) {
+            lease.close();
+            throw failure;
+        }
+        try {
+            executor.execute(
+                    () -> {
+                        try {
+                            receiveClient(player, bytes);
+                        } finally {
+                            lease.close();
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            lease.close();
         }
     }
 
@@ -596,5 +639,6 @@ public final class VelocityBridge {
             log.warn("ExpertBridge shutdown", e);
         }
         executor.shutdownNow();
+        clientIngress.shutdown();
     }
 }
