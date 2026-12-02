@@ -45,7 +45,7 @@ class OggVorbisTest {
         ByteBuffer identification = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN);
         identification.put((byte) 1).put("vorbis".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         identification.putInt(0).put((byte) channels).putInt(rate).putInt(0).putInt(0).putInt(0);
-        identification.put((byte) 0xb8).put((byte) 1);
+        identification.put((byte) 0xd8).put((byte) 1);
         byte[] comment = {3, 'v', 'o', 'r', 'b', 'i', 's'};
         byte[] setup = {5, 'v', 'o', 'r', 'b', 'i', 's'};
         var pages = new ArrayList<byte[]>();

@@ -1,6 +1,12 @@
 .gradle/
 **/build/
+**/__pycache__/
+**/node_modules/
 run/
+logs/
 *.log
-
 /dist/
+/evidence/
+/tools/lib/
+/.idea/
+*.iml
