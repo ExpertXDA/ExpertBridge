@@ -12,8 +12,10 @@ import java.util.zip.ZipInputStream;
 final class ClientResourceBundle {
     // The protocol permits at most eight concurrently installed namespaces of up to 8 MiB each.
     private static final long MAX_REFERENCED_BYTES_PER_SESSION = 64L * 1024 * 1024;
+    private static final long ASSEMBLY_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     private static final class Pending {
         final String hash, scope; final byte[] data; final int count; int next;
+        long lastProgress = System.nanoTime();
         Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); }
         boolean duplicateFirst(VisualWire.ResourceChunk c, String incomingScope) {
             if (next < 1 || !scope.equals(incomingScope) || !hash.equals(c.sha256())
@@ -66,6 +68,9 @@ final class ClientResourceBundle {
             if (operation instanceof VisualWire.ResourceChunk c) {
                 chunksReceived++;
                 if (acknowledgeInstalled(c.namespace(), c.sha256(), c.index() == 0)) return true;
+                long now = System.nanoTime();
+                if (c.index() == 0)
+                    pending.values().removeIf(assembly -> now - assembly.lastProgress >= ASSEMBLY_IDLE_NANOS);
                 var p = pending.get(c.namespace());
                 if (p != null && c.index() == 0) return p.duplicateFirst(c, scope);
                 if (p == null) {
@@ -76,6 +81,7 @@ final class ClientResourceBundle {
                 byte[] bytes = c.bytes();
                 int offset = c.index() * 16384;
                 System.arraycopy(bytes, 0, p.data, offset, bytes.length);
+                p.lastProgress = now;
                 if (c.index() == 0)
                     ClientResourcePacks.startLoading(c.namespace(), c.sha256(), "download", bytes.length, p.data.length);
                 else ClientResourcePacks.showLoading(c.namespace(), c.sha256(), "download", offset + bytes.length, p.data.length);
@@ -106,10 +112,9 @@ final class ClientResourceBundle {
     }
     private static boolean installCached(String namespace, String hash, MeshCacheClient.BytesHandle handle,
                                          long epoch, String scope) {
-        return submitInstall(scope, namespace, hash, handle.size(), session -> {
-            ClientResourcePacks.progress(namespace, hash);
-            unpack(namespace, hash, handle.copyForWorker(), epoch, session, scope);
-        });
+        ClientResourcePacks.progress(namespace, hash);
+        return submitInstall(scope, namespace, hash, handle.size(),
+                session -> unpack(namespace, hash, handle.copyForWorker(), epoch, session, scope));
     }
     private static boolean submitInstall(String scope, String namespace, String hash, int referenceBytes,
                                          java.util.function.LongConsumer task) {
