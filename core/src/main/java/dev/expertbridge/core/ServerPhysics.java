@@ -15,7 +15,7 @@ final class ServerPhysics implements Physics {
     private static final int MAX_OWNER_MODULES = 16, MAX_MODULES = 128;
     private static final int MAX_VIEW_OBJECTS = 96, MAX_INCOMING_PER_TICK = 16;
     private static final int BURST_BYTES = 64 * 1024, REFILL_BYTES = 512 * 1024 / 20;
-    private static final int MAX_CONSECUTIVE_MISSES = 4;
+    private static final int MAX_CONSECUTIVE_OVERRUNS = 4;
     private static final long CHECKPOINT_QUEUE_TARGET_MS = 100, CHECKPOINT_ADMISSION_AGE_MS = 400;
     private static final long FULL_INTERVAL_TICKS = 40;
 
@@ -55,6 +55,7 @@ final class ServerPhysics implements Physics {
             if (previous >= object.generation()) return false;
             var live = new Live(this, kernel, object, authority);
             objects.put(object.id(), live);
+            schedule.addLast(object.id());
             generations.put(object.id(), object.generation());
             if (generations.size() > 8192) generations.remove(generations.keySet().iterator().next());
             return true;
@@ -93,6 +94,7 @@ final class ServerPhysics implements Physics {
                 if (objects.size() >= PhysicsWire.MAX_OBJECTS || generations.getOrDefault(spec.id(), 0L) >= spec.generation()) return false;
                 live = new Live(this, kernel, spec, null);
                 objects.put(spec.id(), live);
+                schedule.addLast(spec.id());
                 generations.put(spec.id(), spec.generation());
                 if (generations.size() > 8192) generations.remove(generations.keySet().iterator().next());
             } else if (live.owner != this || live.host != null || live.kernel != kernel || live.spec.generation() != spec.generation()
@@ -144,7 +146,7 @@ final class ServerPhysics implements Physics {
         PhysicsAbi.Output state;
         Control control;
         boolean initialized;
-        int missedSteps;
+        int consecutiveOverruns;
         long tick;
         Set<UUID> manualAudience = Set.of();
 
@@ -184,9 +186,11 @@ final class ServerPhysics implements Physics {
 
     private final Sender sender;
     private final LongSupplier time;
+    private final LongSupplier nanos;
     private final Thread ownerThread = Thread.currentThread();
     private final Map<String, Registration> owners = new HashMap<>();
     private final Map<UUID, Live> objects = new LinkedHashMap<>();
+    private final ArrayDeque<UUID> schedule = new ArrayDeque<>();
     private final Map<UUID, Long> generations = new LinkedHashMap<>();
     private final Map<UUID, Peer> peers = new HashMap<>();
     private long tick, artifactBytes, contextBytes, faults, longestQueueMillis, expiredCheckpoints, sentDeltas, sentFull;
@@ -196,7 +200,12 @@ final class ServerPhysics implements Physics {
     private int externalWork = PhysicsInterpreter.MAX_TICK_WORK;
     private int modules;
 
-    ServerPhysics(Sender sender, LongSupplier time) { this.sender = sender; this.time = time; }
+    ServerPhysics(Sender sender, LongSupplier time) { this(sender, time, System::nanoTime); }
+    ServerPhysics(Sender sender, LongSupplier time, LongSupplier nanos) {
+        this.sender = sender;
+        this.time = time;
+        this.nanos = Objects.requireNonNull(nanos);
+    }
 
     @Override public Owner owner(String namespace) {
         thread();
@@ -296,27 +305,32 @@ final class ServerPhysics implements Physics {
         thread();
         tick++;
         long now = time.getAsLong();
-        long start = System.nanoTime();
+        long start = nanos.getAsLong();
         var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, GUEST_DEADLINE_NANOS);
         int started = 0, initializing = 0;
-        for (Live live : List.copyOf(objects.values())) {
-            if (objects.get(live.spec.id()) != live) continue;
+        for (int remaining = schedule.size(); remaining > 0; remaining--) {
+            if (started > 0 && elapsed(start, nanos.getAsLong()) >= STEP_NANOS) break;
+            UUID id = schedule.removeFirst();
+            Live live = objects.get(id);
+            if (live == null) continue;
+            schedule.addLast(id);
             if (live.host == null) {
                 if (tick - live.tick > 10) end(live, End.STOPPED);
                 continue;
             }
             if (!live.initialized && initializing >= 1) continue;
-            if (started > 0 && System.nanoTime() - start >= STEP_NANOS) {
-                // Drop this scheduling opportunity without catch-up debt. Keep short OS/GC stalls from retiring objects.
-                if (live.initialized && ++live.missedSteps >= MAX_CONSECUTIVE_MISSES) end(live, End.BUDGET_OVERLOAD);
-                continue;
-            }
             started++;
             if (!live.initialized) initializing++;
-            live.missedSteps = 0;
-            advance(live, budget);
+            long guestNanos = advance(live, budget);
+            if (objects.get(id) == live && guestNanos >= 0) {
+                if (guestNanos >= STEP_NANOS) {
+                    if (++live.consecutiveOverruns >= MAX_CONSECUTIVE_OVERRUNS) end(live, End.BUDGET_OVERLOAD);
+                } else {
+                    live.consecutiveOverruns = 0;
+                }
+            }
         }
-        long elapsed = System.nanoTime() - start;
+        long elapsed = elapsed(start, nanos.getAsLong());
         if (started != 0) {
             stepTimes[stepCursor] = elapsed;
             stepCursor = (stepCursor + 1) % stepTimes.length;
@@ -332,26 +346,29 @@ final class ServerPhysics implements Physics {
         }
     }
 
-    private void advance(Live live, PhysicsInterpreter.Budget budget) {
+    private long advance(Live live, PhysicsInterpreter.Budget budget) {
         PhysicsAbi.Output proposed;
+        long guestNanos;
         try {
             Control control = live.host.controls(tick, live.state);
-            if (objects.get(live.spec.id()) != live) return;
+            if (objects.get(live.spec.id()) != live) return -1;
             var input = Physics.input(live.spec, tick, live.state, control);
             Scene scene = live.host.scene(tick);
-            if (objects.get(live.spec.id()) != live) return;
+            if (objects.get(live.spec.id()) != live) return -1;
             live.control = control;
+            long guestStart = nanos.getAsLong();
             proposed = live.initialized ? live.kernel.interpreter().step(input, scene, budget) : live.kernel.interpreter().init(input, scene, budget);
+            guestNanos = elapsed(guestStart, nanos.getAsLong());
         } catch (PhysicsInterpreter.ResourceLimit exhausted) {
             end(live, exhausted.aggregate() ? End.BUDGET_OVERLOAD : End.MODULE_FAULT);
-            return;
+            return -1;
         } catch (RuntimeException failed) {
             faults++;
             end(live, End.MODULE_FAULT);
-            return;
+            return -1;
         }
         try {
-            if (objects.get(live.spec.id()) != live) return;
+            if (objects.get(live.spec.id()) != live) return -1;
             live.state = Objects.requireNonNull(live.host.accept(tick, proposed));
             if (live.state.stateSchema() != live.spec.stateSchema()) throw new IllegalArgumentException("Authority changed state schema");
             live.tick = tick;
@@ -360,7 +377,14 @@ final class ServerPhysics implements Physics {
         } catch (RuntimeException failed) {
             faults++;
             end(live, End.ADAPTER_FAULT);
+            return -1;
         }
+        return guestNanos;
+    }
+
+    private static long elapsed(long start, long end) {
+        long elapsed = end - start;
+        return elapsed < 0 ? Long.MAX_VALUE : elapsed;
     }
 
     private void publish(Live live) {
@@ -394,6 +418,7 @@ final class ServerPhysics implements Physics {
 
     private void end(Live live, End reason) {
         if (!objects.remove(live.spec.id(), live)) return;
+        schedule.remove(live.spec.id());
         for (Peer peer : peers.values()) unpublish(peer, live);
         if (live.host != null) {
             try { live.host.stopped(reason); } catch (RuntimeException ignored) { faults++; }
