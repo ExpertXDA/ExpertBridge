@@ -5,6 +5,7 @@ import java.io.*;
 import java.nio.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -33,6 +34,7 @@ public final class ClientResourcePacks {
     }
     private static final Map<String, Map<Identifier, byte[]>> packs = new LinkedHashMap<>();
     private static final Set<String> ready = new HashSet<>();
+    private static final ClientResourceReloadGuard reloads = new ClientResourceReloadGuard();
     private static CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private static long generation;
     private static int queued;
@@ -42,6 +44,7 @@ public final class ClientResourcePacks {
     private static final Map<String, Plan> initialPlans = new HashMap<>();
     private static final Map<String, Loading> visibleLoading = new HashMap<>();
     private ClientResourcePacks() {}
+    static void connectionOpened() { reloads.connectionOpened(); }
     public static void coordinateWith(Coordination value) {
         coordinator = Objects.requireNonNull(value);
     }
@@ -171,14 +174,28 @@ public final class ClientResourcePacks {
         long token=generation;
         tail=tail.handle((v,e)->null).thenComposeAsync(v->{
             if(token!=generation) return CompletableFuture.failedFuture(new IllegalStateException("Expired resource session"));
+            if (sameAssets(packs.get(namespace), assets)) return CompletableFuture.completedFuture(null);
             long bytes=assets.values().stream().mapToLong(a->a.length).sum();
             long pixels=pixelCount(assets), fonts=fontCount(assets);
             for(var e:packs.entrySet()) if(!e.getKey().equals(namespace)) { bytes+=e.getValue().values().stream().mapToLong(a->a.length).sum(); pixels+=pixelCount(e.getValue()); fonts+=fontCount(e.getValue()); }
             if(pixels>16_777_216 || fonts>8 || bytes>32L*1024*1024 || (!packs.containsKey(namespace)&&packs.size()>=8)) return CompletableFuture.failedFuture(new IllegalArgumentException("Session GUI budget"));
-            ready.remove(namespace); packs.put(namespace,assets);
-            return Minecraft.getInstance().reloadResourcePacks().handleAsync((unused, failure)->{
+            if (!reloads.reserve()) return CompletableFuture.failedFuture(new IllegalStateException("Bridge resource reload budget"));
+            var client = Minecraft.getInstance();
+            var timer = CompletableFuture.delayedExecutor(reloads.delay(System.nanoTime()), TimeUnit.NANOSECONDS, client);
+            return CompletableFuture.completedFuture(null).thenComposeAsync(ignored -> {
+                if (token != generation)
+                    return CompletableFuture.failedFuture(new IllegalStateException("Expired resource session"));
+                ready.remove(namespace);
+                if (assets.isEmpty()) packs.remove(namespace);
+                else packs.put(namespace, assets);
+                reloads.started(System.nanoTime());
+                return client.reloadResourcePacks();
+            }, timer).handleAsync((unused, failure)->{
                 if(token==generation) {
-                    if(failure==null) ready.add(namespace);
+                    if (failure == null) {
+                        reloads.applied();
+                        if (!assets.isEmpty()) ready.add(namespace);
+                    }
                     else { packs.remove(namespace); ready.remove(namespace); }
                 }
                 if(failure==null) return CompletableFuture.<Void>completedFuture(null);
@@ -187,7 +204,7 @@ public final class ClientResourcePacks {
                 return Minecraft.getInstance().reloadResourcePacks().handle((v2,e2)->{
                     throw new java.util.concurrent.CompletionException(failure);
                 }).thenApply(v2 -> (Void)null);
-            },Minecraft.getInstance()).thenCompose(future->future);
+            },client).thenCompose(future->future);
         },Minecraft.getInstance());
         tail=tail.whenCompleteAsync((v,e)->queued--,Minecraft.getInstance());
         return tail;
@@ -196,7 +213,7 @@ public final class ClientResourcePacks {
         long session = generation;
         // Report queued native work while the previous stack can still draw the indicator.
         if (!sameAssets(packs.get(namespace), assets)) showLoading(namespace, hash, "apply", 0, -1);
-        return coordinator.stage(new StagedChange() {
+        final class Change implements StagedChange {
             private Map<Identifier,byte[]> previous;
             private boolean wasReady, published;
 
@@ -217,6 +234,7 @@ public final class ClientResourcePacks {
                 if (pixels > 16_777_216 || fonts > 8 || bytes > 32L * 1024 * 1024 || (previous == null && packs.size() >= 8)) {
                     throw new IllegalArgumentException("Session GUI budget");
                 }
+                if (!reloads.reserve()) throw new IllegalStateException("Bridge resource reload budget");
                 wasReady = ready.remove(namespace);
                 if (assets.isEmpty()) packs.remove(namespace);
                 else packs.put(namespace, assets);
@@ -233,8 +251,11 @@ public final class ClientResourcePacks {
                 if (wasReady) ready.add(namespace);
                 else ready.remove(namespace);
             }
-        }).thenRun(() -> {
+        }
+        var change = new Change();
+        return coordinator.stage(change).thenRun(() -> {
             if (session != generation) throw new IllegalStateException("Expired resource session");
+            if (change.published) reloads.applied();
             if (!assets.isEmpty() && sameAssets(packs.get(namespace), assets)) ready.add(namespace);
         });
     }
@@ -253,7 +274,8 @@ public final class ClientResourcePacks {
     }
     private static long fontCount(Map<Identifier,byte[]> assets) { return assets.keySet().stream().filter(id->id.getPath().endsWith(".ttf")).count(); }
     static void clear() {
-        for (String namespace : visibleLoading.keySet()) coordinator.hideProgress("expertbridge:" + namespace);
+        if (coordinator != null)
+            for (String namespace : visibleLoading.keySet()) coordinator.hideProgress("expertbridge:" + namespace);
         visibleLoading.clear();
         initialPlans.values().forEach(plan -> plan.window().close());
         initialPlans.clear();

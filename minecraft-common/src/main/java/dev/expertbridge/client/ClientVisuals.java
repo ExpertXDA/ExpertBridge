@@ -34,13 +34,14 @@ public final class ClientVisuals {
 
     private static final VisualReplica replica = new VisualReplica();
     static {
-        replica.meshCache(MeshCacheClient::get, MeshCacheClient::put);
+        replica.meshCache(hash -> MeshCacheClient.get(ClientBridge.cacheScope(), hash),
+                mesh -> MeshCacheClient.put(ClientBridge.cacheScope(), mesh));
         replica.preparedCatalog(ClientResourceBundle::residentDefinition);
     }
-    public static void cacheInventory(java.util.function.Consumer<List<String>> callback) {
-        MeshCacheClient.inventory(callback);
+    public static void cacheInventory(String scope, java.util.function.Consumer<List<String>> callback) {
+        MeshCacheClient.inventory(scope, callback);
     }
-    public static void cacheMiss() { MeshCacheClient.clearInventory(); }
+    public static void cacheMiss(String scope) { MeshCacheClient.clearInventory(scope); }
 
     private static final Map<String, ItemDisplay> displays = new HashMap<>();
     private static final Map<UUID, Entity> entities = new HashMap<>();
@@ -93,6 +94,7 @@ public final class ClientVisuals {
 
     public static void reset(long epoch) {
         activeEpoch = epoch;
+        MeshCacheClient.resetSession();
         removeAll();
         NativeVisualMesh.clear();
         replica.reset(epoch);
@@ -164,7 +166,8 @@ public final class ClientVisuals {
             preparedState.clear();
         }
         boolean accepted = replica.accept(frame, now);
-        if (accepted) accepted = ClientResourceBundle.accept(frame.operation(), activeEpoch);
+        if (accepted) accepted = ClientResourceBundle.accept(
+                frame.operation(), activeEpoch, ClientBridge.cacheScope());
         if (accepted) {
             clockOffset = Math.min(clockOffset, now - frame.sentMillis());
             if (frame.operation() instanceof VisualWire.Unprepare release

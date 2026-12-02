@@ -11,6 +11,7 @@ public final class AvatarAssetCache<T> {
  public boolean containsKey(String key){return entries.containsKey(key);}
  public int size(){return entries.size();}public int bytes(){return bytes;}
  public Set<String> keys(){return Set.copyOf(entries.keySet());}
+ public T remove(String key){var removed=entries.remove(key);if(removed==null)return null;bytes-=removed.bytes;return removed.value;}
  public void clear(){entries.clear();bytes=0;}
  public boolean put(String key,T value,int size,Predicate<String> pinned,Consumer<String> evicted){
   Objects.requireNonNull(key);Objects.requireNonNull(value);if(size<1||size>maxBytes)return false;

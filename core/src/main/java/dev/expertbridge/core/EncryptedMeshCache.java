@@ -7,6 +7,7 @@ import java.nio.file.*;
 import java.security.*;
 import java.util.*;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -14,6 +15,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class EncryptedMeshCache {
     private static final int MAGIC = 0x45424d31, IV_BYTES = 12, KEY_BYTES = 32;
     private static final long MAX_DISK_BYTES = 64L * 1024 * 1024;
+    private static final int MAX_DISK_ENTRIES = 900, MAX_SCOPES = 64;
     private final Path directory;
     private final SecretKeySpec key;
     private final SecureRandom random = new SecureRandom();
@@ -30,6 +32,7 @@ public final class EncryptedMeshCache {
         if (material.length != KEY_BYTES) throw new IOException("Invalid cache key");
         key = new SecretKeySpec(material, "AES");
         Arrays.fill(material, (byte) 0);
+        trim();
     }
 
     public synchronized void put(VisualMesh.Asset mesh) throws IOException {
@@ -37,11 +40,15 @@ public final class EncryptedMeshCache {
     }
 
     public synchronized void putBytes(byte[] plain) throws IOException {
+        putBytesTracked(plain);
+    }
+
+    public synchronized Set<String> putBytesTracked(byte[] plain) throws IOException {
         Objects.requireNonNull(plain);
         if (plain.length < 1 || plain.length > 8 * 1024 * 1024) throw new IOException("Cache entry size");
         String hash = VisualMeshAssembly.sha256(plain);
         Path target = directory.resolve(hash + ".ebmc");
-        if (Files.isRegularFile(target) && getBytes(hash).isPresent()) return;
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && getBytes(hash).isPresent()) return trim();
         byte[] iv = new byte[IV_BYTES]; random.nextBytes(iv);
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -56,26 +63,72 @@ public final class EncryptedMeshCache {
                 try { Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
                 catch (AtomicMoveNotSupportedException ex) { Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING); }
             } finally { Files.deleteIfExists(temp); }
-            trim();
+            return trim();
         } catch (GeneralSecurityException ex) { throw new IOException("Cannot encrypt mesh cache", ex); }
     }
 
-    private void trim() throws IOException {
+    /** Adds a trust-scope reference while retaining one local content-addressed byte store. */
+    public synchronized void putBytes(String scope, byte[] plain) throws IOException {
+        putScopedBytes(scope, plain);
+    }
+
+    public synchronized Set<String> putScopedBytes(String scope, byte[] plain) throws IOException {
+        Path scoped = scopeDirectory(scope);
+        Set<String> evicted = putBytesTracked(plain);
+        String hash = VisualMeshAssembly.sha256(plain);
+        if (evicted.contains(hash)) return evicted;
+        if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) trimScopes(scoped);
+        Files.createDirectories(scoped);
+        try {
+            Files.write(scoped.resolve(hash + ".ref"), new byte[0],
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        } catch (FileAlreadyExistsException ignored) { }
+        return evicted;
+    }
+
+    private Set<String> trim() throws IOException {
         try (var files = Files.list(directory)) {
             var owned = files.filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}\\.ebmc"))
-                    .filter(Files::isRegularFile).sorted(Comparator.comparingLong(p -> {
-                        try { return Files.getLastModifiedTime(p).toMillis(); }
-                        catch (IOException e) { return Long.MIN_VALUE; }
-                    })).toList();
+                    .filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                    .sorted(Comparator.comparingLong(EncryptedMeshCache::modified)).toList();
             long total = 0;
+            int count = owned.size();
             for (Path file : owned) total += Files.size(file);
+            var evicted = new LinkedHashSet<String>();
             for (Path file : owned) {
-                if (total <= MAX_DISK_BYTES) break;
+                if (total <= MAX_DISK_BYTES && count <= MAX_DISK_ENTRIES) break;
                 long size = Files.size(file);
-                Files.deleteIfExists(file);
-                total -= size;
+                if (Files.deleteIfExists(file)) {
+                    total -= size;
+                    count--;
+                    evicted.add(file.getFileName().toString().substring(0, 64));
+                }
             }
+            if (!evicted.isEmpty())
+                for (Path scope : scopes()) for (String hash : evicted)
+                    Files.deleteIfExists(scope.resolve(hash + ".ref"));
+            return Set.copyOf(evicted);
         }
+    }
+
+    private List<Path> scopes() throws IOException {
+        Path root = directory.resolve("scopes");
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try (var files = Files.list(root)) {
+            return files.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+                    .filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}")).toList();
+        }
+    }
+
+    private void trimScopes(Path keep) throws IOException {
+        var candidates = scopes().stream().filter(scope -> !scope.equals(keep))
+                .sorted(Comparator.comparingLong(EncryptedMeshCache::modified)).toList();
+        for (int i = 0; i <= candidates.size() - MAX_SCOPES; i++) clearScopeDirectory(candidates.get(i));
+    }
+
+    private static long modified(Path file) {
+        try { return Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toMillis(); }
+        catch (IOException missing) { return Long.MIN_VALUE; }
     }
 
     public synchronized Optional<VisualMesh.Asset> get(String hash) throws IOException {
@@ -91,6 +144,46 @@ public final class EncryptedMeshCache {
                     .filter(n -> n.matches("[0-9a-f]{64}\\.ebmc"))
                     .map(n -> n.substring(0, 64)).sorted().toList();
         }
+    }
+
+    /** Returns only content explicitly cached for this origin-plus-network trust scope. */
+    public synchronized List<String> hashes(String scope) throws IOException {
+        Path scoped = scopeDirectory(scope);
+        if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try (var files = Files.list(scoped)) {
+            return files.filter(Files::isRegularFile)
+                    .map(p -> p.getFileName().toString())
+                    .filter(n -> n.matches("[0-9a-f]{64}\\.ref"))
+                    .map(n -> n.substring(0, 64))
+                    .filter(hash -> Files.isRegularFile(directory.resolve(hash + ".ebmc")))
+                    .sorted().toList();
+        }
+    }
+
+    public synchronized void clearScope(String scope) throws IOException {
+        clearScopeDirectory(scopeDirectory(scope));
+    }
+
+    private void clearScopeDirectory(Path scoped) throws IOException {
+        if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) return;
+        try (var files = Files.list(scoped)) {
+            for (Path file : files.filter(Files::isRegularFile).toList())
+                if (file.getFileName().toString().matches("[0-9a-f]{64}\\.ref"))
+                    Files.deleteIfExists(file);
+        }
+        try { Files.deleteIfExists(scoped); }
+        catch (DirectoryNotEmptyException ignored) { }
+    }
+
+    private Path scopeDirectory(String scope) throws IOException {
+        Objects.requireNonNull(scope);
+        byte[] encoded = scope.getBytes(StandardCharsets.UTF_8);
+        if (encoded.length < 1 || encoded.length > 1024) throw new IOException("Cache scope");
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getEncoded(), "HmacSHA256"));
+            return directory.resolve("scopes").resolve(HexFormat.of().formatHex(mac.doFinal(encoded)));
+        } catch (GeneralSecurityException ex) { throw new IOException("Cannot index cache scope", ex); }
     }
 
     public synchronized Optional<byte[]> getBytes(String hash) throws IOException {

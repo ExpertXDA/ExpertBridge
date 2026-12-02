@@ -81,6 +81,7 @@ public final class ClientBridge {
                         ? null
                         : minecraft.getConnection().getConnection();
         boolean same = physicalConnection == connection;
+        if (!same) ClientResourcePacks.connectionOpened();
         var priorTrust = new HashSet<>(sessionTrust);
         disconnect();
         physicalConnection = connection;
@@ -291,7 +292,8 @@ public final class ClientBridge {
             pendingVisualCrypto = null;
             var crypto = visualCrypto;
             long acceptedEpoch = epoch;
-            ClientVisuals.cacheInventory(hashes -> {
+            String cacheScope = cacheScope();
+            ClientVisuals.cacheInventory(cacheScope, hashes -> {
                 if (!active() || epoch != acceptedEpoch || visualCrypto != crypto) return;
                 if (sendInventory(hashes)) {
                     for (int version = Visuals.VERSION; version >= 13; version--)
@@ -369,14 +371,15 @@ public final class ClientBridge {
         if (!active() || visualCrypto == null) return;
         var crypto = visualCrypto;
         long currentEpoch = epoch;
-        ClientVisuals.cacheInventory(hashes -> {
+        String cacheScope = cacheScope();
+        ClientVisuals.cacheInventory(cacheScope, hashes -> {
             if (active() && epoch == currentEpoch && visualCrypto == crypto) sendInventory(hashes);
         });
     }
 
     private static void resyncVisuals() {
         if (!ClientVisuals.resyncDue()) return;
-        ClientVisuals.cacheMiss();
+        ClientVisuals.cacheMiss(cacheScope());
         if (sendInventory(List.of())) send(new Wire.VisualResync(epoch));
     }
 
@@ -537,6 +540,10 @@ public final class ClientBridge {
 
     static boolean active() {
         return allowed && state == ClientState.ACTIVE;
+    }
+
+    static String cacheScope() {
+        return active() ? trustKey() : "";
     }
 
     static long epoch() {

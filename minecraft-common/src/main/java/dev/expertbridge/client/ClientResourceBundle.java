@@ -11,10 +11,12 @@ import java.util.zip.ZipInputStream;
 /** Bounded authenticated resource stream. Archives and their entries never touch disk in plaintext. */
 final class ClientResourceBundle {
     private static final class Pending {
-        final String hash; final byte[] data; final int count; int next;
-        Pending(VisualWire.ResourceChunk c) { hash=c.sha256(); data=new byte[c.totalBytes()]; count=c.count(); }
+        final String hash, scope; final byte[] data; final int count; int next;
+        Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); }
     }
     private static final Map<String, Pending> pending = new HashMap<>();
+    private record Installed(String hash, int definitions) {}
+    private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
     private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
     private static final java.util.concurrent.ExecutorService worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2), r -> {
         var thread = new Thread(r, "ExpertBridge bundle unpack"); thread.setDaemon(true); return thread;
@@ -24,6 +26,7 @@ final class ClientResourceBundle {
     private ClientResourceBundle() {}
     static void clear() {
         pending.clear();
+        installed.clear();
         residentDefinitions.clear();
         generation++;
         ClientResourcePacks.clear();
@@ -37,26 +40,28 @@ final class ClientResourceBundle {
         var catalog = residentDefinitions.get(key.substring(0, separator));
         return catalog == null ? null : catalog.get(id);
     }
-    static boolean accept(VisualWire.Operation operation, long epoch) {
+    static boolean accept(VisualWire.Operation operation, long epoch, String scope) {
         try {
             if (operation instanceof VisualWire.ResourceReference ref) {
                 referencesReceived++;
+                if (acknowledgeInstalled(ref.namespace(), ref.sha256(), true)) return true;
                 ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
-                var data = MeshCacheClient.getBytes(ref.sha256());
+                var data = MeshCacheClient.getBytes(scope, ref.sha256());
                 if (data.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
                 ClientResourcePacks.progress(ref.namespace(), ref.sha256());
-                return install(ref.namespace(), ref.sha256(), data.get(), epoch);
+                return install(ref.namespace(), ref.sha256(), data.get(), epoch, scope);
             }
             if (operation instanceof VisualWire.ResourceChunk c) {
                 chunksReceived++;
+                if (acknowledgeInstalled(c.namespace(), c.sha256(), c.index() == 0)) return true;
                 var p = pending.get(c.namespace());
                 // A newer authenticated sequence with index zero explicitly restarts this namespace.
                 // Duplicate/old epoch frames have already been rejected by ClientVisuals.
                 if (p == null || c.index() == 0) {
                     if (c.index() != 0 || p == null && pending.size() >= 2) return false;
-                    p = new Pending(c); pending.put(c.namespace(), p);
+                    p = new Pending(c, scope); pending.put(c.namespace(), p);
                 }
-                if (!p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
+                if (!p.scope.equals(scope) || !p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
                 byte[] bytes = c.bytes();
                 int offset = c.index() * 16384;
                 System.arraycopy(bytes, 0, p.data, offset, bytes.length);
@@ -66,19 +71,32 @@ final class ClientResourceBundle {
                 ClientResourcePacks.progress(c.namespace(), c.sha256());
                 if (++p.next == p.count) {
                     pending.remove(c.namespace());
-                    return install(c.namespace(), c.sha256(), p.data, epoch);
+                    return install(c.namespace(), c.sha256(), p.data, epoch, p.scope);
                 }
             } else if (operation instanceof VisualWire.AudioPlay p) ClientAudioBank.play(p.event(), p.dimension(), p.origin(), p.volume(), p.pitch());
             return true;
         } catch (RuntimeException invalid) { return false; }
     }
-    private static boolean install(String namespace, String hash, byte[] data, long epoch) {
+    private static boolean acknowledgeInstalled(String namespace, String hash, boolean send) {
+        var current = installed.get(namespace);
+        if (current == null || !current.hash().equals(hash)) return false;
+        if (send) {
+            ClientResourcePacks.finishPlan(namespace, hash);
+            ClientResourcePacks.finishLoading(namespace, hash);
+            ClientBridge.resourceReady(namespace, hash, true);
+            ClientBridge.reportCatalog(namespace, hash, true, current.definitions());
+        }
+        return true;
+    }
+
+    private static boolean install(String namespace, String hash, byte[] data, long epoch, String scope) {
         final long session = generation;
+        installed.remove(namespace);
         ClientResourcePacks.showLoading(namespace, hash, "verify", 0, -1);
-        try { worker.execute(() -> unpack(namespace, hash, data, epoch, session)); return true; }
+        try { worker.execute(() -> unpack(namespace, hash, data, epoch, session, scope)); return true; }
         catch (java.util.concurrent.RejectedExecutionException busy) { failed(namespace, hash, session); return false; }
     }
-    private static void unpack(String namespace, String hash, byte[] data, long epoch, long session) {
+    private static void unpack(String namespace, String hash, byte[] data, long epoch, long session, String scope) {
         if (!VisualMeshAssembly.sha256(data).equals(hash) || data.length < 4
                 || data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4) { failed(namespace, hash, session); return; }
         var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
@@ -128,11 +146,11 @@ final class ClientResourceBundle {
         catch(RuntimeException invalid) { failed(namespace, hash, session); return; }
         var audioPrepared = ClientAudioBank.prepare(namespace, data);
         if (audioManifest && audioPrepared == null) { failed(namespace, hash, session); return; }
-        MeshCacheClient.putBytes(data);
+        MeshCacheClient.putBytes(scope, data);
         for (var mesh : preparedMeshes) {
-            MeshCacheClient.put(mesh);
+            MeshCacheClient.put(scope, mesh);
             var scoped = new dev.expertbridge.api.VisualMesh.Asset(VisualMeshAssembly.scopedMesh(mesh), mesh.parts(), mesh.texture());
-            MeshCacheClient.put(scoped);
+            MeshCacheClient.put(scope, scoped);
         }
         net.minecraft.client.Minecraft.getInstance().execute(() -> {
             if (session != generation) return;
@@ -153,6 +171,10 @@ final class ClientResourceBundle {
                         if (session != generation) return;
                         if (warmupFailure == null && !preparedDefinitions.isEmpty())
                             residentDefinitions.put(namespace, Map.copyOf(preparedDefinitions));
+                        if (warmupFailure == null) {
+                            installed.putLast(namespace, new Installed(hash, preparedDefinitions.size()));
+                            if (installed.size() > 64) installed.pollFirstEntry();
+                        }
                         ClientBridge.reportCatalog(namespace, hash, warmupFailure == null, preparedDefinitions.size());
                         ClientResourcePacks.finishLoading(namespace, hash);
                     });

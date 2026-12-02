@@ -38,4 +38,28 @@ class EncryptedMeshCacheTest {
         assertArrayEquals(data, new EncryptedMeshCache(dir.resolve("bundle"), dir.resolve("key")).getBytes(hash).orElseThrow());
         assertTrue(cache.hashes().contains(hash));
     }
+    @Test void inventoriesArePersistentAndIsolatedByOriginAndNetwork() throws Exception {
+        Path directory=dir.resolve("scoped"),key=dir.resolve("scoped-key");
+        var cache=new EncryptedMeshCache(directory,key);
+        byte[] data="private origin resource".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String hash=VisualMeshAssembly.sha256(data);
+        String first="alpha.example\0network-one", unrelated="beta.example\0network-one";
+        String changedNetwork="alpha.example\0network-two";
+        cache.putBytes(first,data);
+        assertEquals(List.of(hash),cache.hashes());
+        assertEquals(List.of(hash),cache.hashes(first));
+        assertTrue(cache.hashes(unrelated).isEmpty());
+        assertTrue(cache.hashes(changedNetwork).isEmpty());
+        var restarted=new EncryptedMeshCache(directory,key);
+        assertEquals(List.of(hash),restarted.hashes(first));
+        assertTrue(restarted.hashes(unrelated).isEmpty());
+        cache.putBytes(unrelated,data);
+        assertEquals(List.of(hash),cache.hashes(unrelated));
+        try(var files=Files.list(directory)) {
+            assertEquals(1,files.filter(p->p.getFileName().toString().endsWith(".ebmc")).count());
+        }
+        cache.clearScope(unrelated);
+        assertTrue(cache.hashes(unrelated).isEmpty());
+        assertEquals(List.of(hash),cache.hashes(first));
+    }
 }
