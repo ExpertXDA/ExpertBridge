@@ -22,4 +22,4 @@ Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertB
 - [Compatibility](docs/en/COMPATIBILITY.md)
 - [Security](docs/en/SECURITY.md)
 
-The current version is `3.0.0-dev.23`. See the [changelog](CHANGELOG.md) for its status and [notices](docs/NOTICES.md) for distribution information.
+The current version is `3.0.0-dev.24`. See the [changelog](CHANGELOG.md) for its status and [notices](docs/NOTICES.md) for distribution information.

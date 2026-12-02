@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.24
+
+- Retains verified resource archives ahead of derived mesh entries under the existing client cache budget.
+
 ## 3.0.0-dev.23
 
 - Reserves separate, bounded unpack slots for cached bundle references and downloaded archives.
