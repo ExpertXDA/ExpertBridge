@@ -1,6 +1,6 @@
 # Публичный Java API ExpertBridge
 
-Версия контракта: `1.0.0-dev.1` (SemVer). API-JAR независим от Bukkit, Minecraft, Fabric, Forge, NeoForge и Velocity. Он содержит ActionId, ActionDefinition, Scope, EventType, ClientState, InputEvent, ExpertBridgeApi, ActionHandle, Subscription и BridgeServices.
+API для `3.0.0-dev.19` поставляется отдельным JAR. Он определяет действия и подписки, возможности клиентов, GUI, визуалы, анимации, профили ресурсов и физику.
 
 ## Подключение зависимости
 
@@ -8,7 +8,7 @@
 
 ```groovy
 dependencies {
-    compileOnly files('libs/expertbridge-api-1.0.0-dev.1.jar')
+    compileOnly files('libs/expertbridge-api-3.0.0-dev.19.jar')
 }
 ```
 

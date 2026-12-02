@@ -21,7 +21,7 @@ ExpertBridge 1.3.0-dev.11, Minecraft 1.21.11, Java 21.
 
 Для Entity Model Features адаптер выполняется после CEM expressions. EMF 3.3.12 использует официальный animation hook; для 3.0.12 предусмотрен завершающий проход через root animation runnable. Перехват собственного mesh-прохода EMF позволяет гнуть вложенные CEM-части. Геометрия разбивается в районе сустава, UV, цвет, освещение и нормали сохраняются; нулевой масштаб не создаёт NaN.
 
-Эти библиотеки остаются необязательными. CPM/EMF/ETF не входят в JAR Bridge. Проверяемые модели и точные версии приведены в [матрице dev.11](../evidence/animation-compat-1.3.0-dev.11/VALIDATION.md). Это проверка выбранных кастомных моделей, а не обещание совместимости со всеми произвольными пакетами, аксессуарами, armor/item overrides или другими заменами скелета.
+Эти библиотеки остаются необязательными. CPM/EMF/ETF не входят в JAR Bridge. Проверяемые модели и точные версии приведены в матрице dev.11. Это проверка выбранных кастомных моделей, а не обещание совместимости со всеми произвольными пакетами, аксессуарами, armor/item overrides или другими заменами скелета.
 
 ## Offline-профиль собственного игрока
 
@@ -53,6 +53,6 @@ PAL может менять `body` — матрицу всего игрока в
 
 У тестового NeoForge 21.11.48 иногда воспроизводится известная ошибка подключения `Duplicate handler name: neoforge:vanilla_filter`; неуспешные попытки и повторные прогоны сохраняются отдельно.
 
-Точные SHA-256 Bridge и сторонних модов, результаты, логи и скриншоты: [отчёт dev.11](../evidence/animation-compat-1.3.0-dev.11/VALIDATION.md), [историческая приёмка PAL/Emotecraft dev.10](../evidence/animation-compat-1.3.0-dev.10/VALIDATION.md). Исторический тест `fallback=conflict` относится к прежней политике dev.1–dev.9 и не является актуальным критерием dev.11.
+Точные SHA-256 Bridge и сторонних модов, результаты, логи и скриншоты: отчёт dev.11, историческая приёмка PAL/Emotecraft dev.10. Исторический тест `fallback=conflict` относится к прежней политике dev.1–dev.9 и не является актуальным критерием dev.11.
 
 Upstream: [PAL 1.21.11](https://github.com/ZigyTheBird/PlayerAnimationLibrary/tree/1.21.11), [Emotecraft 1.21.11](https://github.com/KosmX/emotes/tree/1.21.11), [документация PAL](https://docs.zigythebird.com/pal/gettingstarted/how_to_play_animations/).

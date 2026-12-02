@@ -1,6 +1,6 @@
 # UI SDK quick guide — 1.2.0-dev.12 / schemas 9–16
 
-Minecraft 1.21.11, Java 21. This development branch does not implement the complete 1.2 specification. See [UI_1_2_PROGRESS.md](UI_1_2_PROGRESS.md) for scope and evidence.
+Minecraft 1.21.11, Java 21. This development branch does not implement the complete 1.2 specification. See [навигации по SDK](README.md) for scope and evidence.
 
 ## Live refresh (dev.11)
 

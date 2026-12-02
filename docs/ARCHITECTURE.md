@@ -9,6 +9,8 @@
 | Действия, доступность, контексты и события ввода | `bridge.input()` |
 | Согласованные возможности, версия клиента и жизненный цикл подключения | `bridge.clients()` |
 | GUI, модели, анимации, хранилища предметов | `bridge.uis()`, `bridge.visuals()`, `bridge.animations()`, `bridge.itemStores()` |
+| Подготовка ресурсов до начала эффекта | `bridge.resourceProfiles()` |
+| Авторитетная симуляция и предсказание | `bridge.physics()` |
 
 ```java
 var bridge = Bukkit.getServicesManager().load(ExpertBridgeApi.class);

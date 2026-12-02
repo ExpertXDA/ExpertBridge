@@ -1,21 +1,25 @@
-# Пересборка после изменений пользователя — 2026-10-29
+# Сборка, проверки и откат
 
-Архивы заново собраны из текущего рабочего каталога после локальных изменений пользователя. Текущая версия проекта — `1.1.0-dev.1`; выдаваемые файлы различаются по SHA-256 в актуальных `SHA256SUMS.txt` и `ARCHIVE-SHA256SUMS.txt`. Прошли 34 теста: BridgeTest 21, ContextInputTest 6, GatewayTest 7.
+## Требования
 
-Выполнена полная пересборка API/core, Paper, примеров, Fabric, NeoForge и Velocity с `--rerun-tasks`, а затем отдельная сборка Forge. Результаты текущей сборки: `evidence/build-user-update.log` и `evidence/build-user-update-forge.log`. Проверка архивов и локализаций выполняется заново упаковщиком.
+- Java 21 и Gradle 9.2.1 из wrapper.
+- Python 3 для подгрузки зафиксированных compile-only JAR и упаковки.
+- ERP 1.2.1 в соседнем проекте `../ExpertResourcePacks`. Для другого пути передай `-PerpSource=<каталог>`. Fabric-композит собирает один и тот же remapped JAR для вложенной и отдельной поставки ERP.
 
-Игровые прогоны после этих изменений не запускались по просьбе пользователя. Остальные игровые JSON/скриншоты/видео, а также `reproducibility.json` относятся к предыдущему этапу, с записанными там хешами. Их наличие не является подтверждением игрового поведения или воспроизводимости новой редакции исходников.
-
-## UI 1.2, разработка 2026-10-31
-
-Исторический раздел выше относится к сборке 1.1. Текущая разработка — 1.2.0-dev.10; состояние UI и разграничение игровых доказательств см. UI_1_2_PROGRESS.md. Нельзя выдавать старые dist/Dropbox за новую поставку.
+## Сборка
 
 ```powershell
-.\tools\build.ps1 -Tasks @(':core:test', ':paper:build', ':velocity:build', ':ui-example:build', ':status-example:build', ':docs-example:build', ':example:build', ':lab-velocity:build', ':fabric:build', ':neoforge:build', '--offline')
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.8.9-hotspot'
-& C:\codex-work\expertbridge-build\forge\gradlew.bat -p C:\codex-work\expertbridge-build\forge build --offline --console=plain
-Copy-Item C:\codex-work\expertbridge-build\forge\build\libs\* forge/build/libs -Force
-python -X utf8 tools/ui_build_manifest.py
+python tools/fetch-dependencies.py
+.\gradlew.bat :api:jar :core:test :velocity:test :paper:test :fabric:test :paper:jar :velocity:jar :fabric:remapJar :visual-examples:jar
+python -m unittest discover -s tools/tests -p "test_*.py"
 ```
 
-Helper синхронизирует source в ASCII build-каталог; Forge использует отдельный wrapper. Manifest проверяет версии и CRC десяти артефактов, отсутствие test-классов и shading SDK в независимых потребителях. Это проверка сборки; реальные игровые сценарии, кадры и видео имеют отдельные результаты. Frozen-наборы dev2/dev3/dev4/dev5/dev6/dev7/dev8/dev9/dev10 сохраняют собственные артефакты и хеши исходников.
+На Linux используй `./gradlew`. Для локальной проверки NeoForge добавь `:neoforge:jar`. У Forge есть отдельный wrapper в `forge`. Графические испытания этих загрузчиков записываются отдельно.
+
+Выходные JAR находятся в каталогах проектов `api/build/libs`, `paper/build/libs`, `velocity/build/libs`, `fabric/build/libs` и `visual-examples/build/libs`. Сценарии реальной игры запускаются на production JAR с отдельным миром и профилем клиента. Unit-тесты и проверка состава ZIP входят в сборку. Кадры и аудио относятся к конкретному игровому прогону и сверяются по SHA.
+
+## Обновление и откат
+
+Сохрани действующие серверные JAR, клиентский профиль и конфигурацию. Останови сервер и прокси, замени согласованный комплект, затем проверь вход и диагностику. Каталог `plugins` должен содержать один Bridge каждого используемого типа. Fabric-клиенту нужен один Bridge с вложенным ERP.
+
+Для отката верни прежние JAR и конфиги из резервной копии. Если старый клиент использовал отдельный ERP, верни его вместе со старым JAR. Потеря содержимого локального кэша приводит к повторной загрузке ресурсов.
