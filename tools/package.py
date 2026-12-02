@@ -1,121 +1,117 @@
-"""Verify and package existing build outputs; does not launch Minecraft or rebuild."""
-from pathlib import Path
+"""Package the selected production Bridge JARs and the exact committed source tree."""
+
+import argparse
 import hashlib
 import json
+from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
+import tempfile
 import zipfile
 
 from release_sources import write_tracked_source_zip
 
+
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.search(r"version\s*=\s*'([^']+)'", (ROOT / 'build.gradle').read_text(encoding='utf-8')).group(1)
-OUT = ROOT / 'dist'
-OUT.mkdir(exist_ok=True)
-MODULES = ('api', 'core', 'paper', 'example', 'docs-example', 'fabric', 'forge', 'neoforge', 'velocity')
-TOOLS = {'build.ps1', 'capture-client.py', 'launch-client.py', 'platform_test.py',
-         'proxy_network_test.py', 'proxy_test.py', 'native_test.py', 'consent_test.py',
-         'no_mod_test.py', 'prototype_test.py', 'chat_probe.cjs', 'protocol_load.cjs',
-         'install_protocol_lab.py', 'requirements-test.txt', 'fetch-dependencies.py',
-         'dependencies.json', 'fetch_spigot.py', 'fetch_velocity.py', 'package.py',
-         'release_sources.py', 'launcher_integrity.py', 'launcher-sha256.json'}
+ZIP_TIME = (2026, 12, 2, 0, 0, 0)
+REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples')
+OPTIONAL_ROLES = ('neoforge', 'forge')
+IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
 
-def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
 
 
-def write_json(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+def source_member(path):
+    return not IGNORED.intersection(path.parts) and path.parts[:2] != ('tools', 'lib')
 
 
-jars = []
-checks = []
-for module in MODULES:
-    files = [p for p in (ROOT / module / 'build/libs').glob('*.jar') if not p.name.endswith('-sources.jar') and re.search(r'-' + re.escape(VERSION) + r'(?:-(?:fabric|forge|neoforge))?\.jar$', p.name)]
-    if len(files) != 1:
-        raise RuntimeError(f'{module}: expected one binary JAR, found {files}')
-    path = files[0]
-    with zipfile.ZipFile(path) as z:
-        assert z.testzip() is None, path
-        names = z.namelist()
-        assert len(names) == len(set(names)), f'Duplicate ZIP entries: {path}'
-        assert not any('/lab/' in n.lower() or 'nativeprobe' in n.lower() or '/probes/' in n.lower() for n in names), path
-        classes = [n for n in names if n.endswith('.class') and not n.startswith('META-INF/versions/')]
-        assert all(struct.unpack('>H', z.read(n)[6:8])[0] <= 65 for n in classes), path
-        if module == 'api':
-            assert all(n.startswith('dev/expertbridge/api/') for n in classes), 'API contains foreign classes'
-            assert not any(b'org/bukkit' in z.read(n) or b'net/minecraft' in z.read(n) for n in classes), 'API depends on platform'
-        if module in ('fabric', 'forge', 'neoforge'):
-            ru = json.loads(z.read('assets/expertbridge/lang/ru_ru.json'))
-            en = json.loads(z.read('assets/expertbridge/lang/en_us.json'))
-            assert set(ru) == set(en), 'Language keys differ'
-        checks.append({'module': module, 'file': path.name, 'sha256': sha(path), 'classes': len(classes), 'status': 'PASS'})
-    target = OUT / path.name
-    shutil.copy2(path, target)
-    jars.append(target)
-
-write_json(ROOT / 'evidence/artifact-verification.json', {'scenario': 'EB-ARCHIVE-001', 'status': 'PASS',
-           'checks': ['ZIP CRC', 'unique entries', 'no lab classes', 'classfile <= Java21', 'API platform independence', 'RU/EN key parity'], 'artifacts': checks})
-(OUT / 'SHA256SUMS.txt').write_text(''.join(f'{sha(p)}  {p.name}\n' for p in jars), encoding='utf-8')
-
-# Preserve only completed, selected evidence in the handoff. Historical failures stay in the workspace.
-results = ['prototype-result.json', 'e2e-fabric-ru_ru-scale2-result.json',
-           'e2e-forge-en_us-scale2-result.json', 'e2e-neoforge-en_us-scale1-result.json',
-           'e2e-fabric-ru_ru-scale2-spigot-result.json', 'consent-result.json',
-           'no-mod-result.json', 'no-mod-chat-packets.json', 'proxy-result.json',
-           'native-fabric-result.json', 'native-forge-result.json', 'native-neoforge-result.json',
-           'load-32-result.json', 'reproducibility.json', 'artifact-verification.json',
-           'final-runtime-cancelled.json']
-evidence = [ROOT / 'evidence' / n for n in results]
-evidence += list((ROOT / 'evidence/tests').rglob('TEST-*.xml'))
-evidence += list((ROOT / 'evidence').glob('*.mp4'))
-evidence += [ROOT / 'evidence' / n for n in ('build-locked-source.log', 'build-forge-final.log',
-             'build-user-update.log', 'build-user-update-forge.log',
-             'rebuild-root.log', 'rebuild-forge.log', 'spigot-build-pinned.log', 'spigot-version.json',
-             'load-32-server.log', 'proxy-one.log', 'proxy-two.log', 'proxy-proxy.log', 'proxy-test.log')]
-evidence += [p for p in (ROOT / 'evidence').glob('native-*.log') if 'launcher' not in p.name]
-evidence += [p for p in (ROOT / 'evidence').glob('paper-e2e-*.log') if '-paper' not in p.name]
-evidence += [p for p in (ROOT / 'evidence/screens').glob('*.png') if p.name.startswith(
-             ('e2e-fabric-ru_ru-scale2-', 'e2e-forge-en_us-scale2-', 'e2e-neoforge-en_us-scale1-', 'proxy-', 'consent-', 'no-mod-', 'native-')) and '-paper-' not in p.name]
-evidence = sorted({p for p in evidence if p.is_file()})
+def inspect_jar(file, role):
+    with zipfile.ZipFile(file) as jar:
+        names = jar.namelist()
+        if jar.testzip() is not None or len(names) != len(set(names)):
+            raise ValueError(f'Corrupt or ambiguous archive: {file.name}')
+        classes = [name for name in names if name.endswith('.class') and not name.startswith('META-INF/versions/')]
+        if not classes or any('/lab/' in name.lower() or '/probes/' in name.lower() for name in names):
+            raise ValueError(f'Unexpected package contents: {file.name}')
+        for name in classes:
+            content = jar.read(name)
+            if content[:4] != b'\xca\xfe\xba\xbe' or struct.unpack_from('>H', content, 6)[0] > 65:
+                raise ValueError(f'Unexpected Java class version in {file.name}: {name}')
+            if role == 'api' and not name.startswith('dev/expertbridge/api/'):
+                raise ValueError(f'Platform dependency in SDK: {name}')
+        if role in ('fabric', 'neoforge', 'forge'):
+            languages = [json.loads(jar.read(f'assets/expertbridge/lang/{locale}.json')) for locale in ('ru_ru', 'en_us')]
+            if languages[0].keys() != languages[1].keys():
+                raise ValueError(f'Incomplete translations in {file.name}')
+        return {'file': file.name, 'sha256': digest(file.read_bytes()), 'classes': len(classes)}
 
 
-def archive(path, files):
-    with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for file, name in sorted(files, key=lambda item: item[1]):
-            info = zipfile.ZipInfo(name, date_time=(2026, 10, 29, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o100644 << 16
-            z.writestr(info, file.read_bytes())
-    with zipfile.ZipFile(path) as z:
-        assert z.testzip() is None
+def embedded_erp(file, standalone):
+    with zipfile.ZipFile(file) as jar:
+        metadata = json.loads(jar.read('fabric.mod.json'))
+        nested, = [entry['file'] for entry in metadata['jars'] if 'expertresourcepacks-' in entry['file']]
+        data = jar.read(nested)
+    if standalone is not None and standalone.read_bytes() != data:
+        raise ValueError('Embedded ERP differs from the standalone artifact')
+    return {'path': nested, 'sha256': digest(data), 'standaloneVerified': standalone is not None}
 
 
-excluded_sources = {'build', '.gradle', '.git', 'run', 'dist', 'evidence', '__pycache__', 'node_modules'}
+def build_artifact(role, version):
+    name = f'expertbridge-{version}-{role}.jar' if role in ('fabric', *OPTIONAL_ROLES) else f'expertbridge-{role}-{version}.jar'
+    result = ROOT / role / 'build' / 'libs' / name
+    if not result.is_file() or result.is_symlink():
+        raise ValueError(f'Missing exact production artifact: {result}')
+    return result
 
 
-def include_source(path):
-    if set(path.parts) & excluded_sources:
-        return False
-    return path.parts[0] != 'tools' or len(path.parts) == 2 and path.name in TOOLS
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, default=ROOT / 'dist')
+    parser.add_argument('--loader', choices=OPTIONAL_ROLES, action='append', default=[])
+    parser.add_argument('--erp-standalone', type=Path, help='Verify the nested Fabric ERP against this independently built JAR')
+    args = parser.parse_args()
+    if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT, text=True):
+        parser.error('commit production source changes before building a release archive')
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    version = re.search(r"version\s*=\s*'([^']+)'", (ROOT / 'build.gradle').read_text(encoding='utf-8'))[1]
+    roles = tuple(dict.fromkeys((*REQUIRED_ROLES, *args.loader)))
+    inputs = {role: build_artifact(role, version) for role in roles}
+    inventory = {role: inspect_jar(path, role) for role, path in inputs.items()}
+    audit = {'version': version, 'revision': revision, 'jars': inventory,
+             'embeddedErp': embedded_erp(inputs['fabric'], args.erp_standalone)}
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.bridge-package-', dir=out) as scratch:
+        directory = Path(scratch)
+        stem = f'ExpertBridge-{version}'
+        source_zip = directory / (stem + '-sources.zip')
+        write_tracked_source_zip(source_zip, ROOT, source_member, date_time=ZIP_TIME,
+                                 executable_names=('gradlew', 'forge/gradlew'),
+                                 required_names=('README.md', 'build.gradle', 'settings.gradle', 'gradlew'))
+        inventory_path = directory / 'INVENTORY.json'
+        inventory_path.write_text(json.dumps(audit, indent=2) + '\n', encoding='utf-8')
+        binary = directory / (stem + '-binary.zip')
+        with zipfile.ZipFile(binary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for role, path in inputs.items():
+                archive.writestr(f'jars/{role}/{path.name}', path.read_bytes())
+            archive.writestr('INVENTORY.json', inventory_path.read_bytes())
+        with zipfile.ZipFile(binary) as archive:
+            if archive.testzip() is not None:
+                raise ValueError('Invalid binary package')
+            for role, path in inputs.items():
+                if digest(archive.read(f'jars/{role}/{path.name}')) != inventory[role]['sha256']:
+                    raise ValueError(f'Artifact changed while packaging: {path.name}')
+        manifest = directory / 'SHA256SUMS'
+        manifest.write_text(''.join(f'{digest(path.read_bytes())}  {path.name}\n' for path in (source_zip, binary, inventory_path)), encoding='utf-8')
+        for path in (source_zip, binary, inventory_path, manifest):
+            path.replace(out / path.name)
+    print(f'{version} {revision} {len(inputs)} verified JARs in {out}')
+    return 0
 
 
-sources = OUT / f'ExpertBridge-{VERSION}-sources.zip'
-source_files = write_tracked_source_zip(
-    sources, ROOT, include_source, date_time=(2026, 10, 29, 0, 0, 0))
-docs = [(ROOT / n, n) for n in ('README.md', 'KNOWN_ISSUES.md')]
-docs += [(p, p.relative_to(ROOT).as_posix()) for p in (ROOT / 'docs').glob('*.md')]
-configs = []
-for p in (ROOT / 'paper/src/main/resources').glob('*.yml'):
-    configs.append((p, 'configs/paper/' + p.name))
-for p in (ROOT / 'minecraft-common/src/main/resources').rglob('*.properties'):
-    configs.append((p, 'configs/native/' + p.name))
-binary = OUT / f'ExpertBridge-{VERSION}.zip'
-archive(binary, docs + configs + [(p, 'dist/' + p.name) for p in jars] +
-        [(OUT / 'SHA256SUMS.txt', 'SHA256SUMS.txt')] +
-        [(p, p.relative_to(ROOT).as_posix()) for p in evidence])
-(OUT / 'ARCHIVE-SHA256SUMS.txt').write_text(''.join(f'{sha(p)}  {p.name}\n' for p in (binary, sources)), encoding='utf-8')
-print(json.dumps({'status': 'PASS', 'jars': len(jars), 'sources': len(source_files),
-                  'evidence_files': len(evidence), 'archives': [{'file': p.name, 'bytes': p.stat().st_size, 'sha256': sha(p)} for p in (binary, sources)]}, indent=2))
+if __name__ == '__main__':
+    raise SystemExit(main())
