@@ -2,6 +2,7 @@ package dev.expertbridge.client;
 
 import com.google.gson.*;
 import dev.expertbridge.api.Visuals;
+import dev.expertbridge.core.OggVorbis;
 import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.Wire;
 import dev.expertbridge.mixin.SoundManagerAccess;
@@ -20,17 +21,18 @@ import net.minecraft.sounds.SoundSource;
 public final class ClientAudioBank {
     private ClientAudioBank() {}
     private static final int MAX_ARCHIVE = 8 * 1024 * 1024, MAX_UNPACKED = 16 * 1024 * 1024;
+    private static final long MAX_BANK_PCM = 128L * 1024 * 1024, MAX_SESSION_PCM = 256L * 1024 * 1024;
     private static final Map<String, Bank> banks = new HashMap<>();
     private static final Map<String, Boolean> readiness = new HashMap<>();
     private static long nextCheck;
     private record Relative(String namespace,SoundInstance sound,long started){}
     private static final Map<UUID,Relative> relative=new HashMap<>();
     private record Bank(Visuals.AudioBank descriptor, Map<Identifier, Resource> resources,
-                        Map<Identifier, WeighedSoundEvents> events) {}
+                        Map<Identifier, WeighedSoundEvents> events, long pcmBytes) {}
     private static SoundManagerAccess access() { return (SoundManagerAccess) Minecraft.getInstance().getSoundManager(); }
 
     public record Prepared(Visuals.AudioBank descriptor, Map<String, byte[]> files,
-                           Map<Identifier, SoundEventRegistration> events) {}
+                           Map<Identifier, SoundEventRegistration> events, long pcmBytes) {}
 
     /** Decode and validate away from the render thread. */
     public static Prepared prepare(String namespace, byte[] archive) {
@@ -71,6 +73,14 @@ public final class ClientAudioBank {
                 if (data == null || !VisualMeshAssembly.sha256(data).equals(entry.getValue().getAsString()))
                     throw new IllegalArgumentException("audio file hash");
             }
+            Set<String> boundedSounds = new HashSet<>();
+            long pcmBytes = 0;
+            for (var entry : files.entrySet()) if (entry.getKey().startsWith("sounds/") && entry.getKey().endsWith(".ogg")) {
+                var metadata = OggVorbis.inspect(entry.getValue());
+                pcmBytes += metadata.pcmBytes();
+                if (pcmBytes > MAX_BANK_PCM) throw new IllegalArgumentException("audio PCM bank budget");
+                boundedSounds.add(entry.getKey());
+            }
             var events = new ArrayList<String>();
             for (var item : json.getAsJsonArray("events")) events.add(item.getAsString());
             var descriptor = new Visuals.AudioBank(namespace, VisualMeshAssembly.sha256(manifest), events);
@@ -81,19 +91,41 @@ public final class ClientAudioBank {
                 Identifier id = Identifier.parse(event);
                 var definition = soundJson.get(id.getPath());
                 if (definition == null) throw new IllegalArgumentException("missing event");
-                var registration = gson.fromJson(definition, SoundEventRegistration.class);
+                var registration = gson.fromJson(streamingDefinition(definition), SoundEventRegistration.class);
                 if (registration.getSounds().isEmpty()) throw new IllegalArgumentException("empty event");
                 for (Sound sound : registration.getSounds()) {
                     if (sound.getType() != Sound.Type.FILE || !sound.getPath().getNamespace().equals(namespace)
-                            || !files.containsKey(sound.getPath().getPath()))
+                            || !boundedSounds.contains(sound.getPath().getPath()))
                         throw new IllegalArgumentException("unsupported or missing sound");
                 }
                 registrations.put(id, registration);
             }
-            return new Prepared(descriptor, Map.copyOf(files), Map.copyOf(registrations));
+            return new Prepared(descriptor, Map.copyOf(files), Map.copyOf(registrations), pcmBytes);
         } catch (Exception invalid) {
             return null;
         }
+    }
+
+    /** Preserve authored sound choices while preventing native static-buffer decode and eager preload. */
+    static JsonObject streamingDefinition(JsonElement definition) {
+        if (definition == null || !definition.isJsonObject()) throw new IllegalArgumentException("sound definition");
+        JsonObject normalized = definition.getAsJsonObject().deepCopy();
+        JsonElement listed = normalized.get("sounds");
+        if (listed == null || !listed.isJsonArray()) throw new IllegalArgumentException("sound list");
+        JsonArray sounds = new JsonArray();
+        for (JsonElement item : listed.getAsJsonArray()) {
+            JsonObject sound;
+            if (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+                sound = new JsonObject();
+                sound.addProperty("name", item.getAsString());
+            } else if (item.isJsonObject()) sound = item.getAsJsonObject().deepCopy();
+            else throw new IllegalArgumentException("sound entry");
+            sound.addProperty("stream", true);
+            sound.addProperty("preload", false);
+            sounds.add(sound);
+        }
+        normalized.add("sounds", sounds);
+        return normalized;
     }
 
     /** Install prepared events only on the Minecraft client thread. */
@@ -108,6 +140,9 @@ public final class ClientAudioBank {
                 readiness.put(namespace, ready);
                 return ready ? descriptor : null;
             }
+            long sessionPcm = prepared.pcmBytes();
+            for (var entry : banks.entrySet()) if (!entry.getKey().equals(namespace)) sessionPcm += entry.getValue().pcmBytes();
+            if (sessionPcm > MAX_SESSION_PCM) throw new IllegalArgumentException("audio PCM session budget");
             var source = Minecraft.getInstance().getResourceManager().listPacks().findFirst().orElseThrow();
             Map<Identifier, Resource> resources = new HashMap<>();
             for (var entry : prepared.files().entrySet()) if (entry.getKey().startsWith("sounds/") && entry.getKey().endsWith(".ogg")) {
@@ -135,7 +170,7 @@ public final class ClientAudioBank {
                 // Drop those buffers before installing changed bytes under the same IDs.
                 Minecraft.getInstance().getSoundManager().reload();
             }
-            Bank bank = new Bank(descriptor, Map.copyOf(resources), Map.copyOf(registry));
+            Bank bank = new Bank(descriptor, Map.copyOf(resources), Map.copyOf(registry), prepared.pcmBytes());
             banks.put(namespace, bank);
             boolean ready = restore(bank);
             readiness.put(namespace, ready);
