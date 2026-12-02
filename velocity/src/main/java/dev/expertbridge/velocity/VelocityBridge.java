@@ -75,6 +75,7 @@ public final class VelocityBridge {
     private BackendUiRelay uiRelay;
     private BackendActions actions;
     private ClientIngressAdmission clientIngress;
+    private final BackendIngressAdmission backendIngress = new BackendIngressAdmission();
     private Properties config;
     private String secret;
 
@@ -233,8 +234,24 @@ public final class VelocityBridge {
     @Subscribe
     public void backend(ServerPostConnectEvent event) {
         var player = event.getPlayer();
-        String backend = player.getCurrentServer().orElseThrow().getServerInfo().getName();
-        executor.execute(() -> switchBackend(player.getUniqueId(), backend));
+        var connection = player.getCurrentServer().orElseThrow();
+        String backend = connection.getServerInfo().getName();
+        UUID playerId = player.getUniqueId();
+        long transition = backendIngress.beginSwitch(playerId);
+        try {
+            executor.execute(
+                    () -> {
+                        try {
+                            switchBackend(playerId, backend);
+                            backendIngress.completeSwitch(playerId, transition, connection);
+                        } catch (RuntimeException | Error failure) {
+                            backendIngress.cancelSwitch(playerId, transition);
+                            throw failure;
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            backendIngress.cancelSwitch(playerId, transition);
+        }
     }
 
     private void switchBackend(UUID player, String backend) {
@@ -255,6 +272,7 @@ public final class VelocityBridge {
     public void disconnect(DisconnectEvent event) {
         UUID player = event.getPlayer().getUniqueId();
         clientIngress.beginDisconnect(player);
+        long backendTransition = backendIngress.beginDisconnect(player);
         try {
             executor.execute(
                     () -> {
@@ -262,10 +280,12 @@ public final class VelocityBridge {
                             disconnect(player);
                         } finally {
                             clientIngress.finishDisconnect(player);
+                            backendIngress.finishDisconnect(player, backendTransition);
                         }
                     });
         } catch (RejectedExecutionException rejected) {
             clientIngress.finishDisconnect(player);
+            backendIngress.finishDisconnect(player, backendTransition);
         }
     }
 
@@ -297,8 +317,32 @@ public final class VelocityBridge {
                 && event.getSource() instanceof ServerConnection connection) {
             UUID player = connection.getPlayer().getUniqueId();
             String backend = connection.getServerInfo().getName();
-            byte[] bytes = data.clone();
-            executor.execute(() -> receiveBackend(player, backend, connection, bytes));
+            enqueueBackend(player, backend, connection, data);
+        }
+    }
+
+    private void enqueueBackend(
+            UUID player, String backend, ServerConnection connection, byte[] data) {
+        var lease = backendIngress.acquire(player, connection, data.length, now());
+        if (lease == null) return;
+        final byte[] bytes;
+        try {
+            bytes = data.clone();
+        } catch (RuntimeException | Error failure) {
+            lease.close();
+            throw failure;
+        }
+        try {
+            executor.execute(
+                    () -> {
+                        try {
+                            receiveBackend(player, backend, connection, bytes);
+                        } finally {
+                            lease.close();
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            lease.close();
         }
     }
 
@@ -638,7 +682,8 @@ public final class VelocityBridge {
         } catch (Exception e) {
             log.warn("ExpertBridge shutdown", e);
         }
-        executor.shutdownNow();
         clientIngress.shutdown();
+        backendIngress.shutdown();
+        executor.shutdownNow();
     }
 }
