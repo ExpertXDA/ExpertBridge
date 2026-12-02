@@ -264,8 +264,7 @@ public final class VelocityBridge {
         else bridge.switchBackend(player, backend);
         actions.clearContexts(player);
         var next = new BackendPeer(backend);
-        actions.retainNetworkActions(previous, next);
-        peers.put(player, next);
+        actions.replacePeer(player, next);
     }
 
     @Subscribe
@@ -294,7 +293,7 @@ public final class VelocityBridge {
         for (Runnable action : List.<Runnable>of(
                 () -> uiRelay.clear(player), () -> visualRelay.disconnect(player),
                 () -> worldRelay.disconnect(player), () -> bridge.disconnect(player),
-                () -> actions.clearContexts(player), () -> peers.remove(player),
+                () -> actions.clearContexts(player), () -> actions.removePeer(player),
                 () -> resourceInventories.remove(player))) {
             try { action.run(); }
             catch (RuntimeException error) {

@@ -34,12 +34,21 @@ final class BackendActions {
         this.peers = peers;
     }
 
-    void retainNetworkActions(BackendPeer previous, BackendPeer next) {
-        if (previous == null) return;
-        for (var id : previous.ids) {
-            var definition = registry.get(id);
-            if (definition != null && definition.scope() == Scope.NETWORK) next.ids.add(id);
+    void replacePeer(UUID player, BackendPeer next) {
+        var previous = peers.get(player);
+        if (previous != null) {
+            for (var id : previous.ids) {
+                var definition = registry.get(id);
+                if (definition != null && definition.scope() == Scope.NETWORK) next.ids.add(id);
+            }
         }
+        peers.put(player, next);
+        if (previous != null) releaseUnused(previous.ids);
+    }
+
+    void removePeer(UUID player) {
+        var previous = peers.remove(player);
+        if (previous != null) releaseUnused(previous.ids);
     }
 
     void receive(UUID player, BackendPeer peer, byte[] payload) {
@@ -59,8 +68,17 @@ final class BackendActions {
         for (var id : m.removes()) next.remove(id);
         for (var a : m.upserts()) next.add(a.id());
         if (next.size() > 128) return;
-        long additions = m.upserts().stream().filter(a -> !registry.containsKey(a.id())).count();
-        if (registry.size() + additions > 4096) {
+        var unused = new HashSet<>(peer.ids);
+        unused.removeAll(next);
+        unused.removeIf(id -> usedByOtherPeer(peer, id));
+        long reclaimed = unused.stream().filter(registry::containsKey).count();
+        long additions =
+                m.upserts().stream()
+                        .map(ActionDefinition::id)
+                        .filter(id -> !registry.containsKey(id))
+                        .distinct()
+                        .count();
+        if (registry.size() - reclaimed + additions > 4096) {
             log.warn("Backend action registry limit reached");
             return;
         }
@@ -87,6 +105,20 @@ final class BackendActions {
         var revoked = new ArrayList<ActionId>();
         var granted = new ArrayList<ActionId>();
         try {
+            for (var id : new HashSet<>(peer.ids)) {
+                if (!next.contains(id)) {
+                    revoked.add(id);
+                    input.availability(player, id, false);
+                }
+            }
+            for (var id : unused) {
+                var previous = registry.get(id);
+                if (previous != null) {
+                    definitions.add(new DefinitionChange(previous, null));
+                    input.unregister(id);
+                    registry.remove(id, previous);
+                }
+            }
             for (var a : m.upserts()) {
                 var prior = registry.get(a.id());
                 if (prior == null) {
@@ -94,20 +126,14 @@ final class BackendActions {
                     registry.put(a.id(), a);
                     definitions.add(new DefinitionChange(null, a));
                 } else if (!prior.equals(a)) {
+                    definitions.add(new DefinitionChange(prior, a));
                     input.update(a);
                     registry.put(a.id(), a);
-                    definitions.add(new DefinitionChange(prior, a));
-                }
-            }
-            for (var id : new HashSet<>(peer.ids)) {
-                if (!next.contains(id)) {
-                    input.availability(player, id, false);
-                    revoked.add(id);
                 }
             }
             for (var id : next) {
-                input.availability(player, id, true);
                 if (!peer.ids.contains(id)) granted.add(id);
+                input.availability(player, id, true);
             }
             peer.ids = next;
         } catch (IllegalArgumentException | IllegalStateException e) {
@@ -129,19 +155,15 @@ final class BackendActions {
                 failure = suppress(failure, error);
             }
         }
-        for (int i = revoked.size() - 1; i >= 0; i--) {
-            try {
-                input.availability(player, revoked.get(i), true);
-            } catch (RuntimeException error) {
-                failure = suppress(failure, error);
-            }
-        }
         for (int i = definitions.size() - 1; i >= 0; i--) {
             var change = definitions.get(i);
             try {
                 if (change.previous() == null) {
                     input.unregister(change.current().id());
                     registry.remove(change.current().id(), change.current());
+                } else if (change.current() == null) {
+                    input.register(change.previous());
+                    registry.put(change.previous().id(), change.previous());
                 } else {
                     input.update(change.previous());
                     registry.put(change.previous().id(), change.previous());
@@ -150,7 +172,36 @@ final class BackendActions {
                 failure = suppress(failure, error);
             }
         }
+        for (int i = revoked.size() - 1; i >= 0; i--) {
+            try {
+                input.availability(player, revoked.get(i), true);
+            } catch (RuntimeException error) {
+                failure = suppress(failure, error);
+            }
+        }
         if (failure != null) log.error("Failed to roll back backend action manifest", failure);
+    }
+
+    private boolean usedByOtherPeer(BackendPeer peer, ActionId id) {
+        return peers.values().stream()
+                .anyMatch(candidate -> candidate != peer && candidate.ids.contains(id));
+    }
+
+    private void releaseUnused(Set<ActionId> candidates) {
+        RuntimeException failure = null;
+        for (var id : Set.copyOf(candidates)) {
+            if (!registry.containsKey(id)
+                    || peers.values().stream().anyMatch(peer -> peer.ids.contains(id))) {
+                continue;
+            }
+            try {
+                input.unregister(id);
+                registry.remove(id);
+            } catch (RuntimeException error) {
+                failure = suppress(failure, error);
+            }
+        }
+        if (failure != null) throw failure;
     }
 
     private static RuntimeException suppress(RuntimeException failure, RuntimeException error) {

@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BackendActionsOwnershipTest {
@@ -85,6 +86,109 @@ class BackendActionsOwnershipTest {
         secondProxy.close();
     }
 
+    @Test
+    void failedReplacementRestoresReclaimedDefinitions() {
+        var bridge = bridge(1, new ArrayList<>());
+        var player = UUID.randomUUID();
+        var peer = new BackendPeer("backend");
+        var peers = new HashMap<UUID, BackendPeer>();
+        peers.put(player, peer);
+        var relay =
+                new BackendActions(
+                        LoggerFactory.getLogger(BackendActionsOwnershipTest.class),
+                        bridge.backendInput(),
+                        peers);
+        var previous = action("test:previous", "Previous");
+        var first = action("test:first-replacement", "First");
+        var second = action("test:second-replacement", "Second");
+        receive(relay, player, peer, previous);
+
+        receive(relay, player, peer, first, second);
+
+        assertEquals(Set.of(previous.id()), peer.ids);
+        assertThrows(IllegalArgumentException.class, () -> bridge.input().action(previous));
+        var firstProxy = bridge.input().action(first);
+        var secondProxy = bridge.input().action(second);
+        firstProxy.close();
+        secondProxy.close();
+    }
+
+    @Test
+    void snapshotChurnReclaimsDefinitionsBeforeApplyingTheNextManifest() {
+        var bridge = bridge(128, new ArrayList<>());
+        var player = UUID.randomUUID();
+        var peer = new BackendPeer("backend");
+        var peers = new HashMap<UUID, BackendPeer>();
+        peers.put(player, peer);
+        var relay =
+                new BackendActions(
+                        LoggerFactory.getLogger(BackendActionsOwnershipTest.class),
+                        bridge.backendInput(),
+                        peers);
+
+        for (int i = 0; i < 4097; i++)
+            receive(relay, player, peer, action("churn:a" + i, "Action"));
+
+        assertEquals(Set.of(new ActionId("churn:a4096")), peer.ids);
+        var reclaimed = bridge.input().action(action("churn:a0", "Proxy reuse"));
+        reclaimed.close();
+    }
+
+    @Test
+    void sharedDefinitionsSurviveUntilTheirLastPeerLeaves() {
+        var bridge = bridge(128, new ArrayList<>());
+        var firstPlayer = UUID.randomUUID();
+        var secondPlayer = UUID.randomUUID();
+        var first = new BackendPeer("first");
+        var second = new BackendPeer("second");
+        var peers = new HashMap<UUID, BackendPeer>();
+        peers.put(firstPlayer, first);
+        peers.put(secondPlayer, second);
+        var relay =
+                new BackendActions(
+                        LoggerFactory.getLogger(BackendActionsOwnershipTest.class),
+                        bridge.backendInput(),
+                        peers);
+        var shared = action("test:shared", "Shared");
+
+        receive(relay, firstPlayer, first, shared);
+        receive(relay, secondPlayer, second, shared);
+        receive(relay, firstPlayer, first);
+
+        assertThrows(IllegalArgumentException.class, () -> bridge.input().action(shared));
+        relay.removePeer(secondPlayer);
+        var reused = bridge.input().action(shared);
+        reused.close();
+    }
+
+    @Test
+    void backendReplacementRetainsNetworkDefinitionsOnly() {
+        var bridge = bridge(128, new ArrayList<>());
+        var player = UUID.randomUUID();
+        var previous = new BackendPeer("first");
+        var peers = new HashMap<UUID, BackendPeer>();
+        peers.put(player, previous);
+        var relay =
+                new BackendActions(
+                        LoggerFactory.getLogger(BackendActionsOwnershipTest.class),
+                        bridge.backendInput(),
+                        peers);
+        var backend = action("test:backend", "Backend");
+        var network = action("test:network", "Network", Scope.NETWORK);
+        receive(relay, player, previous, backend, network);
+
+        var next = new BackendPeer("second");
+        relay.replacePeer(player, next);
+
+        assertEquals(Set.of(network.id()), next.ids);
+        var reusedBackend = bridge.input().action(backend);
+        assertThrows(IllegalArgumentException.class, () -> bridge.input().action(network));
+        reusedBackend.close();
+        relay.removePeer(player);
+        var reusedNetwork = bridge.input().action(network);
+        reusedNetwork.close();
+    }
+
     private static BridgeServer bridge(int maxActions, List<Wire.Packet> sent) {
         return new BridgeServer(
                 "network",
@@ -109,6 +213,10 @@ class BackendActionsOwnershipTest {
     }
 
     private static ActionDefinition action(String id, String name) {
+        return action(id, name, Scope.BACKEND);
+    }
+
+    private static ActionDefinition action(String id, String name, Scope scope) {
         return new ActionDefinition(
                 new ActionId(id),
                 "Test",
@@ -116,7 +224,7 @@ class BackendActionsOwnershipTest {
                 "Description",
                 Set.of(EventType.PRESS),
                 List.of(65),
-                Scope.BACKEND);
+                scope);
     }
 
     private static void receive(
