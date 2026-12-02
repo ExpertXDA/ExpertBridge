@@ -8,6 +8,27 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ImprintSkinMeshTest {
+    @Test void bareAndSleevedShoulderTopsAreWeldedInsideTheBareTorso() {
+        for (boolean slim : new boolean[] {false, true}) {
+            var layer = LayerDefinition.create(PlayerModel.createMesh(CubeDeformation.NONE, slim), 64, 64);
+            var models = new EntityModelSet(Map.of(slim ? ModelLayers.PLAYER_SLIM : ModelLayers.PLAYER, layer));
+            var mesh = new ImprintSkinMesh(models, slim);
+            for (int arm : new int[] {2, 5}) {
+                for (int mask : new int[] {0, ImprintSkinMesh.wearMask(arm)}) {
+                    var vertices = mesh.quads().stream().filter(quad -> quad.mask() == mask)
+                            .flatMap(quad -> Arrays.stream(quad.vertices()))
+                            .filter(v -> v.a() == arm && v.b() == 1 && v.weight() == 1)
+                            .distinct().toList();
+                    assertTrue(vertices.stream().filter(v -> v.ay() >= .125f).count() >= 2);
+                    assertTrue(vertices.stream().allMatch(v -> Math.abs(v.bx()) < .25f && Math.abs(v.bz()) < .125f));
+                    float bottom = vertices.stream().map(ImprintSkinMesh.Vertex::by).min(Float::compare).orElseThrow();
+                    float top = vertices.stream().map(ImprintSkinMesh.Vertex::by).max(Float::compare).orElseThrow();
+                    assertTrue(top - bottom >= 3/16f);
+                }
+            }
+        }
+    }
+
     @Test void paintedClothesUseTheNativeBaseSkinAtlasOnBothWidths() {
         for(boolean slim:new boolean[]{true,false}) {
             var layer=LayerDefinition.create(PlayerModel.createMesh(CubeDeformation.NONE,slim),64,64);

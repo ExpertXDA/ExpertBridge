@@ -172,6 +172,8 @@ public final class BridgeServer implements ExpertBridgeApi {
 
     private ServerVisuals visualService;
     private ServerWorldVisuals worldService;
+    private ServerPhysics physicsService;
+    private final ServerResourceProfiles profileService;
     private ServerCameras cameraService;
     private ServerActorControl actorControlService;
     private ServerActorCollisions collisionService;
@@ -207,6 +209,29 @@ public final class BridgeServer implements ExpertBridgeApi {
     @Override public Cameras cameras() { thread(); return cameraService; }
     @Override public boolean hasWorldVisuals() { thread(); return true; }
     @Override public WorldVisuals worldVisuals() { thread(); return worldService; }
+    @Override public boolean hasPhysics() { thread(); return physicsService != null; }
+    @Override public boolean hasResourceProfiles() { thread(); return !backendUiRelay; }
+    @Override public ResourceProfiles resourceProfiles() {
+        thread();
+        if (backendUiRelay) throw new UnsupportedOperationException("Resource profiles require backend ownership");
+        return profileService;
+    }
+    public List<ResourceProfiles.CatalogStatus> resourceCatalogDiagnostics(UUID viewer) {
+        thread();
+        return backendUiRelay ? List.of() : profileService.catalogDiagnostics(viewer);
+    }
+    @Override public Physics physics() {
+        thread();
+        if (physicsService == null) throw new UnsupportedOperationException("Physics unavailable on this adapter");
+        return physicsService;
+    }
+
+    public void installPhysics() {
+        thread();
+        if (physicsService != null || !sessions.isEmpty()) throw new IllegalStateException("Install physics before connections");
+        physicsService = new ServerPhysics(this::sendPhysics, clock);
+        visualService.bundleBulkGate(physicsService::allowBulk);
+    }
 
 
     @Override
@@ -289,6 +314,14 @@ public final class BridgeServer implements ExpertBridgeApi {
                         id -> state(id) == ClientState.ACTIVE, this::sendUiPayload, clock, errors,outboundPreparation);
         this.visualService =
                 new ServerVisuals(id -> state(id) == ClientState.ACTIVE, this::sendProtectedVisualRequired, clock,outboundPreparation==null?null:new ResourceChunkPreparation(outboundPreparation));
+        visualService.resourcePlan((viewer, plan) -> transport.send(viewer, Wire.encode(plan)));
+        visualService.vanillaPackPlan((viewer, plan) -> {
+            var session = sessions.get(viewer);
+            if (session == null || session.state != ClientState.ACTIVE || session.visualCrypto == null
+                    || session.version == null || !session.version.startsWith("3.")) return false;
+            transport.send(viewer, Wire.encode(plan));
+            return true;
+        });
         this.avatarService = new ServerAvatars(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock, new ServerAvatars.SourceAuthority(){
             public boolean owns(UUID viewer,ActionId owner,UUID actor,ActorControl.Reference reference){return animationService != null && animationService.ownsTimeline(viewer,owner,actor,reference);}
             public boolean ownsStream(UUID viewer,ActionId owner,UUID actor,ActorControl.Reference reference){return animationService != null && animationService.ownsStream(viewer,owner,actor,reference);}
@@ -310,6 +343,11 @@ public final class BridgeServer implements ExpertBridgeApi {
         });
         this.cameraService = new ServerCameras(id -> state(id) == ClientState.ACTIVE, transport::send, clock, errors);
         this.worldService = new ServerWorldVisuals(id -> state(id) == ClientState.ACTIVE, this::sendProtectedVisual, clock);
+        this.profileService = new ServerResourceProfiles(viewer -> {
+            var session = sessions.get(viewer);
+            return session == null ? null : new ServerResourceProfiles.Session(session.epoch, session.backend,
+                    session.state == ClientState.ACTIVE);
+        }, visualService, worldService, () -> physicsService, clock, errors);
     }
 
     @Override
@@ -348,6 +386,7 @@ public final class BridgeServer implements ExpertBridgeApi {
         else failures.run(() -> uiService.disable(player, reason));
         failures.run(() -> visualService.disconnect(player));
         failures.run(() -> worldService.disconnect(player));
+        if (physicsService != null) failures.run(() -> physicsService.disconnect(player));
         failures.run(() -> { if (epochReset) cameraService.disconnect(player); else cameraService.negotiate(player, epoch, 0); });
         failures.run(() -> actorControlService.disconnect(player));
         failures.run(() -> collisionService.disconnect(player));
@@ -382,6 +421,7 @@ public final class BridgeServer implements ExpertBridgeApi {
     public void disconnect(UUID player) {
         thread(); var failures = new ExactRetirements.Failures();
         var session = sessions.remove(player);
+        profileService.disconnect(player);
         if (session != null) { session.state = ClientState.UNKNOWN; session.consent = false; session.visualCrypto = null; }
         teardownServices(player, session == null ? 0 : session.epoch, null, true, failures);
         if (session != null) {
@@ -400,7 +440,9 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     public void closeOutboundPreparation(){
-        thread();if(outboundPreparation==null)return;
+        thread();
+        if (physicsService != null) physicsService.close();
+        if(outboundPreparation==null)return;
         var failures=new ExactRetirements.Failures();
         if(protectedOutbox!=null)failures.run(protectedOutbox::close);
         failures.run(outboundPreparation::close);failures.run(uiService::closeOutboundPreparation);failures.run(visualService::closeOutboundPreparation);
@@ -525,7 +567,11 @@ public final class BridgeServer implements ExpertBridgeApi {
                     when offer.epoch() == s.epoch && s.state == ClientState.ACTIVE -> {
                 try {
                     var crypto = new VisualSessionCrypto();
-                    if (s.visualCrypto != null) { visualService.disconnect(player); worldService.disconnect(player); }
+                    if (s.visualCrypto != null) {
+                        visualService.disconnect(player);
+                        worldService.disconnect(player);
+                        if (physicsService != null) physicsService.disconnect(player);
+                    }
                     crypto.establish(offer.publicKey(), s.epoch);
                     s.visualCrypto = crypto;
                     transport.send(player, Wire.encode(new Wire.VisualCryptoAccept(s.epoch, crypto.publicKey())));
@@ -541,21 +587,44 @@ public final class BridgeServer implements ExpertBridgeApi {
                             visualService.resourceReady(player, ready);
                             resourceReadyListener.accept(player, ready);
                         }
-                    } else {
+                    } else if (clear.length > 0 && (clear[0] & 0xff) == 47 && physicsService != null) {
+                        try {
+                            var packetInside = (Wire.PhysicsData) Wire.decode(clear);
+                            var physics = PhysicsWire.decode(packetInside.payload());
+                            if (physics.epoch() == s.epoch && visualService.version(player) >= 13) physicsService.receive(player, physics);
+                        } catch (IllegalArgumentException invalid) {
+                            // An invalid physics message has no gameplay authority.
+                        }
+                    } else if (clear.length > 0 && (clear[0] & 0xff) == 48) {
+                        try {
+                            var report = (Wire.ResourceCatalog) Wire.decode(clear);
+                            if (report.status() != 0 && report.epoch() == s.epoch) visualService.catalogReady(player, report);
+                        } catch (IllegalArgumentException invalid) { }
+                    } else if (clear.length == 0 || (clear[0] & 0xff) != 47) {
                         var hashes = MeshCacheWire.decode(clear);
                         visualService.cachedHashes(player, s.epoch, hashes);
                         visualCacheListener.accept(player, hashes);
                     }
                 }
-                catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) { s.visualCrypto = null; visualService.disconnect(player); }
+                catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+                    s.visualCrypto = null;
+                    visualService.disconnect(player);
+                    if (physicsService != null) physicsService.disconnect(player);
+                }
             }
             case Wire.VisualFeatures features
                     when features.epoch() == s.epoch
                             && features.version() >= 13
                             && s.visualCrypto != null
                             && features.version() <= Visuals.VERSION
-                            && s.state == ClientState.ACTIVE ->
-                    negotiateVisuals(player, s, features);
+                            && features.version() > visualService.version(player)
+                            && s.state == ClientState.ACTIVE -> {
+                transport.send(player, Wire.encode(new Wire.ResourceCatalog(s.epoch, "", "", 0)));
+                // Session subscribers can offer preloaded bundles synchronously during negotiation.
+                negotiateVisuals(player, s, features);
+                if (physicsService != null) transport.send(player, Wire.encode(new Wire.PhysicsData(
+                        PhysicsWire.encode(new PhysicsWire.Features(s.epoch, PhysicsAbi.VERSION)))));
+            }
             case Wire.AnimationRefresh refresh when canReceiveAnimation(s, refresh.epoch()) ->
                     animationService.refresh(player);
             case Wire.AnimationAssetReady asset when canReceiveAnimation(s, asset.epoch()) ->
@@ -587,6 +656,20 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     public void sendProtectedVisual(UUID player, byte[] payload) { trySendProtectedVisual(player,payload); }
+    private boolean sendPhysics(UUID player, PhysicsWire.Message packet, boolean control, Runnable dispatched, Runnable failed) {
+        byte[] payload = Wire.encode(new Wire.PhysicsData(PhysicsWire.encode(packet)));
+        if (completionDispatch != null) return control
+                ? completionDispatch.submitCritical(player, payload, ignored -> dispatched.run(), reason -> failed.run())
+                : completionDispatch.submit(player, payload, ignored -> dispatched.run(), reason -> failed.run());
+        try {
+            if (!trySendProtectedVisual(player, payload)) return false;
+            dispatched.run();
+            return true;
+        } catch (RuntimeException failure) {
+            failed.run();
+            return false;
+        }
+    }
     private void sendProtectedVisualRequired(UUID player,byte[] payload){
         if(!trySendProtectedVisual(player,payload))throw new IllegalStateException("Protected visual dispatch unavailable");
     }
@@ -608,22 +691,22 @@ public final class BridgeServer implements ExpertBridgeApi {
     private void receiveHello(UUID player, Session session, Wire.Hello hello) {
         if (session.state != ClientState.UNKNOWN && session.state != ClientState.NOT_DETECTED)
             return;
-        session.version = hello.version();
+        session.version = ModVersion.clientReleaseVersion(hello.version());
         if (hello.protocol() != Wire.PROTOCOL) {
             session.state = ClientState.INCOMPATIBLE;
             changed(player, session);
             warn(player, session);
             return;
         }
-        if (!compatible(hello.version(), minimum)) {
+        if (!compatible(session.version, minimum)) {
             session.state = ClientState.OUTDATED;
             changed(player, session);
             warn(player, session);
             return;
         }
 
-        session.contexts = compatible(hello.version(), "1.1.0");
-        session.wheel = wheelVersion(hello.version());
+        session.contexts = compatible(session.version, "1.1.0");
+        session.wheel = wheelVersion(session.version);
         session.state = ClientState.CONSENT_PENDING;
         transport.send(
                 player, Wire.encode(new Wire.Welcome(session.epoch, network, session.backend)));
@@ -756,8 +839,10 @@ public final class BridgeServer implements ExpertBridgeApi {
         try {
             String[] a = actual.split("[-+]", 2)[0].split("\\."),
                     b = minimum.split("[-+]", 2)[0].split("\\.");
-            if (a.length != 3 || b.length != 3 || Integer.parseInt(a[0]) != Integer.parseInt(b[0]))
+            if (a.length != 3 || b.length != 3)
                 return false;
+            int major = Integer.parseInt(a[0]), minimumMajor = Integer.parseInt(b[0]);
+            if (major != minimumMajor && !(major == 3 && minimumMajor == 2)) return false;
             for (int i = 0; i < 3; i++) {
                 int d = Integer.compare(Integer.parseInt(a[i]), Integer.parseInt(b[i]));
                 if (d != 0) return d > 0;
@@ -809,9 +894,16 @@ public final class BridgeServer implements ExpertBridgeApi {
         actions.configureManifestBudget(bytes);
     }
 
+    public void resourceProfileTimeouts(long idleMillis, long watchdogMillis) {
+        thread();
+        profileService.configureTimeouts(idleMillis, watchdogMillis);
+    }
+
     public void tick() {
         thread(); var failures = new ExactRetirements.Failures();
         if(protectedOutbox!=null)failures.run(this::pumpConfiguredProtectedOutbox);
+        if (physicsService != null) failures.run(physicsService::tick);
+        if (!backendUiRelay) failures.run(profileService::tick);
         if (animationService != null) failures.run(animationService::tick);
         failures.run(visualService::tick);
         failures.run(worldService::tick);

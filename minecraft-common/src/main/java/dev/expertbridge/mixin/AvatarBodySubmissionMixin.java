@@ -44,7 +44,7 @@ abstract class AvatarBodySubmissionMixin extends EntityRenderer<LivingEntity,Liv
      model.setupAnim(state);
      var profile=ClientAvatars.profile(avatar);
      boolean nativeFeatures=profile!=null&&profile.humanoid()!=null&&profile.humanoid().enabled(Avatars.Parameter.NATIVE_FEATURES);
-     for(var layer:layers)if(layer instanceof ClientAvatarLayer||nativeFeatures)
+     for(var layer:layers)if(layer instanceof ClientAvatarLayer||layer instanceof ClientSkinOverlayLayer||nativeFeatures)
       layer.submit(poses,collector,avatar.lightCoords,state,state.yRot,state.xRot);
     }
    });

@@ -78,6 +78,8 @@ public final class BackendWorldRelay implements AutoCloseable {
             remove(viewer, peer, new Key(false, clear.scope()));
         } else if (message instanceof WorldWire.Stop stop) {
             remove(viewer, peer, new Key(true, stop.instance()));
+        } else if (message instanceof WorldWire.ForgetProgram forget) {
+            forget(viewer, peer, forget);
         } else if (message instanceof WorldWire.Lease lease) {
             List<UUID> mapped = new ArrayList<>();
             for (UUID source : lease.scopes())
@@ -95,6 +97,18 @@ public final class BackendWorldRelay implements AutoCloseable {
                 if (owned != null) visuals.requestScope(viewer, owned.mapped());
             }
         }
+    }
+
+    private void forget(UUID viewer, Peer peer, WorldWire.ForgetProgram forget) {
+        var definition = peer.programs.get(forget.program());
+        if (definition == null || !definition.hash().equals(forget.hash())) return;
+        ActionId scoped = definition.scoped().id();
+        for (var entry : List.copyOf(peer.owned.entrySet()))
+            if (scoped.equals(entry.getValue().program())) remove(viewer, peer, entry.getKey());
+        peer.programs.remove(forget.program());
+        peer.preparing.remove(scoped);
+        visuals.forgetProgram(viewer, scoped);
+        dropUnusedPrograms();
     }
 
     private void prepare(UUID viewer, Peer peer, long ticket, String hash, Program source) {
@@ -143,7 +157,9 @@ public final class BackendWorldRelay implements AutoCloseable {
                 source.replace(), source.particles(), displays, removals, source.leaseMillis());
         if (!visuals.submit(viewer, next)) { feedback(viewer, peer, transfer, false, "proxy-frame-rejected"); return; }
         peer.owned.put(key, owned);
-        peer.pending.computeIfAbsent(visuals.lastTicket(viewer), ignored -> new ArrayList<>()).add(transfer);
+        long proxyTicket = visuals.lastTicket(viewer);
+        peer.latestTickets.put(key, proxyTicket);
+        peer.pending.computeIfAbsent(proxyTicket, ignored -> new ArrayList<>()).add(transfer);
     }
 
     private void state(UUID viewer, Peer peer, long ticket, State source) {
@@ -255,7 +271,9 @@ public final class BackendWorldRelay implements AutoCloseable {
                     if (transfer.expires() <= now) {
                         feedback(viewer, peer, transfer, false, "Acknowledgement timeout");
                         pending.getValue().remove(transfer);
-                        if (transfer.key() != null) remove(viewer, peer, transfer.key());
+                        if (transfer.key() != null
+                                && Objects.equals(peer.latestTickets.get(transfer.key()), pending.getKey()))
+                            remove(viewer, peer, transfer.key());
                     }
                 if (pending.getValue().isEmpty()) peer.pending.remove(pending.getKey());
             }
@@ -267,12 +285,16 @@ public final class BackendWorldRelay implements AutoCloseable {
         if (peer == null) return;
         for (Key key : List.copyOf(peer.owned.keySet())) remove(viewer, peer, key);
         visuals.clearSourceClock(viewer);
+        dropUnusedPrograms();
+        peer.assembly.clear();
+    }
+
+    private void dropUnusedPrograms() {
         Set<ActionId> used = new HashSet<>();
         for (Peer active : peers.values())
             for (Definition definition : active.programs.values()) used.add(definition.scoped().id());
         for (ActionId id : List.copyOf(definitions.keySet()))
             if (!used.contains(id)) { visuals.unregister(id); definitions.remove(id); }
-        peer.assembly.clear();
     }
 
     public void disconnect(UUID viewer) { clear(viewer); generations.remove(viewer); }

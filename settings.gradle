@@ -9,6 +9,10 @@ pluginManagement {
 rootProject.name = 'ExpertBridge'
 include 'api', 'core', 'paper', 'velocity', 'fabric', 'neoforge'
 
+def erpSource = file(providers.gradleProperty('erpSource').getOrElse('../ExpertResourcePacks'))
+includeBuild(erpSource)
+gradle.ext.erpSource = erpSource
+
 def groups = [
     examples: ['example', 'animation-example', 'docs-example', 'status-example', 'ui-example', 'visual-examples']
 

@@ -46,6 +46,9 @@ public final class VisualWire {
                     CueEvent,
                     CueBatch,
                     Prepare,
+                    Unprepare,
+                    ForgetAsset,
+                    ForgetMesh,
                     SurfaceMotion,
                     Lease,
                     Present,
@@ -79,6 +82,21 @@ public final class VisualWire {
             AnimationWire.checkedHash(hash);
             if (request < 1) throw new IllegalArgumentException("Visual prepare request");
         }
+    }
+
+    public record Unprepare(ActionId asset, long request) implements Operation {
+        public Unprepare {
+            Objects.requireNonNull(asset);
+            if (request < 1) throw new IllegalArgumentException("Visual prepare request");
+        }
+    }
+
+    public record ForgetAsset(ActionId asset) implements Operation {
+        public ForgetAsset { Objects.requireNonNull(asset); }
+    }
+
+    public record ForgetMesh(ActionId mesh) implements Operation {
+        public ForgetMesh { Objects.requireNonNull(mesh); }
     }
 
     public record SurfaceMotion(Surface surface, long startedMillis) implements Operation {
@@ -255,7 +273,8 @@ public final class VisualWire {
                     MaterialState.class,
                     TintState.class,
                     TransformUpdate.class,
-                    MeshReference.class, ResourceChunk.class, ResourceReference.class, AudioPlay.class);
+                    MeshReference.class, ResourceChunk.class, ResourceReference.class, AudioPlay.class,
+                    Unprepare.class, ForgetAsset.class, ForgetMesh.class);
     private static final Set<Class<?>> RECORDS =
             Set.of(
                     HeldPose.class,
@@ -294,7 +313,8 @@ public final class VisualWire {
                     Tint.class,
                     TintState.class,
                     TransformUpdate.class,
-                    MeshReference.class, ResourceReference.class, AudioPlay.class);
+                    MeshReference.class, ResourceReference.class, AudioPlay.class, Unprepare.class,
+                    ForgetAsset.class, ForgetMesh.class);
 
     public static byte[] encode(Frame frame) {
         try {
@@ -453,6 +473,9 @@ public final class VisualWire {
             case MaterialState ignored -> 8;
             case Present ignored -> 7;
             case Prepare ignored -> 7;
+            case Unprepare ignored -> Visuals.PREPARE_RELEASE_VERSION;
+            case ForgetAsset ignored -> Visuals.DEFINITION_RETIREMENT_VERSION;
+            case ForgetMesh ignored -> Visuals.DEFINITION_RETIREMENT_VERSION;
             case SurfaceMotion ignored -> 7;
             case Lease ignored -> 7;
             case Define define -> bodyRoots(define.asset()) ? 9

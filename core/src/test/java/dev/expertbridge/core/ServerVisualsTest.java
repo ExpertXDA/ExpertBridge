@@ -7,6 +7,28 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerVisualsTest {
+  @Test void audioSurvivesSceneRebuildExactlyOnceAndExpiresBeforeAdmission() {
+    UUID viewer = UUID.randomUUID();
+    var sent = new ArrayList<byte[]>();
+    var now = new AtomicLong(1000);
+    var service = new ServerVisuals(v -> true, (v, packet) -> sent.add(packet), now::get);
+    service.negotiate(viewer, 1, Visuals.VERSION);
+    String event = "test:exit";
+    service.audioBankReady(viewer, new Wire.AudioBankReady(1,
+        new AudioBank("test", "0".repeat(64), List.of(event)), true));
+    assertTrue(service.playAudio(viewer, event, "minecraft:overworld", Vec.ZERO, 1, 1));
+    service.snapshot(viewer);
+    service.tick();
+    service.tick();
+    assertTrue(service.playAudio(viewer, event, "minecraft:overworld", Vec.ZERO, 1, 1));
+    now.addAndGet(501);
+    service.tick();
+    long audible = sent.stream().map(Wire::decode).flatMap(packet ->
+        ((Wire.VisualBatch) packet).frames().stream()).map(VisualWire::decode)
+        .filter(frame -> frame.operation() instanceof VisualWire.AudioPlay).count();
+    assertEquals(1, audible);
+  }
+
   @Test void reservedBandwidthStillDeliversCuesWhenOrdinaryWindowIsFull() throws Exception {
     UUID viewer=UUID.randomUUID();var sent=new ArrayList<byte[]>();
     var service=new ServerVisuals(v->true,(v,b)->sent.add(b),()->1000L);

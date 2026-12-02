@@ -111,7 +111,7 @@ public final class AnimationModelPose {
                                 "ANIMATION_RIG_MODEL layers={} model={} arm_x={} arm_bend={}"
                                     + " sleeve_bend={} leg_bend={} torso_bend={} right_pivot_y={}"
                                     + " entity={} hand={},{},{} scale={} arm_y={} arm_z={}"
-                                    + " arm_scale={},{},{} left_arm_x={} skin={}",
+                                    + " arm_scale={},{},{} left_arm_x={} skin={} left_arm_bend={} left_leg_bend={}",
                                 samples.stream().map(sample -> sample.layer().id()).toList(),
                                 model.getClass().getSimpleName(),
                                 model.rightArm.xRot,
@@ -131,7 +131,9 @@ public final class AnimationModelPose {
                                 model.rightArm.yScale,
                                 model.rightArm.zScale,
                                 model.leftArm.xRot,
-                                skin);
+                                skin,
+                                bend(model.leftArm).expertbridge$bend(),
+                                bend(model.leftLeg).expertbridge$bend());
             }
         }
         if (LAB

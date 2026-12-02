@@ -17,5 +17,6 @@ abstract class AvatarGeometryLayerMixin {
  private void bridge$addAvatarLayer(net.minecraft.client.renderer.entity.EntityRendererProvider.Context context,boolean slim,CallbackInfo ci){
   dev.expertbridge.client.ClientAvatarHands.equipment(context.getEquipmentRenderer());
   ((LivingRendererAccess)(Object)this).bridge$addLayer(new ClientAvatarLayer((RenderLayerParent<AvatarRenderState,PlayerModel>)(Object)this,context.getEquipmentRenderer()));
+  ((LivingRendererAccess)(Object)this).bridge$addLayer(new dev.expertbridge.client.ClientSkinOverlayLayer((RenderLayerParent<AvatarRenderState,PlayerModel>)(Object)this));
  }
 }

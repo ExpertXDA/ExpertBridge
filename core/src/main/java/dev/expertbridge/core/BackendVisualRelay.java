@@ -116,6 +116,10 @@ public final class BackendVisualRelay {
         meshNames.remove(viewer);
         assetLeases.remove(viewer);
         meshLeases.remove(viewer);
+        pruneSceneResources();
+    }
+
+    private void pruneSceneResources() {
         var usedAssets = new HashSet<ActionId>();
         for (var values : assetLeases.values()) usedAssets.addAll(values);
         var unusedAssets = new HashSet<>(assets.keySet()); unusedAssets.removeAll(usedAssets);
@@ -209,6 +213,14 @@ public final class BackendVisualRelay {
         }
         if (operation instanceof VisualWire.AudioPlay audio) {
             visuals.playAudio(viewer, audio.event(), audio.dimension(), audio.origin(), audio.volume(), audio.pitch());
+            return;
+        }
+        if (operation instanceof VisualWire.ForgetAsset forget) {
+            forgetAsset(viewer, backend, forget.asset());
+            return;
+        }
+        if (operation instanceof VisualWire.ForgetMesh forget) {
+            forgetMesh(viewer, forget.mesh());
             return;
         }
         if (operation instanceof VisualWire.MeshChunk c) {
@@ -410,6 +422,50 @@ public final class BackendVisualRelay {
             UUID id = id(backend, pose.instance());
             if (owned.getOrDefault(viewer, Map.of()).containsKey(id))
                 visuals.heldPose(viewer, new HeldPose(id, pose.grip(), pose.transitionMillis()));
+        }
+    }
+
+    private void forgetAsset(UUID viewer, String backend, ActionId asset) {
+        var names = assetNames.get(viewer);
+        ActionId scoped = names == null ? null : names.remove(asset);
+        if (scoped == null || names.containsValue(scoped)) return;
+        assetLeases.get(viewer).remove(scoped);
+        var pending = preparations.get(viewer);
+        if (pending != null) pending.remove(asset);
+        var ready = readinessStates.get(viewer);
+        if (ready != null) ready.remove(asset);
+        var states = originals.get(viewer);
+        if (states != null) states.entrySet().removeIf(entry -> {
+            if (!entry.getValue().asset().equals(asset)) return false;
+            UUID mapped = id(backend, entry.getKey());
+            owned.get(viewer).remove(mapped);
+            visuals.remove(viewer, mapped);
+            return true;
+        });
+        if (visuals instanceof ServerVisuals server) server.forgetViewerAsset(viewer, scoped);
+        if (assetLeases.values().stream().noneMatch(values -> values.contains(scoped))) {
+            visuals.unregister(scoped);
+            assets.remove(scoped);
+        }
+    }
+
+    private void forgetMesh(UUID viewer, ActionId mesh) {
+        var assembly = assemblies.get(viewer);
+        if (assembly != null) assembly.forget(mesh);
+        var names = meshNames.get(viewer);
+        ActionId scoped = names == null ? null : names.get(mesh);
+        if (scoped == null) return;
+        boolean used = assetLeases.getOrDefault(viewer, Set.of()).stream().map(assets::get)
+                .filter(Objects::nonNull).flatMap(asset -> asset.parts().stream())
+                .flatMap(part -> part.models().stream()).anyMatch(model -> model.item().equals(scoped.value()));
+        if (used) throw new IllegalArgumentException("Backend retired a mesh that is still referenced");
+        names.remove(mesh);
+        if (names.containsValue(scoped)) return;
+        meshLeases.get(viewer).remove(scoped);
+        if (visuals instanceof ServerVisuals server) server.forgetViewerMesh(viewer, scoped);
+        if (meshLeases.values().stream().noneMatch(values -> values.contains(scoped))) {
+            visuals.unregisterMesh(scoped);
+            meshes.remove(scoped);
         }
     }
 

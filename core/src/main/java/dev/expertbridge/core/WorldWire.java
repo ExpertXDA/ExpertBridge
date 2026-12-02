@@ -7,9 +7,10 @@ import java.util.*;
 /** A complete logical frame is committed only after all bounded fragments pass the hash check. */
 public final class WorldWire {
     public static final int CHUNK_BYTES = 30_000, MAX_CHUNKS = 16;
+    public static final String PROGRAM_RETIREMENT = "expertbridge:world/program-retirement-v1";
     private WorldWire() {}
     public enum Kind { FRAME, PROGRAM, STATE }
-    public sealed interface Message permits Fragment, Feedback, Clear, Stop, Lease, Clock, Fault, Request, Camera {}
+    public sealed interface Message permits Fragment, Feedback, Clear, Stop, Lease, Clock, Fault, Request, Camera, ForgetProgram {}
     public record Envelope(long epoch, long sequence, long sentMillis, Message message) {
         public Envelope {
             if (sequence < 1 || sentMillis < 0) throw new IllegalArgumentException("World envelope clock");
@@ -40,6 +41,12 @@ public final class WorldWire {
     }
     public record Clear(UUID scope) implements Message { public Clear { Objects.requireNonNull(scope); } }
     public record Stop(UUID instance) implements Message { public Stop { Objects.requireNonNull(instance); } }
+    public record ForgetProgram(ActionId program, String hash) implements Message {
+        public ForgetProgram {
+            Objects.requireNonNull(program);
+            AnimationWire.checkedHash(hash);
+        }
+    }
     public record Lease(List<UUID> scopes, int timeoutMillis) implements Message {
         public Lease {
             scopes = List.copyOf(scopes);
@@ -94,6 +101,7 @@ public final class WorldWire {
             else if(frame.message() instanceof Fault p){out.writeByte(6);uuid(out,p.scope());out.writeLong(p.generation());out.writeUTF(p.reason());}
             else if(frame.message() instanceof Request p){out.writeByte(7);uuid(out,p.scope());}
             else if(frame.message() instanceof Camera p){out.writeByte(8);out.writeBoolean(p.firstPerson());}
+            else if(frame.message() instanceof ForgetProgram p){out.writeByte(9);out.writeUTF(p.program().value());out.writeUTF(p.hash());}
             out.flush();
             if (bytes.size() > Wire.MAX_BYTES - 8) throw new IllegalArgumentException("World packet size");
             return bytes.toByteArray();
@@ -134,6 +142,7 @@ public final class WorldWire {
                 case 6 -> new Fault(uuid(in),in.readLong(),in.readUTF());
                 case 7 -> new Request(uuid(in));
                 case 8 -> new Camera(in.readBoolean());
+                case 9 -> new ForgetProgram(new ActionId(in.readUTF()),in.readUTF());
                 default -> throw new IllegalArgumentException("World message type");
             };
             if (in.available() != 0) throw new IllegalArgumentException("Trailing world packet bytes");

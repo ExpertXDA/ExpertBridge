@@ -9,6 +9,28 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 class BackendWorldRelayTest {
+    @Test void retirementOnlyRemovesTheMatchingScopedProgram() {
+        var f = new Fixture();
+        f.world.negotiate(f.viewer, f.epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT);
+        Program source = program();
+        f.prepare(source);
+        String sourceHash = WorldCodec.hash(WorldCodec.encode(source));
+        ActionId scoped = BackendWorldRelay.scoped(f.backend, source.id(), sourceHash);
+        f.sent.clear();
+        f.relay.accept(f.viewer, f.backend, new WorldWire.Envelope(f.epoch, ++f.sequence,
+                f.clock.get(), new WorldWire.ForgetProgram(source.id(), "0".repeat(64))));
+        assertTrue(f.world.ready(f.viewer, scoped));
+        assertTrue(f.sent.isEmpty());
+
+        f.relay.accept(f.viewer, f.backend, new WorldWire.Envelope(f.epoch, ++f.sequence,
+                f.clock.get(), new WorldWire.ForgetProgram(source.id(), sourceHash)));
+        assertFalse(f.world.ready(f.viewer, scoped));
+        assertTrue(f.world.programDigest(scoped).isEmpty());
+        var message = WorldWire.decode(((Wire.WorldData) Wire.decode(f.sent.getFirst())).payload()).message();
+        assertInstanceOf(WorldWire.ForgetProgram.class, message);
+        assertEquals(scoped, ((WorldWire.ForgetProgram) message).program());
+    }
+
     @Test void clearingAfterTheFirstPipelinedNackPreservesTheSecondFramesOwnFailureReceipt() {
         var f=new Fixture();UUID scope=UUID.randomUUID(),display=UUID.randomUUID();
         f.accept(101,WorldWire.Kind.FRAME,frame(scope,display,1));

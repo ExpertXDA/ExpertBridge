@@ -7,7 +7,9 @@ import net.minecraft.client.model.player.PlayerModel;
 
 /** The actual baked vanilla player UVs, cut into connected strips at the animated elbow, wrist and knee. */
 final class ImprintSkinMesh {
-    record Vertex(int a,int b,float weight,float ax,float ay,float az,float bx,float by,float bz,float u,float v) {}
+    record Vertex(int a,int b,float weight,float ax,float ay,float az,float bx,float by,float bz,float u,float v) {
+        boolean shoulder() { return b == 1 && (a == 2 || a == 5); }
+    }
     record Quad(int mask,Vertex[] vertices,float nx,float ny,float nz) {}
     private final List<Quad> quads=new ArrayList<>();
     List<Quad> quads(){return quads;}
@@ -26,6 +28,13 @@ final class ImprintSkinMesh {
     }
     static float pigmentV(int mask,float v) {
         return switch(mask) { case 2,8,32 -> v-.25f; default -> v; };
+    }
+
+    static float shoulderFreedom(float neckAlignment) {
+        // A deep head tilt swings the outer hat through the raised collar. Taper toward the
+        // low shoulder contact as the head approaches the chest, with no switch between poses.
+        float t = Math.clamp((neckAlignment - .89f) / .04f, 0, 1);
+        return t * t * (3 - 2 * t);
     }
     ImprintSkinMesh(EntityModelSet models, boolean slim) {
         var m=new PlayerModel(models.bakeLayer(slim?ModelLayers.PLAYER_SLIM:ModelLayers.PLAYER),slim);
@@ -93,14 +102,14 @@ final class ImprintSkinMesh {
             }
             if ((joint == 2 || joint == 5) && a == 0 && b == 0 && v.y() < 2.65f) {
                 int side = joint == 2 ? -1 : 1;
-                // Reach the torso with the actual medial skin edge, preserving the native outer UV.
-                // Bare and outer layers meet their matching surfaces. Both widths share the same
-                // medial edge; slim loses a pixel on the outside only.
+                // Weld the medial edge from the top of the shoulder through the upper sleeve.
+                // Seat both layers inside the bare torso: a skin can enable the jacket layer
+                // while leaving its atlas texels transparent.
                 float medial = Math.clamp(-side * v.x(), 0, 1);
-                float shoulderBand = Math.clamp(v.y()+.5f,0,1) * Math.clamp(2.65f-v.y(),0,1);
+                float shoulderBand = Math.clamp(2.65f-v.y(),0,1);
                 float blend = medial * shoulderBand;
-                float shoulderX = side * (mask==0 ? .236f : .253f);
-                float shoulderY = .392f - (v.y()-.5f)/16f;
+                float shoulderX = side * .224f;
+                float shoulderY = .56f - (v.y()+2.25f)/16f;
                 points[i] = new Vertex(joint,1,blend,v.x()/16,-v.y()/16,-v.z()/16,
                     shoulderX,shoulderY,-v.z()*.036f,v.u(),v.v());
                 continue;

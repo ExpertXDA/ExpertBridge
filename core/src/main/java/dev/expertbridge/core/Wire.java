@@ -42,7 +42,33 @@ public final class Wire {
                     WorldFeatures,
                     WorldData,
                     AudioBankReady,
-                    AudioBankRequest, VisualCryptoOffer, VisualCryptoAccept, VisualEncrypted, ResourceReady, ResourceBusy, CameraData, AvatarData, AvatarContactData, ActorControlData, AvatarConstraintData, SceneMediaData, FreeTouchData, ClientNoticeData, ActorCollisionData, SceneButtonData, ActionPickData {}
+                    AudioBankRequest, VisualCryptoOffer, VisualCryptoAccept, VisualEncrypted, ResourceReady, ResourceBusy, CameraData, AvatarData, AvatarContactData, ActorControlData, AvatarConstraintData, SceneMediaData, FreeTouchData, ClientNoticeData, ActorCollisionData, SceneButtonData, ActionPickData, PhysicsData, ResourceCatalog, PackExpectation {}
+
+    public record PackExpectation(long epoch, UUID id) implements Packet {
+        public PackExpectation {
+            if (epoch <= 0) throw new IllegalArgumentException("Invalid pack expectation epoch");
+            Objects.requireNonNull(id);
+        }
+    }
+
+    public record ResourceCatalog(long epoch, String namespace, String hash, int status) implements Packet {
+        public ResourceCatalog {
+            if (status == 0) {
+                if (!namespace.isEmpty() || !hash.isEmpty()) throw new IllegalArgumentException("Catalog capability frame");
+            } else {
+                if (status != 1 && status != 2 && status != 3) throw new IllegalArgumentException("Catalog state");
+                new ResourceReady(epoch, namespace, hash, status == 1);
+            }
+        }
+    }
+
+    public record PhysicsData(byte[] payload) implements Packet {
+        public PhysicsData {
+            if (payload.length > PhysicsWire.MAX_BYTES) throw new IllegalArgumentException("Physics payload bound");
+            payload = payload.clone();
+        }
+        @Override public byte[] payload() { return payload.clone(); }
+    }
 
     public record ActionPickData(byte[] payload) implements Packet{public ActionPickData{Objects.requireNonNull(payload);if(payload.length>ActionPickWire.MAX_PACKET)throw new IllegalArgumentException("Action pick bound");payload=payload.clone();}public byte[] payload(){return payload.clone();}}
     public record SceneButtonData(byte[] payload) implements Packet {public SceneButtonData{Objects.requireNonNull(payload);if(payload.length>SceneButtonWire.MAX_PACKET)throw new IllegalArgumentException("Buttons bound");payload=payload.clone();}public byte[] payload(){return payload.clone();}}
@@ -363,6 +389,9 @@ public final class Wire {
                 }
             }
             if (packet instanceof ActorControlData p) { out.writeByte(39); out.writeShort(p.payload.length); out.write(p.payload); }
+            else if (packet instanceof PhysicsData p) { out.writeByte(47); out.writeShort(p.payload.length); out.write(p.payload); }
+            else if (packet instanceof ResourceCatalog p) { out.writeByte(48); out.writeLong(p.epoch()); str(out,p.namespace(),64); str(out,p.hash(),64); out.writeByte(p.status()); }
+            else if (packet instanceof PackExpectation p) { out.writeByte(49); out.writeLong(p.epoch()); uuid(out,p.id()); }
             else if (packet instanceof ActionPickData p) {out.writeByte(46);out.writeShort(p.payload.length);out.write(p.payload);}
             else if (packet instanceof SceneButtonData p) {out.writeByte(45);out.writeShort(p.payload.length);out.write(p.payload);}
             else if (packet instanceof ActorCollisionData p) { out.writeByte(44); out.writeShort(p.payload.length); out.write(p.payload); }
@@ -520,6 +549,9 @@ public final class Wire {
             Packet p =
                     switch (in.readUnsignedByte()) {
                         case 39 -> new ActorControlData(readBounded(in, in.readUnsignedShort(), ActorControlWire.MAX_PACKET));
+                        case 47 -> new PhysicsData(readBounded(in, in.readUnsignedShort(), PhysicsWire.MAX_BYTES));
+                        case 48 -> new ResourceCatalog(in.readLong(), str(in,64), str(in,64), in.readUnsignedByte());
+                        case 49 -> new PackExpectation(in.readLong(), uuid(in));
                         case 46 -> new ActionPickData(readBounded(in,in.readUnsignedShort(),ActionPickWire.MAX_PACKET));
                         case 45 -> new SceneButtonData(readBounded(in,in.readUnsignedShort(),SceneButtonWire.MAX_PACKET));
                         case 44 -> new ActorCollisionData(readBounded(in, in.readUnsignedShort(), ActorCollisionWire.MAX_PACKET));

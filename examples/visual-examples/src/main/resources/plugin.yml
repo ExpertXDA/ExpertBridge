@@ -4,6 +4,10 @@ main: dev.expertbridge.examples.VisualExamplesPlugin
 api-version: '1.21.11'
 depend: [ExpertBridge]
 commands:
+  bridgephysics:
+    description: Run the stateful spring-chain example
+    usage: /bridgephysics <viewer>
+    permission: expertbridge.examples.visual
   bridgevisual:
     description: Independent declarative rendering examples
     permission: expertbridge.examples.visual

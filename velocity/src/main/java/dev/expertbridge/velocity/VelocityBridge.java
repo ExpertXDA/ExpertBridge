@@ -299,7 +299,9 @@ public final class VelocityBridge {
                     && bridge.visuals().version(player)>=10)
                 sendBackend(player,peer,InternalWire.VERSION,bytes);
         }
-        if (bytes.length == 13 && bytes[0] == 10 && bridge.visuals().supported(player)) {
+        if (packet instanceof Wire.VisualFeatures features
+                && features.version() == bridge.visuals().version(player)
+                && bridge.visuals().supported(player)) {
             var peer = peers.get(player);
             session(
                     new ExpertBridgeApi.SessionEvent(
@@ -507,10 +509,14 @@ public final class VelocityBridge {
             for (var bank : bridge.visuals().audioBanks(event.player()).values())
                 sendBackend(event.player(), peer, InternalWire.VERSION,
                         Wire.encode(new Wire.AudioBankReady(event.epoch(),bank,true)));
-            if (bridge.worldVisuals().ready(event.player()))
+            if (bridge.worldVisuals().ready(event.player())) {
                 sendBackend(event.player(), peer, InternalWire.VERSION,
                         Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
                                 dev.expertbridge.api.WorldVisuals.NATIVE_FORMAT)));
+                sendBackend(event.player(), peer, InternalWire.VERSION,
+                        Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                dev.expertbridge.core.WorldWire.PROGRAM_RETIREMENT)));
+            }
             uiRelay.features(event.player())
                     .ifPresent(
                             features ->

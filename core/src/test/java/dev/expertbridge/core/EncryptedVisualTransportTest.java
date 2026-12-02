@@ -41,6 +41,12 @@ class EncryptedVisualTransportTest {
         bridge.receive(player, Wire.encode(new Wire.VisualEncrypted(epoch, client.seal(MeshCacheWire.encode(List.of())))));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
         assertEquals(13, bridge.visuals().version(player));
+        bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, dev.expertbridge.api.Visuals.VERSION)));
+        assertEquals(dev.expertbridge.api.Visuals.VERSION, bridge.visuals().version(player));
+        int negotiated = packets.size();
+        bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 16)));
+        bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
+        assertEquals(negotiated, packets.size(), "Fallback offers must not restart the established catalogue");
         packets.clear();
         bridge.tick();
         var encrypted = packets.stream().filter(p -> p instanceof Wire.VisualEncrypted).map(p -> (Wire.VisualEncrypted)p).findFirst().orElseThrow();

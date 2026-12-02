@@ -21,6 +21,10 @@ limits:
   max-input-events-per-second: 40
   max-manifest-bytes: 65536
 
+resources:
+  startup-idle-ms: 60000
+  startup-watchdog-ms: 180000
+
 animation:
   debug-commands: false
 

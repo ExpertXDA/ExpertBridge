@@ -5,6 +5,8 @@ import java.util.function.Consumer;
 
 /** Generic cosmetic primitives and bounded local programs. Never executes gameplay or arbitrary code. */
 public interface WorldVisuals {
+    /** Exact registered program bytes for profile declarations. */
+    default java.util.Optional<String> programDigest(ActionId program) { return java.util.Optional.empty(); }
     int VERSION = 1;
     String NATIVE_FORMAT = "minecraft:1.21.11";
     int MAX_FRAME_BYTES = 256 * 1024, MAX_OPERATIONS = 4096, MAX_POINTS = 2048;

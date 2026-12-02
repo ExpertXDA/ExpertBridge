@@ -1,7 +1,15 @@
 repositories { maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' } }
 dependencies { implementation project(':core'); compileOnly files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
+configurations { physicsRuntime }
+dependencies { physicsRuntime 'com.dylibso.chicory:runtime:1.7.5' }
 base { archivesName='expertbridge-paper' }
 jar { from project(':api').sourceSets.main.output; from project(':core').sourceSets.main.output }
+tasks.named('jar') {
+    from({ configurations.physicsRuntime.collect { zipTree(it) } }) {
+        exclude 'META-INF/MANIFEST.MF', 'META-INF/maven/**', 'module-info.class', 'META-INF/versions/**'
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
 
 // Only the bundled Paper default is templated; existing server configs are untouched.
 // A dedicated token avoids evaluating unrelated ${...} or other YAML placeholders.

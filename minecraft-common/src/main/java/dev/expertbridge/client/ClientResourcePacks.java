@@ -16,12 +16,86 @@ import net.minecraft.server.packs.resources.IoSupplier;
 /** Bounded session-only GUI resources received through the encrypted bundle channel. */
 public final class ClientResourcePacks {
     public static final String CAPABILITY = "resources.gui.v1";
+    public interface StagedChange {
+        boolean publish();
+        void rollback();
+    }
+    public interface Coordination {
+        CompletableFuture<Void> stage(StagedChange change);
+        CollectionWindow open();
+        void expectVanilla(UUID pack);
+        default void showProgress(String id, String stage, long completed, long total) {}
+        default void hideProgress(String id) {}
+    }
+    public interface CollectionWindow {
+        void progress();
+        void close();
+    }
     private static final Map<String, Map<Identifier, byte[]>> packs = new LinkedHashMap<>();
     private static final Set<String> ready = new HashSet<>();
     private static CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private static long generation;
     private static int queued;
+    private static Coordination coordinator;
+    private record Plan(String hash, CollectionWindow window) {}
+    private record Loading(String hash, String stage, long completed, long total) {}
+    private static final Map<String, Plan> initialPlans = new HashMap<>();
+    private static final Map<String, Loading> visibleLoading = new HashMap<>();
     private ClientResourcePacks() {}
+    public static void coordinateWith(Coordination value) {
+        coordinator = Objects.requireNonNull(value);
+    }
+    static void expectVanilla(UUID pack) {
+        if (coordinator != null) coordinator.expectVanilla(pack);
+    }
+    static void plan(String namespace, String hash) {
+        if (coordinator == null) return;
+        Plan previous = initialPlans.get(namespace);
+        if (previous != null && previous.hash().equals(hash)) return;
+        if (previous != null) previous.window().close();
+        if (initialPlans.size() < 8 || previous != null) {
+            try { initialPlans.put(namespace, new Plan(hash, coordinator.open())); }
+            catch (IllegalStateException unavailable) { initialPlans.remove(namespace); }
+            startLoading(namespace, hash, "waiting", 0, -1);
+        }
+    }
+
+    static void startLoading(String namespace, String hash, String stage, long completed, long total) {
+        if (coordinator == null || visibleLoading.size() >= 8 && !visibleLoading.containsKey(namespace)) return;
+        updateLoading(namespace, new Loading(hash, stage, completed, total));
+    }
+
+    static void showLoading(String namespace, String hash, String stage, long completed, long total) {
+        var existing = visibleLoading.get(namespace);
+        if (existing != null && hash.equals(existing.hash()))
+            updateLoading(namespace, new Loading(hash, stage, completed, total));
+    }
+
+    private static void updateLoading(String namespace, Loading status) {
+        if (status.equals(visibleLoading.put(namespace, status))) return;
+        coordinator.showProgress("expertbridge:" + namespace, status.stage(), status.completed(), status.total());
+    }
+
+    static void finishLoading(String namespace, String hash) {
+        var existing = visibleLoading.get(namespace);
+        if (existing != null && hash.equals(existing.hash())) {
+            visibleLoading.remove(namespace);
+            coordinator.hideProgress("expertbridge:" + namespace);
+        }
+    }
+
+    static void progress(String namespace, String hash) {
+        Plan pending = initialPlans.get(namespace);
+        if (pending != null && pending.hash().equals(hash)) pending.window().progress();
+    }
+
+    static void finishPlan(String namespace, String hash) {
+        Plan pending = initialPlans.get(namespace);
+        if (pending != null && pending.hash().equals(hash)) {
+            initialPlans.remove(namespace);
+            pending.window().close();
+        }
+    }
     public static boolean ready(String namespace) { return ready.contains(namespace); }
     public static boolean contains(Identifier id) { return ready(id.getNamespace()) && packs.getOrDefault(id.getNamespace(), Map.of()).containsKey(id); }
 
@@ -86,7 +160,11 @@ public final class ClientResourcePacks {
     }
     private static void number(JsonObject p,String key,double fallback,double min,double max) { double n=p.has(key)?p.get(key).getAsDouble():fallback; if(!Double.isFinite(n)||n<min||n>max)throw new IllegalArgumentException("Font "+key); }
 
-    static CompletableFuture<Void> install(String namespace, Map<Identifier,byte[]> assets) {
+    static CompletableFuture<Void> install(String namespace, String hash, Map<Identifier,byte[]> assets) {
+        if (coordinator != null) {
+            try { return stageInstall(namespace, hash, assets); }
+            finally { finishPlan(namespace, hash); }
+        }
         if(assets.isEmpty() && !packs.containsKey(namespace)) return CompletableFuture.completedFuture(null);
         if(queued>=2) return CompletableFuture.failedFuture(new IllegalStateException("GUI reload queue full"));
         queued++;
@@ -114,6 +192,58 @@ public final class ClientResourcePacks {
         tail=tail.whenCompleteAsync((v,e)->queued--,Minecraft.getInstance());
         return tail;
     }
+    private static CompletableFuture<Void> stageInstall(String namespace, String hash, Map<Identifier,byte[]> assets) {
+        long session = generation;
+        // Report queued native work while the previous stack can still draw the indicator.
+        if (!sameAssets(packs.get(namespace), assets)) showLoading(namespace, hash, "apply", 0, -1);
+        return coordinator.stage(new StagedChange() {
+            private Map<Identifier,byte[]> previous;
+            private boolean wasReady, published;
+
+            @Override
+            public boolean publish() {
+                if (session != generation) throw new IllegalStateException("Expired resource session");
+                previous = packs.get(namespace);
+                if (sameAssets(previous, assets)) return false;
+                long bytes = assets.values().stream().mapToLong(data -> data.length).sum();
+                long pixels = pixelCount(assets);
+                long fonts = fontCount(assets);
+                for (var entry : packs.entrySet()) {
+                    if (entry.getKey().equals(namespace)) continue;
+                    bytes += entry.getValue().values().stream().mapToLong(data -> data.length).sum();
+                    pixels += pixelCount(entry.getValue());
+                    fonts += fontCount(entry.getValue());
+                }
+                if (pixels > 16_777_216 || fonts > 8 || bytes > 32L * 1024 * 1024 || (previous == null && packs.size() >= 8)) {
+                    throw new IllegalArgumentException("Session GUI budget");
+                }
+                wasReady = ready.remove(namespace);
+                if (assets.isEmpty()) packs.remove(namespace);
+                else packs.put(namespace, assets);
+                published = true;
+                showLoading(namespace, hash, "apply", 0, -1);
+                return true;
+            }
+
+            @Override
+            public void rollback() {
+                if (!published || session != generation) return;
+                if (previous == null) packs.remove(namespace);
+                else packs.put(namespace, previous);
+                if (wasReady) ready.add(namespace);
+                else ready.remove(namespace);
+            }
+        }).thenRun(() -> {
+            if (session != generation) throw new IllegalStateException("Expired resource session");
+            if (!assets.isEmpty() && sameAssets(packs.get(namespace), assets)) ready.add(namespace);
+        });
+    }
+
+    private static boolean sameAssets(Map<Identifier,byte[]> previous, Map<Identifier,byte[]> next) {
+        if (previous == null) return next.isEmpty();
+        return previous.size() == next.size() && next.entrySet().stream()
+                .allMatch(entry -> Arrays.equals(previous.get(entry.getKey()), entry.getValue()));
+    }
     private static long pixelCount(Map<Identifier,byte[]> assets) {
         long total=0;
         for(var e:assets.entrySet()) if(e.getKey().getPath().endsWith(".png")) {
@@ -123,8 +253,20 @@ public final class ClientResourcePacks {
     }
     private static long fontCount(Map<Identifier,byte[]> assets) { return assets.keySet().stream().filter(id->id.getPath().endsWith(".ttf")).count(); }
     static void clear() {
+        for (String namespace : visibleLoading.keySet()) coordinator.hideProgress("expertbridge:" + namespace);
+        visibleLoading.clear();
+        initialPlans.values().forEach(plan -> plan.window().close());
+        initialPlans.clear();
         generation++; boolean changed=!packs.isEmpty(); packs.clear(); ready.clear();
-        if(changed) tail=tail.handle((v,e)->null).thenComposeAsync(v->Minecraft.getInstance().reloadResourcePacks(),Minecraft.getInstance());
+        if (!changed) return;
+        if (coordinator != null) {
+            coordinator.stage(new StagedChange() {
+                @Override public boolean publish() { return true; }
+                @Override public void rollback() { }
+            });
+        } else {
+            tail=tail.handle((v,e)->null).thenComposeAsync(v->Minecraft.getInstance().reloadResourcePacks(),Minecraft.getInstance());
+        }
     }
     public static List<PackResources> append(List<PackResources> original) {
         if(packs.isEmpty())return original;

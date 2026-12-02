@@ -33,7 +33,10 @@ public final class ClientVisuals {
     private ClientVisuals() {}
 
     private static final VisualReplica replica = new VisualReplica();
-    static { replica.meshCache(MeshCacheClient::get, MeshCacheClient::put); }
+    static {
+        replica.meshCache(MeshCacheClient::get, MeshCacheClient::put);
+        replica.preparedCatalog(ClientResourceBundle::residentDefinition);
+    }
     public static void cacheInventory(java.util.function.Consumer<List<String>> callback) {
         MeshCacheClient.inventory(callback);
     }
@@ -59,6 +62,7 @@ public final class ClientVisuals {
                     attachment -> attachment(attachment, 0),
                     ClientVisuals::show);
     private static final Map<UUID, HeldMask> renderedMasks = new HashMap<>();
+    private static final Map<Integer, ClientSkinOverlayLayer.Paint> skinOverlays = new HashMap<>();
     private static ClientLevel level;
     private static int nextId = -1_000_000;
     private static long hiddenFirst, hiddenWorld;
@@ -90,6 +94,7 @@ public final class ClientVisuals {
     public static void reset(long epoch) {
         activeEpoch = epoch;
         removeAll();
+        NativeVisualMesh.clear();
         replica.reset(epoch);
         ClientResourceBundle.clear();
         ClientAudioBank.clear();
@@ -109,12 +114,13 @@ public final class ClientVisuals {
         FirstPersonArmMeshes.reset();
         for (var display : displays.values()) if (!display.isRemoved()) display.discard();
         displays.clear();
-        NativeVisualMesh.clear();
+        NativeVisualMesh.retain(new HashSet<>());
         NativePoseHistory.clear();
         prepared.clear();
         preparedState.clear();
         VisualHeldPose.clear();
         renderedMasks.clear();
+        skinOverlays.clear();
         poses.clear();
         ribbons.clear();
         NativeBones.begin();
@@ -155,25 +161,37 @@ public final class ClientVisuals {
             nodeBlends.clear();
             clipBlends.clear();
             prepared.clear();
-        preparedState.clear();
+            preparedState.clear();
         }
         boolean accepted = replica.accept(frame, now);
         if (accepted) accepted = ClientResourceBundle.accept(frame.operation(), activeEpoch);
         if (accepted) {
             clockOffset = Math.min(clockOffset, now - frame.sentMillis());
+            if (frame.operation() instanceof VisualWire.Unprepare release
+                    && prepared.remove(release.asset(), release.request())) preparedState.remove(release.asset());
+            if (frame.operation() instanceof VisualWire.ForgetAsset release) {
+                prepared.remove(release.asset());
+                preparedState.remove(release.asset());
+            }
+            if (frame.operation() instanceof VisualWire.ForgetMesh release)
+                NativeVisualMesh.forgetReplicaMesh(release.mesh());
             if (frame.operation() instanceof VisualWire.Put put) {
                 var next = put.instance();
                 var current = replica.instances().get(next.id());
+                boolean worldRebase = oldInstance != null && oldInstance.attachment().target() == Target.WORLD
+                        && next.attachment().target() == Target.WORLD
+                        && oldInstance.attachment().dimension().equals(next.attachment().dimension());
+                boolean sameAttachment = oldInstance != null && oldInstance.attachment().sameSource(next.attachment());
                 if (current == next && oldInstance != null
                         && (oldInstance.generation() != next.generation()
-                            || !oldInstance.attachment().equals(next.attachment())
+                            || !sameAttachment
                             || !oldInstance.asset().equals(next.asset()))) {
                     motionBlends.remove(next.id());
                     nodeBlends.keySet().removeIf(k -> k.startsWith(next.id() + "/"));
                 }
                 if (current == next && oldInstance != null && oldInstance.generation() == next.generation()
                         && oldInstance.asset().equals(next.asset())
-                        && oldInstance.attachment().equals(next.attachment())) {
+                        && sameAttachment) {
                     for (var node : next.nodes()) {
                         var old = oldInstance.nodes().stream().filter(n -> n.key().equals(node.key())).findFirst().orElse(null);
                         if (old == null || old.transform().equals(node.transform())) continue;
@@ -184,10 +202,24 @@ public final class ClientVisuals {
                 }
                 if (current == next && oldInstance != null && oldInstance.generation() == next.generation()
                         && oldInstance.asset().equals(next.asset())
-                        && oldInstance.attachment().equals(next.attachment())
-                        && !oldInstance.transform().equals(next.transform())) {
+                        && sameAttachment
+                        && (!oldInstance.transform().equals(next.transform()) || !oldInstance.attachment().equals(next.attachment()))) {
                     Transform from = motionPose(oldInstance, now);
-                    var a = from.position(); var b = next.transform().position();
+                    var a = from.position();
+                    if (worldRebase) {
+                        Vec oldOrigin = oldInstance.attachment().offset(), newOrigin = next.attachment().offset();
+                        double x = a.x() + oldOrigin.x() - newOrigin.x();
+                        double y = a.y() + oldOrigin.y() - newOrigin.y();
+                        double z = a.z() + oldOrigin.z() - newOrigin.z();
+                        if (Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) <= 16) {
+                            a = new Vec(x, y, z);
+                            from = new Transform(a, from.rotation(), from.scale());
+                        } else {
+                            a = next.transform().position();
+                            from = next.transform();
+                        }
+                    }
+                    var b = next.transform().position();
                     double d = Math.sqrt(Math.pow(a.x()-b.x(),2)+Math.pow(a.y()-b.y(),2)+Math.pow(a.z()-b.z(),2));
                     if (d <= 6) motionBlends.put(next.id(), new Blend(from, next.transform(), now, 100));
                     else motionBlends.remove(next.id());
@@ -351,9 +383,12 @@ public final class ClientVisuals {
         skeletalLayers.clear();
         FirstPersonArmMeshes.beginFrame();
         renderedMasks.clear();
+        skinOverlays.clear();
         used.clear();
         ribbons.beginFrame();
         NativeBones.begin();
+        NativeVisualMesh.uploadOne();
+        NativeVisualMesh.warmCatalogs();
         var meshIds = new HashSet<dev.expertbridge.api.ActionId>();
         for (var instance : replica.instances().values()) {
             var asset = replica.assets().get(instance.asset());
@@ -367,6 +402,7 @@ public final class ClientVisuals {
         // is emitted only after validated data has been decoded and a native texture registered.
         for (var preparation : replica.preparations().values()) {
             var asset = replica.assets().get(preparation.asset());
+            if (asset == null) continue;
             boolean ready = true;
             for (var part : asset.parts()) for (var model : part.models()) {
                 if (model.item().length() > 128) continue;
@@ -459,6 +495,20 @@ public final class ClientVisuals {
                     var selected = part.models().get(model);
                     var surface = replica.surface(instance.id(), part.key());
                     var tint = replica.tint(instance.id(), part.key());
+                    if (dev.expertbridge.api.Visuals.SKIN_OVERLAY_GROUP.equals(selected.group())) {
+                        if (instance.attachment().target() == Target.ENTITY && part.models().size() == 2) {
+                            var actor = entities.get(instance.attachment().entity());
+                            var wide = overlayAtlas(part.models().getFirst());
+                            var slim = overlayAtlas(part.models().getLast());
+                            if (actor instanceof Avatar && wide != null && slim != null) {
+                                double age = surface == null ? 0 : Math.max(0, now - clockOffset - surface.startedMillis()) / 1000.0;
+                                float hz = surface == null ? 0 : surface.surface().cyclesPerSecond();
+                                int opacity = hz == 0 ? 255 : (int)(224 + 31 * Math.cos(age * hz * Math.TAU));
+                                skinOverlays.put(actor.getId(), new ClientSkinOverlayLayer.Paint(wide, slim, opacity << 24 | 0xffffff));
+                            }
+                        }
+                        continue;
+                    }
                     String key=instance.id() + "/" + part.key() + "/0";
                     if (first && held==null && instance.attachment().target() == Target.ENTITY) {
                         var arm = FirstPersonArmMeshes.socket(part.key(), part.bone());
@@ -522,6 +572,18 @@ public final class ClientVisuals {
         frameSamples[sampleIndex] = frameNanos;
         sampleIndex = (sampleIndex + 1) % cpuSamples.length;
         sampleCount = Math.min(sampleCount + 1, cpuSamples.length);
+    }
+
+    static ClientSkinOverlayLayer.Paint skinOverlay(int entityId) {
+        return skinOverlays.get(entityId);
+    }
+
+    private static Identifier overlayAtlas(Model model) {
+        if (!dev.expertbridge.api.Visuals.SKIN_OVERLAY_GROUP.equals(model.group()) || model.item().length() > 128)
+            return null;
+        var mesh = replica.meshes().get(new dev.expertbridge.api.ActionId(model.item()));
+        var draw = mesh == null ? null : NativeVisualMesh.resolve(mesh, model.group());
+        return draw == null ? null : draw.texture();
     }
 
     private static boolean owned(Instance instance, UUID viewer) {
@@ -589,7 +651,7 @@ public final class ClientVisuals {
         if (root == null) return null;
         var transform = presented ? new Transform(Vec.ZERO, Rotation.IDENTITY, instance.transform().scale())
                 : motionPose(instance, System.nanoTime() / 1_000_000);
-        var result = compose(root, transform);
+        var result = ClientPhysics.presentation(instance, compose(root, transform));
         poses.put(key, result);
         return result;
     }

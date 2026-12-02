@@ -117,6 +117,8 @@ public final class PlayerImprintRenderer {
     private static Quaternionf quat(PlayerImprint c,int k,int i){return new Quaternionf(c.value(k,i,3),c.value(k,i,4),c.value(k,i,5),c.value(k,i,6)).normalize();}
     private static void draw(ImprintSkinMesh mesh,int parts,Joint[] joints,int color,int light,PoseStack.Pose pose,VertexConsumer consumer,boolean material) {
         var point=new Vector3f();var blend=new Vector3f();var normal=new Vector3f();var n2=new Vector3f();
+        float freedom = ImprintSkinMesh.shoulderFreedom(joints[0].rotation.transform(new Vector3f(0,1,0))
+                .dot(joints[1].rotation.transform(new Vector3f(0,1,0))));
         for(var face:mesh.quads()){
             int mask=face.mask();
             if(mask!=0 && (parts&mask)==0)continue;
@@ -125,9 +127,20 @@ public final class PlayerImprintRenderer {
                 var a=joints[v.a()];point.set(v.ax(),v.ay(),v.az()).mul(a.scale).rotate(a.rotation).add(a.pivot);
                 normal.set(face.nx(),face.ny(),face.nz()).rotate(a.rotation);
                 if(v.b()!=v.a()){
-                    var b=joints[v.b()];blend.set(v.bx(),v.by(),v.bz()).mul(b.scale).rotate(b.rotation).add(b.pivot);
-                    point.lerp(blend,v.weight());n2.set(face.nx(),face.ny(),face.nz()).rotate(b.rotation);
-                    normal.lerp(n2,v.weight()).normalize();
+                    var b=joints[v.b()];
+                    blend.set(v.bx(),v.by(),v.bz());
+                    float weight = v.weight();
+                    if (v.shoulder() && freedom < 1) {
+                        float armPixelY = -16 * v.ay();
+                        float lowSocket = Math.copySign(mask == 0 ? .236f : .253f, v.bx());
+                        float lowHeight = .392f - (armPixelY - .5f) / 16f;
+                        blend.x = org.joml.Math.lerp(lowSocket, blend.x, freedom);
+                        blend.y = org.joml.Math.lerp(lowHeight, blend.y, freedom);
+                        weight *= org.joml.Math.lerp(Math.clamp(armPixelY + .5f, 0, 1), 1, freedom);
+                    }
+                    blend.mul(b.scale).rotate(b.rotation).add(b.pivot);
+                    point.lerp(blend,weight);n2.set(face.nx(),face.ny(),face.nz()).rotate(b.rotation);
+                    normal.lerp(n2,weight).normalize();
                 }
                 float u=v.u(),texV=v.v();
                 if(material){

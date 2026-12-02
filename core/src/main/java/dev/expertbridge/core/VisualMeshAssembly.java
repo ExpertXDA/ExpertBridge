@@ -41,6 +41,11 @@ public final class VisualMeshAssembly {
         return bytes;
     }
 
+    public void forget(ActionId id) {
+        var old = pending.remove(id);
+        if (old != null) bytes -= old.bytes.length;
+    }
+
     public void expire(long now) {
         var it = pending.values().iterator();
         while (it.hasNext()) {

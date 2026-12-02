@@ -56,6 +56,11 @@ public interface ExpertBridgeApi extends BridgeInput, BridgeClients {
         throw new UnsupportedOperationException("World primitive renderer unavailable");
     }
 
+    default boolean hasPhysics() { return false; }
+    default Physics physics() { throw new UnsupportedOperationException("Physics unavailable on this adapter"); }
+    default boolean hasResourceProfiles() { return false; }
+    default ResourceProfiles resourceProfiles() { throw new UnsupportedOperationException("Resource profiles unavailable on this adapter"); }
+
     default boolean hasClientNotices() { return false; }
     default ClientNotices clientNotices() {
         throw new UnsupportedOperationException("Client chat notices unavailable");

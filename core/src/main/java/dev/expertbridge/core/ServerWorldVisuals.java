@@ -9,6 +9,7 @@ import java.util.function.*;
 public final class ServerWorldVisuals implements WorldVisuals {
     private static final int MAX_PROGRAMS = 256, MAX_PROGRAM_BYTES = 32 * 1024 * 1024;
     private static final int BYTES_PER_SECOND = 2 * 1024 * 1024;
+    private static final long CLOCK_INTERVAL_TICK_MILLIS = 100;
     public record Result(UUID viewer, long ticket, UUID scope, long generation, long frameTick,
                          ActionId program, String hash, boolean accepted, String reason) {}
     private record Definition(Program program, String hash, byte[] bytes) {}
@@ -20,22 +21,24 @@ public final class ServerWorldVisuals implements WorldVisuals {
         LiveState(State state, long now, long ticks) { this.state=state; sampledMillis=now; sampledTicks=ticks; }
     }
     private static final class Viewer {
-        long epoch, sequence, ticket, window, receivedSequence, lastLease, lastClock;
-        AsyncFlight flight; WorldWire.Feedback earlyFeedback; boolean failed; ProtectedDispatch.Retirement retirement;
+        long epoch, sequence, ticket, window, receivedSequence, lastLease;
+        long lastClock = -1;
+        AsyncFlight flight; WorldWire.Feedback earlyFeedback; boolean failed, lastSentWasClock; ProtectedDispatch.Retirement retirement;
         final IdentityHashMap<List<WorldWire.Message>,Integer> offsets=new IdentityHashMap<>();
         final Map<Long,CommitScope> commits=new HashMap<>();
         final IdentityHashMap<List<WorldWire.Message>,Map<UUID,Object>> leaseOwners=new IdentityHashMap<>();
         int bytes;
-        boolean firstPerson = true, playerImprints;
+        boolean firstPerson = true, playerImprints, programRetirement;
         final Set<ActionId> prepared = new HashSet<>();
         final Map<ActionId,String> ready = new HashMap<>();
+        final Map<ActionId,String> offeredPrograms = new HashMap<>();
         final Map<UUID,Frame> scopes = new LinkedHashMap<>();
         final Map<UUID,LiveState> states = new LinkedHashMap<>();
         final Map<UUID,Long> deadlines = new HashMap<>();
         final Map<Long,Delivery> delivery = new LinkedHashMap<>();
         final Set<Long> sent=new HashSet<>();
         final List<Canceled> canceled=new ArrayList<>();
-        final Map<String,List<WorldWire.Message>> pending = new LinkedHashMap<>();
+        final LinkedHashMap<String,List<WorldWire.Message>> pending = new LinkedHashMap<>();
     }
     private record CommitScope(UUID scope,Object identity,int leaseMillis) {}
     private record AsyncFlight(String key,List<WorldWire.Message> batch,int index,WorldWire.Message message,long sequence,int bytes) {}
@@ -72,6 +75,11 @@ public final class ServerWorldVisuals implements WorldVisuals {
             if (peer != null && peer.epoch == epoch) peer.playerImprints = true;
             return;
         }
+        if (WorldWire.PROGRAM_RETIREMENT.equals(nativeFormat)) {
+            Viewer peer = viewers.get(viewer);
+            if (peer != null && peer.epoch == epoch) peer.programRetirement = true;
+            return;
+        }
         if (!NATIVE_FORMAT.equals(nativeFormat)) return;
         Viewer previous=viewers.get(viewer);
         var next=new Viewer(); next.epoch=epoch; next.window=clock.getAsLong();
@@ -79,6 +87,8 @@ public final class ServerWorldVisuals implements WorldVisuals {
         if(dispatch!=null){next.retirement=dispatch.captureRetirement(viewer,epoch);if(viewers.get(viewer)!=previous)return;}
         if(previous!=null&&previous.epoch==epoch) {
             next.sequence=dispatch!=null&&previous.flight!=null?Math.max(previous.sequence,previous.flight.sequence()):previous.sequence;next.receivedSequence=previous.receivedSequence;next.ticket=previous.ticket;next.firstPerson=previous.firstPerson;next.playerImprints=previous.playerImprints;
+            next.programRetirement=previous.programRetirement;
+            next.offeredPrograms.putAll(previous.offeredPrograms);
         }
         viewers.put(viewer,next);negotiated=true;
     }
@@ -112,20 +122,27 @@ public final class ServerWorldVisuals implements WorldVisuals {
     }
     @Override public void unregister(ActionId program) {
         thread();
-        for (var entry:viewers.entrySet()) {
-            var viewer=entry.getValue();
-            for (var instance:List.copyOf(viewer.states.entrySet()))
-                if (instance.getValue().state.program().equals(program)) stop(entry.getKey(),instance.getKey());
-            viewer.prepared.remove(program); viewer.ready.remove(program);
-            var batch=viewer.pending.remove("program/"+program);
-            if(batch!=null)viewer.offsets.remove(batch);
-            viewer.delivery.entrySet().removeIf(delivery -> {
-                if(!program.equals(delivery.getValue().program()))return false;
-                viewer.sent.remove(delivery.getKey());
-                return true;
-            });
-        }
+        for (UUID viewer : List.copyOf(viewers.keySet())) forgetProgram(viewer, program);
         var previous=programs.remove(program); if(previous!=null) definitionBytes-=previous.bytes().length;
+    }
+    void forgetProgram(UUID viewerId, ActionId program) {
+        thread();
+        var viewer = viewers.get(viewerId);
+        if (viewer == null) return;
+        for (var instance : List.copyOf(viewer.states.entrySet()))
+            if (instance.getValue().state.program().equals(program)) stop(viewerId, instance.getKey());
+        viewer.prepared.remove(program);
+        viewer.ready.remove(program);
+        var batch = viewer.pending.remove("program/" + program);
+        if (batch != null) viewer.offsets.remove(batch);
+        viewer.delivery.entrySet().removeIf(delivery -> {
+            if (!program.equals(delivery.getValue().program())) return false;
+            viewer.sent.remove(delivery.getKey());
+            return true;
+        });
+        String hash = viewer.offeredPrograms.remove(program);
+        if (hash != null && viewer.programRetirement)
+            send(viewerId, viewer, new WorldWire.ForgetProgram(program, hash));
     }
     @Override public boolean prepare(UUID viewer, ActionId program) {
         thread(); if(!ready(viewer)) return false;
@@ -135,12 +152,29 @@ public final class ServerWorldVisuals implements WorldVisuals {
         var messages=WorldWire.fragments(ticket,WorldWire.Kind.PROGRAM,definition.bytes(),definition.hash());
         if(!reserve(viewer,v,messages)) return false;
         v.pending.put("program/"+program,new ArrayList<>(messages)); v.prepared.add(program);
+        v.offeredPrograms.put(program, definition.hash());
         v.delivery.put(ticket,new Delivery(null,0,0,program,definition.hash(),dispatch==null?clock.getAsLong()+5000:Long.MAX_VALUE));
         return true;
     }
     @Override public boolean ready(UUID viewer, ActionId program) {
         thread(); if(!ready(viewer))return false;var definition=programs.get(program); var v=viewers.get(viewer);
         return v!=null && definition!=null && definition.hash().equals(v.ready.get(program));
+    }
+    @Override public Optional<String> programDigest(ActionId program) {
+        thread();
+        return Optional.ofNullable(programs.get(program)).map(Definition::hash);
+    }
+    ResourceProfiles.ItemState profileProgramState(UUID viewer, ActionId program, String hash) {
+        thread();
+        var definition = programs.get(program);
+        if (definition == null) return ResourceProfiles.ItemState.WAITING;
+        if (!hash.equals(definition.hash())) return ResourceProfiles.ItemState.REJECTED;
+        return ready(viewer, program) ? ResourceProfiles.ItemState.READY : ResourceProfiles.ItemState.WAITING;
+    }
+    void prepareProfileProgram(UUID viewer, ActionId program, String hash) {
+        thread();
+        var definition = programs.get(program);
+        if (definition != null && hash.equals(definition.hash())) prepare(viewer, program);
     }
     @Override public boolean submit(UUID viewer, Frame frame) {
         thread(); if(!ready(viewer)) return false;
@@ -238,11 +272,24 @@ public final class ServerWorldVisuals implements WorldVisuals {
     @Override public boolean lease(UUID viewer, Collection<UUID> scopes, int timeoutMillis) {
         thread(); if(!ready(viewer))return false;
         var lease=new WorldWire.Lease(List.copyOf(scopes),timeoutMillis);var v=viewers.get(viewer);
-        for(UUID id:scopes)if(!v.states.containsKey(id)&&!v.scopes.containsKey(id))return false;
-        long now=clock.getAsLong();if(viewers.get(viewer)!=v||v.failed)return false;if(dispatch==null)for(UUID id:scopes)v.deadlines.put(id,now+timeoutMillis);
+        for(UUID id:lease.scopes())if(!v.states.containsKey(id)&&!v.scopes.containsKey(id))return false;
+        long now=clock.getAsLong();if(viewers.get(viewer)!=v||v.failed)return false;
         var batch=List.<WorldWire.Message>of(lease);String key="lease/"+scopes.hashCode();
-        if(dispatch!=null&&!v.pending.containsKey(key)&&v.pending.size()>=128)return false;
-        v.pending.put(key,batch);if(dispatch!=null){var owners=new HashMap<UUID,Object>();for(UUID id:scopes)owners.put(id,scopeIdentity(v,id));v.leaseOwners.put(batch,owners);}
+        if (dispatch == null) {
+            for (UUID id : lease.scopes()) v.deadlines.put(id, now + timeoutMillis);
+        } else {
+            var waiting = v.pending.get(key);
+            if (waiting == null && v.pending.size() >= 128) return false;
+            Map<UUID,Object> previous = waiting == null ? null : v.leaseOwners.get(waiting);
+            // Keep the submitted batch identity so its completion can remove it from the queue.
+            if (previous != null && waiting.equals(batch)
+                    && lease.scopes().stream().allMatch(id -> previous.get(id) == scopeIdentity(v,id))) return true;
+            if (v.flight != null && v.flight.batch() == waiting) v.pending.remove(key, waiting);
+            var owners = new HashMap<UUID,Object>();
+            for (UUID id : lease.scopes()) owners.put(id, scopeIdentity(v,id));
+            v.leaseOwners.put(batch, owners);
+        }
+        v.pending.put(key,batch);
         return true;
     }
     @Override public Subscription onFailure(Consumer<Failure> listener) {
@@ -341,6 +388,10 @@ public final class ServerWorldVisuals implements WorldVisuals {
         byte[] bytes=Wire.encode(new Wire.WorldData(WorldWire.encode(new WorldWire.Envelope(v.epoch,++v.sequence,clock.getAsLong(),message))));
         transport.accept(viewer,bytes);sentPackets++;sentBytes+=bytes.length;
     }
+    private boolean clockDue(UUID id, Viewer viewer, long sourceTick) {
+        return !viewer.states.isEmpty() && (viewer.lastClock < 0 || sourceTick > viewer.lastClock
+                && (sourceClocks.containsKey(id) || sourceTick - viewer.lastClock >= CLOCK_INTERVAL_TICK_MILLIS));
+    }
     public void tick() {
         thread(); ticks+=50;long now=clock.getAsLong();
         if(dispatch!=null){asyncTick(now);return;}
@@ -373,7 +424,11 @@ public final class ServerWorldVisuals implements WorldVisuals {
                         delivery.generation(),delivery.originalTick(),delivery.program(),delivery.hash(),false,"Acknowledgement timeout"));
             }
             var outgoing=new ArrayList<>(v.pending.values());v.pending.clear();
-            if(!v.states.isEmpty()) send(id,v,new WorldWire.Clock(currentTicks(id)));
+            long sourceTick=currentTicks(id);
+            if(clockDue(id,v,sourceTick)||!v.states.isEmpty()&&sourceClocks.containsKey(id)) {
+                send(id,v,new WorldWire.Clock(sourceTick));
+                v.lastClock=sourceTick;
+            }
             for(var batch:outgoing) {
                 List<? extends WorldWire.Message> actual=batch;
                 if(!batch.isEmpty() && batch.getFirst() instanceof WorldWire.Fragment fragment
@@ -408,7 +463,8 @@ public final class ServerWorldVisuals implements WorldVisuals {
             boolean activeNow=active.test(id);if(!current(id,v))continue;if(!activeNow){viewers.remove(id,v);continue;}
             // Detached metadata is bounded by live pending/delivery identities, not historical renewals.
             v.offsets.keySet().removeIf(batch->v.pending.values().stream().noneMatch(pending->pending==batch));
-            v.leaseOwners.keySet().removeIf(batch->v.pending.values().stream().noneMatch(pending->pending==batch));
+            v.leaseOwners.keySet().removeIf(batch->(v.flight==null||v.flight.batch()!=batch)
+                    &&v.pending.values().stream().noneMatch(pending->pending==batch));
             v.commits.keySet().removeIf(ticket->!v.delivery.containsKey(ticket));
             for(var expiry:List.copyOf(v.deadlines.entrySet()))if(expiry.getValue()<=now){if(v.states.containsKey(expiry.getKey()))stop(id,expiry.getKey());else clear(id,expiry.getKey());}
             for(var expired:List.copyOf(v.delivery.entrySet()))if(expired.getValue().expires()<=now){
@@ -427,10 +483,15 @@ public final class ServerWorldVisuals implements WorldVisuals {
             if(v.pending.isEmpty()&&!v.states.isEmpty()&&now-v.lastLease>=1000){
                 var ids=new ArrayList<UUID>();int remaining=30000;
                 for(UUID scope:v.states.keySet()){Long deadline=v.deadlines.get(scope);if(deadline!=null){ids.add(scope);remaining=Math.min(remaining,(int)Math.max(1000,deadline-now));}}
-                if(!ids.isEmpty())lease(id,ids,remaining);
+                for(int i=0;i<ids.size();i+=256) {
+                    var batchIds=List.copyOf(ids.subList(i,Math.min(ids.size(),i+256)));
+                    v.pending.put("lease-heartbeat/"+i,List.of(new WorldWire.Lease(batchIds,remaining)));
+                }
             }
             if(!current(id,v))continue;
-            if(!v.states.isEmpty()&&now-v.lastClock>=1000&&!v.pending.containsKey("clock")&&v.pending.size()<512)v.pending.put("clock",List.of(new WorldWire.Clock(currentTicks(id))));
+            long sourceTick=currentTicks(id);
+            if(clockDue(id,v,sourceTick)&&(!v.lastSentWasClock||v.pending.isEmpty())&&v.pending.size()<512)
+                v.pending.putFirst("clock",List.of(new WorldWire.Clock(sourceTick)));
             if(v.pending.isEmpty())continue;
             var first=v.pending.entrySet().iterator().next();String key=first.getKey();var selected=first.getValue();int index=v.offsets.getOrDefault(selected,0);
             if(index==0&&!selected.isEmpty()&&selected.getFirst() instanceof WorldWire.Fragment fragment&&fragment.kind()==WorldWire.Kind.STATE){
@@ -451,7 +512,8 @@ public final class ServerWorldVisuals implements WorldVisuals {
                 if(message instanceof WorldWire.Fragment fragment&&last){var delivery=v.delivery.get(fragment.ticket());if(delivery!=null){v.sent.add(fragment.ticket());v.delivery.put(fragment.ticket(),new Delivery(delivery.scope(),delivery.generation(),delivery.originalTick(),delivery.program(),delivery.hash(),at+(delivery.program()!=null?5000:2500)));var commit=v.commits.remove(fragment.ticket());if(commit!=null&&scopeIdentity(v,commit.scope())==commit.identity())v.deadlines.put(commit.scope(),at+commit.leaseMillis());}}
                 if(v.earlyFeedback!=null){var received=v.earlyFeedback;v.earlyFeedback=null;feedback(id,v,received);}
                 if(!current(id,v))return;
-                if(message instanceof WorldWire.Clock)v.lastClock=at;
+                v.lastSentWasClock=message instanceof WorldWire.Clock;
+                if(message instanceof WorldWire.Clock sentClock)v.lastClock=sentClock.tickMillis();
                 if(message instanceof WorldWire.Lease lease){var owners=v.leaseOwners.remove(batch);if(owners!=null)for(var item:owners.entrySet())if(scopeIdentity(v,item.getKey())==item.getValue())v.deadlines.put(item.getKey(),at+lease.timeoutMillis());v.lastLease=at;}
             };
             Consumer<String> failure=reason->{thread();if(viewers.get(id)==v&&v.flight==flight){v.flight=null;v.earlyFeedback=null;v.failed=true;if(submitting[0])v.retirement.retire("Inline World failure callback");}};

@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.ActionId;
 import com.google.gson.Gson;
 import dev.expertbridge.mixin.DisplayAccess;
 import com.mojang.serialization.JsonOps;
@@ -63,6 +64,16 @@ final class WorldTrace {
     static void removed(UUID scope,UUID logical,String reason) {
         if(OUTPUT.isEmpty())return;var row=base("display",scope,0,0,"lifecycle");
         row.put("operation","REMOVE");row.put("logical_id",logical.toString());row.put("reason",reason);write(row);
+    }
+    static void program(ActionId id, String hash, String operation, int programs, int bytes) {
+        if (OUTPUT.isEmpty()) return;
+        var row = base("program", new UUID(0, 0), 0, 0, "residency");
+        row.put("operation", operation);
+        row.put("program", id.value());
+        row.put("hash", hash);
+        row.put("programs", programs);
+        row.put("programBytes", bytes);
+        write(row);
     }
     private static Map<String,Object> base(String kind,UUID scope,long tick,int index,String source) {
         var row=new LinkedHashMap<String,Object>();row.put("stage","NATIVE_EXPANDED");row.put("kind",kind);

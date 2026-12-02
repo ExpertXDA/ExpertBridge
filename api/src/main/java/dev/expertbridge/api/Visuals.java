@@ -6,15 +6,21 @@ import java.util.*;
 public interface Visuals {
     enum ResourceStage { QUEUED, SENDING, WAITING_ACK, READY, RETRY_WAIT, FAILED }
     enum ResourceFailure { NONE, CLIENT_REJECTED, ACK_TIMEOUT, RETRY_LIMIT, ARCHIVE_UNAVAILABLE }
+    enum CatalogStage { UNKNOWN, PREPARING, RESIDENT, REJECTED }
     /** Submitted payload bytes are not delivery or readiness. totalBytes=-1 means unknown. */
     record ResourceStatus(ResourceStage stage, int attempts, long sentBytes, long totalBytes, ResourceFailure reason) {}
     /** Non-mutating owner-thread snapshot, at most 64 namespaces, no payload/hash/private path. */
     default Map<String, ResourceStatus> resourceStatus(UUID viewer) { return Map.of(); }
 
-    int VERSION = 15;
+    int VERSION = 18;
     /** Native bounded PNG/TrueType GUI assets in authenticated bundles. */
     int GUI_RESOURCE_VERSION = 14;
     int PCM_RESOURCE_VERSION = 15;
+    int PREPARE_RELEASE_VERSION = 16;
+    int DEFINITION_RETIREMENT_VERSION = 17;
+    /** A player-entity model part with this group supplies a wide and a slim skin-UV atlas. */
+    int SKIN_OVERLAY_VERSION = 18;
+    String SKIN_OVERLAY_GROUP = "skin_uv";
     int MAX_INSTANCES = 256;
     /** v10 bounded definition cache and resource-bank readiness; no gameplay capability. */
     record AudioBank(String namespace, String hash, List<String> events) {
@@ -42,11 +48,30 @@ public interface Visuals {
     /** Pure immutable preparation, safe off-thread; callers own their worker lifecycle. */
     default PreparedResourceBundle prepareResourceBundle(byte[] archive) { return PreparedResourceBundle.prepare(archive); }
 
+    /**
+     * An authored visual definition and its exact mesh dependency from the same immutable bundle.
+     * Hashes in the manifest bind the definition to that dependency.
+     */
+    record PreparedMeshAsset(Asset definition, VisualMesh.Asset mesh, String definitionHash, String meshHash) {}
+
+    /** Validate and decode an authored mesh manifest on a worker. Bundles without definitions return an empty list. */
+    default List<PreparedMeshAsset> prepareMeshCatalog(String namespace, PreparedResourceBundle bundle) { return List.of(); }
+
     /** Owner-thread queue admission using already prepared data; true does not imply client readiness. */
     default boolean installPreparedResourceBundle(UUID viewer, String namespace, PreparedResourceBundle bundle) { return false; }
 
     /** True only after this client acknowledged installation of this exact archive in its current session. */
     default boolean resourceReady(UUID viewer, String namespace, String archiveSha256) { return false; }
+
+    /** True after the exact resource bundle is applied and its finite mesh catalog is resident. */
+    default boolean catalogReady(UUID viewer, String namespace, String archiveSha256) { return false; }
+    default Map<String, CatalogStage> catalogStatus(UUID viewer) { return Map.of(); }
+
+    /** Exact registered visual definition and mesh dependency hash for profile declarations. */
+    default Optional<String> definitionDigest(ActionId asset) { return Optional.empty(); }
+
+    /** Announce a known ordinary pack immediately before issuing its vanilla offer. */
+    default boolean expectVanillaPack(UUID viewer, UUID pack) { return false; }
 
     /** Play one registered bank event at an authoritative world position. */
     default boolean playAudio(UUID viewer, String event, String dimension, Vec origin, float volume, float pitch) { return false; }
@@ -161,6 +186,11 @@ public interface Visuals {
 
         public static Attachment world(String dimension, Vec at) {
             return new Attachment(Target.WORLD, dimension, null, null, "", Bone.ROOT, at);
+        }
+
+        /** A new origin within the same world does not replace the visual owner. */
+        public boolean sameSource(Attachment other) {
+            return equals(other) || target == Target.WORLD && other.target == Target.WORLD && dimension.equals(other.dimension);
         }
 
         public static Attachment entity(String dimension, UUID id, Bone bone, Vec offset) {

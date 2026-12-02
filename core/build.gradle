@@ -1,2 +1,5 @@
-dependencies { api project(':api') }
+dependencies {
+    api project(':api')
+    implementation 'com.dylibso.chicory:runtime:1.7.5'
+}
 base { archivesName='expertbridge-core' }

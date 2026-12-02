@@ -2,7 +2,10 @@ package dev.expertbridge.paper;
 
 import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.BridgeClients;
+import dev.expertbridge.api.ExpertBridgeApi;
+import dev.expertbridge.api.ResourceProfiles;
 import dev.expertbridge.api.Visuals;
+import dev.expertbridge.core.BridgeServer;
 import dev.expertbridge.core.ServerAnimations;
 
 import org.bukkit.Bukkit;
@@ -40,6 +43,12 @@ final class PaperBridgeCommands implements CommandExecutor {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length >= 1 && args[0].equalsIgnoreCase("resources"))
             return resourceCommand(sender, args);
+        if (args.length == 1 && args[0].equalsIgnoreCase("physics")) {
+            if (!sender.hasPermission("expertbridge.admin.status")) sender.sendMessage("No permission: expertbridge.admin.status");
+            else if (clients instanceof ExpertBridgeApi bridge && bridge.hasPhysics()) sender.sendMessage(new TreeMap<>(bridge.physics().diagnostics()).toString());
+            else sender.sendMessage("Physics adapter unavailable");
+            return true;
+        }
         if (args.length >= 2 && args[0].equalsIgnoreCase("animation"))
             return animationCommand(sender, args);
         if (args.length == 2 && args[0].equalsIgnoreCase("status")) {
@@ -79,6 +88,14 @@ final class PaperBridgeCommands implements CommandExecutor {
                 + clients.state(target.getUniqueId()) + " | VisualAPI: "
                 + (visuals == null ? "unavailable" : Integer.toString(visuals.version(target.getUniqueId())))
                 + " (GUI requires " + Visuals.GUI_RESOURCE_VERSION + ") | submitted bytes are not an ACK");
+        if (clients instanceof BridgeServer bridge) {
+            for (var catalog : bridge.resourceCatalogDiagnostics(target.getUniqueId())) {
+                sender.sendMessage(catalogLine(catalog));
+                new TreeMap<>(catalog.components()).forEach((id, component) -> sender.sendMessage("  " + id
+                        + " | stage=" + component.stage() + " | revision=" + component.revision()
+                        + " | ownerGeneration=" + component.ownerGeneration()));
+            }
+        }
         if (visuals == null) {
             sender.sendMessage("Resource diagnostics unavailable");
             return true;
@@ -88,13 +105,19 @@ final class PaperBridgeCommands implements CommandExecutor {
             sender.sendMessage("No resource delivery records, or this adapter does not expose diagnostics");
             return true;
         }
-        rows.entrySet().stream().limit(64).forEach(entry ->
-                sender.sendMessage(resourceLine(entry.getKey(), entry.getValue())));
+        var catalogs = visuals.catalogStatus(target.getUniqueId());
+        rows.entrySet().stream().limit(64).forEach(entry -> sender.sendMessage(resourceLine(entry.getKey(), entry.getValue())
+                + " | catalog=" + catalogs.getOrDefault(entry.getKey(), Visuals.CatalogStage.UNKNOWN)));
         return true;
     }
 
     static boolean visibleTarget(CommandSender sender, Player target) {
         return target != null && (!(sender instanceof Player viewer) || viewer.canSee(target));
+    }
+
+    static String catalogLine(ResourceProfiles.CatalogStatus catalog) {
+        return "catalog=" + catalog.catalog() + " | stage=" + catalog.stage() + " | epoch=" + catalog.epoch()
+                + " | revision=" + catalog.revision() + " | reason=" + catalog.failure();
     }
 
     static String resourceLine(String namespace, Visuals.ResourceStatus status) {
@@ -179,7 +202,7 @@ final class PaperBridgeCommands implements CommandExecutor {
                                     java.util.Collection<? extends Player> online) {
         if (args.length == 1) {
             var choices = sender.hasPermission("expertbridge.admin.status")
-                    ? List.of("status", "download", "animation", "resources")
+                    ? List.of("status", "download", "animation", "resources", "physics")
                     : List.of("status", "download");
             return choices.stream().filter(v -> v.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
         }

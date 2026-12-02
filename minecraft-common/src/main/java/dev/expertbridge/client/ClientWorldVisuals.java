@@ -37,7 +37,8 @@ public final class ClientWorldVisuals {
     private static final Map<UUID,Scope> scopes=new LinkedHashMap<>();
     private static final Map<UUID,Long> generations=new LinkedHashMap<>();
     private static ClientLevel level;
-    private static long epoch,received,sequence,sourceMillis,lastTrace;
+    private static final WorldPresentationClock sourceClock = new WorldPresentationClock();
+    private static long epoch,received,sequence,lastTrace;
     private static long acceptedFrames,acceptedStates,particleEvents,requestedParticles,rejectedTransfers,runtimeFaults;
     private static int programBytes;
     private static boolean announced;
@@ -47,7 +48,7 @@ public final class ClientWorldVisuals {
     public static void reset(long nextEpoch) {
         for(var scope:scopes.values())removeNodes(scope,"epoch");
         scopes.clear();generations.clear();programs.clear();assembly.clear();programBytes=0;
-        epoch=nextEpoch;received=sequence=sourceMillis=0;level=null;announced=false;reportedFirstPerson=null;WorldTrace.flush();
+        epoch=nextEpoch;received=sequence=0;sourceClock.reset();level=null;announced=false;reportedFirstPerson=null;WorldTrace.flush();
         acceptedFrames=acceptedStates=particleEvents=requestedParticles=rejectedTransfers=runtimeFaults=0;
     }
     public static void tick() {
@@ -61,6 +62,7 @@ public final class ClientWorldVisuals {
             try {
                 for(var kind:DisplayKind.values())NativeWorldPackets.create(level,kind).discard();
                 ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldVisuals.NATIVE_FORMAT));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.PROGRAM_RETIREMENT));
                 ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,PlayerImprint.FEATURE));announced=true;
             } catch(RuntimeException|LinkageError unavailable){return;}
         }
@@ -105,10 +107,11 @@ public final class ClientWorldVisuals {
             }
         } else if(envelope.message() instanceof WorldWire.Clear clear)remove(clear.scope(),"clear");
         else if(envelope.message() instanceof WorldWire.Stop stop)remove(stop.instance(),"stop");
+        else if(envelope.message() instanceof WorldWire.ForgetProgram forget)forget(forget);
         else if(envelope.message() instanceof WorldWire.Lease lease) {
             for(UUID id:lease.scopes()){var scope=scopes.get(id);if(scope!=null)scope.deadline=now()+lease.timeoutMillis();
                 else send(new WorldWire.Request(id));}
-        } else if(envelope.message() instanceof WorldWire.Clock clock)sourceMillis=Math.max(sourceMillis,clock.tickMillis());
+        } else if(envelope.message() instanceof WorldWire.Clock clock)sourceClock.confirm(clock.tickMillis(),now());
     }
 
     private static void define(Program program,String hash) {
@@ -120,6 +123,17 @@ public final class ClientWorldVisuals {
         if(programs.size()>=256||programBytes+bytes>32*1024*1024)throw new IllegalArgumentException("Program cache budget");
         var compiled=WorldProgramRuntime.compile(level,program);
         programs.put(program.id(),new Definition(hash,bytes,compiled));programBytes+=bytes;
+        WorldTrace.program(program.id(), hash, "PREPARE", programs.size(), programBytes);
+    }
+
+    private static void forget(WorldWire.ForgetProgram forget) {
+        var current = programs.get(forget.program());
+        if (current == null || !current.hash().equals(forget.hash())) return;
+        if (scopes.values().stream().anyMatch(scope ->
+                scope.state != null && scope.state.program().equals(forget.program()))) return;
+        programs.remove(forget.program());
+        programBytes -= current.bytes();
+        WorldTrace.program(forget.program(), forget.hash(), "RETIRE", programs.size(), programBytes);
     }
     private static void frame(Frame frame) {
         dimension(frame.dimension());identity(frame.scope(),frame.generation());
@@ -183,7 +197,7 @@ public final class ClientWorldVisuals {
             removeNodes(scope,"program generation");scope.samples.clear();
         }
         scope.generation=state.generation();scope.state=state;scope.deadline=now()+state.leaseMillis();
-        scope.sampledMillis=now();scope.sampledTicks=sourceMillis;scope.lastTicket=ticket;
+        scope.sampledMillis=now();scope.sampledTicks=sourceClock.confirmed();scope.lastTicket=ticket;
         scopes.put(scope.id,scope);rememberGeneration(scope.id,scope.generation);
         acceptedStates++;
     }
@@ -191,6 +205,8 @@ public final class ClientWorldVisuals {
     /** Run before vanilla entity ticks, preserving native two-tick display interpolation. */
     public static void beforeTick() {
         if(!ClientBridge.active()||level==null||level!=Minecraft.getInstance().level)return;
+        long now = now();
+        double presentation = sourceClock.presentation(now);
         for(var scope:List.copyOf(scopes.values()))if(scope.state!=null) {
             var state=scope.state;var definition=programs.get(state.program());if(definition==null)continue;
             try {
@@ -201,9 +217,9 @@ public final class ClientWorldVisuals {
                     if(attached==null){removeNodes(scope,"entity unavailable");scope.samples.clear();continue;}
                     anchor=new VisualPose(attached.position(),new Quaternionf(attached.rotation()).mul(rotation),attached.scale());
                 } else anchor=new VisualPose(new Vec3(state.anchor().x(),state.anchor().y(),state.anchor().z()),rotation,new Vector3f(1));
-                long delta=state.clock()==Clock.REALTIME?now()-scope.sampledMillis:sourceMillis-scope.sampledTicks;
+                double delta=state.clock()==Clock.REALTIME?now-scope.sampledMillis:presentation-scope.sampledTicks;
                 double seconds=(state.elapsedMillis()+Math.max(0,delta)*state.rate())/1000.0;
-                long cadence=state.clock()==Clock.SERVER_TICKS?sourceMillis/50:now()/50;
+                long cadence=state.clock()==Clock.SERVER_TICKS?(long)(presentation/50):now/50;
                 var expansion=WorldProgramRuntime.expand(definition.compiled(),state,seconds,cadence,anchor,scope.samples);
                 var alive=new HashSet<UUID>();for(var draw:expansion.displays())alive.add(draw.id());
                 for(var entry:List.copyOf(scope.nodes.entrySet()))
@@ -253,7 +269,7 @@ public final class ClientWorldVisuals {
     public static Map<String,Long> diagnostics() {
         int displays=0,states=0;for(var scope:scopes.values()){displays+=scope.nodes.size();if(scope.state!=null)states++;}
         return Map.ofEntries(Map.entry("epoch",epoch),Map.entry("programs",(long)programs.size()),Map.entry("programBytes",(long)programBytes),
-                Map.entry("scopes",(long)scopes.size()),Map.entry("states",(long)states),Map.entry("displays",(long)displays),Map.entry("sourceMillis",sourceMillis),
+                Map.entry("scopes",(long)scopes.size()),Map.entry("states",(long)states),Map.entry("displays",(long)displays),Map.entry("sourceMillis",sourceClock.confirmed()),
                 Map.entry("acceptedFrames",acceptedFrames),Map.entry("acceptedStates",acceptedStates),Map.entry("particleEvents",particleEvents),
                 Map.entry("requestedParticles",requestedParticles),Map.entry("rejectedTransfers",rejectedTransfers),Map.entry("runtimeFaults",runtimeFaults));
     }
@@ -261,7 +277,7 @@ public final class ClientWorldVisuals {
         var snapshots=new ArrayList<Map<String,Object>>();
         for(var scope:scopes.values()) {
             var row=new LinkedHashMap<String,Object>();row.put("scope",scope.id.toString());row.put("generation",scope.generation);
-            row.put("frameTick",scope.frameTick);row.put("deadline",scope.deadline);row.put("sourceMillis",sourceMillis);
+            row.put("frameTick",scope.frameTick);row.put("deadline",scope.deadline);row.put("sourceMillis",sourceClock.confirmed());
             row.put("particleEvents",scope.particleEvents);row.put("requestedParticles",scope.requestedParticles);row.put("lastProgramTick",scope.lastProgramTick);
             if(scope.state!=null) {
                 row.put("program",scope.state.program().value());row.put("state",scope.state);

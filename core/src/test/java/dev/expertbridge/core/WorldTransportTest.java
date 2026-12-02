@@ -6,9 +6,74 @@ import dev.expertbridge.api.*;
 import dev.expertbridge.api.WorldVisuals.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import org.junit.jupiter.api.Test;
 
 class WorldTransportTest {
+
+    @Test void renewingAnInFlightLeaseDoesNotStarveProgramRetirement() {
+        var sent = new ArrayList<WorldWire.Message>();
+        var completions = new ArrayDeque<LongConsumer>();
+        var transport = new ProtectedDispatch() {
+            @Override public boolean submit(UUID viewer, byte[] bytes, LongConsumer done, Consumer<String> failed) {
+                sent.add(WorldWire.decode(((Wire.WorldData) Wire.decode(bytes)).payload()).message());
+                completions.add(done);
+                return true;
+            }
+            @Override public Retirement captureRetirement(UUID viewer, long epoch) {
+                return reason -> fail(reason);
+            }
+        };
+        var world = new ServerWorldVisuals(id -> true, () -> 1000L, transport);
+        world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT);
+        world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT);
+        assertTrue(world.submit(VIEWER, frame(1, 10)));
+        world.tick();
+        completions.removeFirst().accept(1000);
+        assertTrue(world.register(program()));
+        assertTrue(world.prepare(VIEWER, PROGRAM));
+        world.tick();
+        completions.removeFirst().accept(1000);
+
+        assertTrue(world.lease(VIEWER, List.of(SCOPE), 6000));
+        world.unregister(PROGRAM);
+        world.tick();
+        assertInstanceOf(WorldWire.Lease.class, sent.getLast());
+        assertTrue(world.lease(VIEWER, List.of(SCOPE), 6000));
+        completions.removeFirst().accept(1000);
+        world.tick();
+        assertInstanceOf(WorldWire.ForgetProgram.class, sent.getLast());
+    }
+
+    @Test void retirementFollowsTheLastStopAndPrecedesANewDefinitionOfTheSameId() {
+        var f = new Fixture();
+        f.negotiate();
+        f.world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT);
+        var original = program();
+        assertTrue(f.world.register(original));
+        assertTrue(f.world.prepare(VIEWER, PROGRAM));
+        f.world.tick();
+        var prepared = f.complete().getFirst();
+        f.reply(prepared.ticket(), PROGRAM, prepared.hash(), true);
+        assertTrue(f.world.state(VIEWER, state(0)));
+        f.world.tick();
+        f.sent.clear();
+
+        f.world.unregister(PROGRAM);
+        var replacement = new Program(PROGRAM, List.of(new Particle(new byte[] {3})),
+                original.displays(), original.emitters());
+        assertTrue(f.world.register(replacement));
+        assertTrue(f.world.prepare(VIEWER, PROGRAM));
+        f.world.tick();
+
+        var messages = f.sent.stream()
+                .map(bytes -> WorldWire.decode(((Wire.WorldData) Wire.decode(bytes)).payload()).message())
+                .toList();
+        assertEquals(new WorldWire.Stop(INSTANCE), messages.get(0));
+        assertEquals(new WorldWire.ForgetProgram(PROGRAM, prepared.hash()), messages.get(1));
+        assertNotEquals(prepared.hash(), f.complete().getFirst().hash());
+    }
     @Test void replacingAProgramKeepsTheNewReceiptAndAccountsOnlyForTheCurrentDefinition() {
         var f=new Fixture(); f.negotiate();
         var old=program();

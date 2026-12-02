@@ -76,7 +76,10 @@ final class PaperBridgeRuntime {
                         this::listenerFailed, config.getBoolean("transport.async-preparation", true));
         standalone.warningOnce(config.getBoolean("client.warning-once-per-network-session", true));
         standalone.manifestBudget(config.getInt("limits.max-manifest-bytes", 65536));
+        standalone.resourceProfileTimeouts(config.getLong("resources.startup-idle-ms", 60_000),
+                config.getLong("resources.startup-watchdog-ms", 180_000));
         PaperAnimationTracking.create().ifPresent(this::installAnimations);
+        standalone.installPhysics();
         if(config.getBoolean("transport.async-protected-dispatch",true))standalone.configureProtectedOutbox();
         plugin.getLogger().info("Outbound transport mode: " + standalone.outboundRuntimeMode() + " (Paper standalone)");
     }

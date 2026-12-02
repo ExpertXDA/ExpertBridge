@@ -14,17 +14,18 @@ import java.util.*;
 
 public final class VisualExamplesPlugin extends JavaPlugin implements CommandExecutor, Listener {
     private Visuals visuals;
+    private SpringExample springs;
     private final Map<UUID, Set<UUID>> instances = new HashMap<>();
 
     @Override
     public void onEnable() {
-        visuals =
-                Objects.requireNonNull(Bukkit.getServicesManager().load(ExpertBridgeApi.class))
-                        .visuals();
+        var bridge = Objects.requireNonNull(Bukkit.getServicesManager().load(ExpertBridgeApi.class));
+        visuals = bridge.visuals();
         MobAttachmentExample.register(visuals);
         WorldAnchorExample.register(visuals);
         Objects.requireNonNull(getCommand("bridgevisual")).setExecutor(this);
         Bukkit.getPluginManager().registerEvents(this, this);
+        if (bridge.hasPhysics()) springs = new SpringExample(this, bridge);
     }
 
     @Override
@@ -88,6 +89,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
 
     @Override
     public void onDisable() {
+        if (springs != null) springs.close();
         if (visuals == null) return;
         for (UUID viewer : List.copyOf(instances.keySet())) clear(viewer);
         visuals.unregister(MobAttachmentExample.ASSET);

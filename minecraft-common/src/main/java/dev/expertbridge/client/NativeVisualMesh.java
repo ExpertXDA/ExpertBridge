@@ -7,6 +7,7 @@ import com.mojang.math.Axis;
 import dev.expertbridge.api.*;
 import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.MeshTexturePool;
+import dev.expertbridge.core.MeshPoseClip;
 import dev.expertbridge.core.VisualQuality;
 
 import net.minecraft.client.Minecraft;
@@ -24,6 +25,7 @@ import org.joml.Vector3f;
 import org.joml.Vector3fc;
 
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 /** Render-thread owned consumer meshes. Only these generated textures are ever released. */
@@ -40,19 +42,41 @@ public final class NativeVisualMesh {
     }
 
     private record Texture(Identifier id, boolean fractionalAlpha) {}
-    private record Loaded(VisualMesh.Asset source, MeshTexturePool.Lease<Texture> lease) {
+    private record Loaded(VisualMesh.Asset source, MeshTexturePool.Lease<Texture> lease, long geometryBytes) {
         Identifier texture() { return lease.resource().id(); }
     }
-    private static final MeshTexturePool<Texture> textures = new MeshTexturePool<>(64,16*1024*1024);
+    private static final MeshTexturePool<Texture> textures = new MeshTexturePool<>(128,16*1024*1024);
 
     private static final Map<ActionId, Loaded> loaded = new HashMap<>();
     private static final Set<ActionId> failed = new HashSet<>();
     private record Face(VisualMesh.Vertex a, VisualMesh.Vertex b, VisualMesh.Vertex c, Vector3f normal) {}
     private record Geometry(List<Face> faces, Vector3fc[] extents, double radius) {}
+    private record Prepared(String hash, NativeImage image, boolean fractionalAlpha,
+                            Map<VisualMesh.Part, Geometry> geometry, Map<VisualMesh.Part, MeshPoseClip> clips,
+                            Map<VisualMesh.Part, Double> clipRadii) implements AutoCloseable {
+        @Override public void close() { image.close(); }
+    }
+    private record Pending(VisualMesh.Asset asset, long geometryBytes, CompletableFuture<Prepared> ready) {}
+    private static final long GEOMETRY_BUDGET = 64L * 1024 * 1024;
+    private static final int MAX_PENDING = 8;
+    // The measured Arcane/Lovs set uses 368 IDs and a selected full Lux profile
+    // adds 219. Geometry and texture residency retain independent byte limits.
+    private static final int MAX_RESIDENT_MESHES = 640;
+    private static final Map<String, Catalog> catalogs = new LinkedHashMap<>();
+    private record Catalog(Map<ActionId, VisualMesh.Asset> meshes, CompletableFuture<Void> ready, long expires,
+                           java.util.function.BiConsumer<Integer, Integer> progress) {}
+    private static final Map<ActionId, Pending> pending = new LinkedHashMap<>();
+    private static final Executor prepareWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(MAX_PENDING), runnable -> {
+                Thread thread = new Thread(runnable, "ExpertBridge mesh preparation");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final Map<VisualMesh.Part, Geometry> geometry = new IdentityHashMap<>();
+    private static final Map<VisualMesh.Part, Integer> geometryOwners = new IdentityHashMap<>();
     private static final Map<VisualMesh.Part, Double> clipRadii=new IdentityHashMap<>();
-    private static final Map<VisualMesh.Part, dev.expertbridge.core.MeshPoseClip> clips = new IdentityHashMap<>();
-    private static long submitted, triangles, rejected;
+    private static final Map<VisualMesh.Part, MeshPoseClip> clips = new IdentityHashMap<>();
+    private static long submitted, triangles, rejected, geometryBytes, pendingBytes, preparations, uploads;
 
     public static final class MeshDisplay extends Display.ItemDisplay {
         public Draw draw;
@@ -76,95 +100,255 @@ public final class NativeVisualMesh {
     }
 
     public static void clear() {
+        var cancelled = List.copyOf(catalogs.values());
+        catalogs.clear();
+        cancelled.forEach(catalog -> catalog.ready().completeExceptionally(new IllegalStateException("Expired visual session")));
         textures.clear(NativeVisualMesh::dispose);
         loaded.clear();
+        pending.values().forEach(NativeVisualMesh::abandon);
+        pending.clear();
+        geometryBytes = pendingBytes = 0;
         geometry.clear();
+        geometryOwners.clear();
         clips.clear();clipRadii.clear();
         MeshMaterials.clear();
         failed.clear();
     }
 
     public static void retain(Set<ActionId> ids) {
+        for (var catalog : catalogs.values()) ids.addAll(catalog.meshes().keySet());
         var it = loaded.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
             if (!ids.contains(entry.getKey())) {
-                textures.release(entry.getValue().lease(),NativeVisualMesh::dispose);
-                entry.getValue().source().parts().forEach(part -> { geometry.remove(part); clips.remove(part); clipRadii.remove(part); });
+                releaseLoaded(entry.getValue());
                 it.remove();
             }
         }
+        pending.entrySet().removeIf(entry -> {
+            if (ids.contains(entry.getKey())) return false;
+            abandon(entry.getValue());
+            return true;
+        });
         failed.retainAll(ids);
     }
 
+    static void forgetReplicaMesh(ActionId id) {
+        if (catalogs.values().stream().anyMatch(catalog -> catalog.meshes().containsKey(id))) return;
+        var old = loaded.remove(id);
+        if (old != null) releaseLoaded(old);
+        var job = pending.remove(id);
+        if (job != null) abandon(job);
+        failed.remove(id);
+    }
+
+    private static void releaseLoaded(Loaded old) {
+        textures.release(old.lease(), NativeVisualMesh::dispose);
+        old.source().parts().forEach(part -> {
+            int count = geometryOwners.getOrDefault(part, 1);
+            if (count > 1) geometryOwners.put(part, count - 1);
+            else {
+                geometryOwners.remove(part);
+                geometry.remove(part);
+                clips.remove(part);
+                clipRadii.remove(part);
+            }
+        });
+        geometryBytes -= old.geometryBytes();
+    }
+
     public static Map<String, Long> diagnostics() {
-        return Map.of(
-                "meshTextures",
-                (long) textures.size(),
-                "meshAssets", (long) loaded.size(),
-                "meshGeometryCache", (long) geometry.size(),
-                "meshTextureBytes",
-                (long) textures.bytes(),
-                "meshSubmitted",
-                submitted,
-                "meshTriangles",
-                triangles,
-                "meshRejected",
-                rejected);
+        return Map.ofEntries(Map.entry("meshTextures", (long) textures.size()),
+                Map.entry("meshAssets", (long) loaded.size()), Map.entry("meshGeometryCache", (long) geometry.size()),
+                Map.entry("meshGeometryBytes", geometryBytes), Map.entry("meshTextureBytes", (long) textures.bytes()),
+                Map.entry("meshPending", (long) pending.size()), Map.entry("meshPendingBytes", pendingBytes),
+                Map.entry("meshPreparations", preparations), Map.entry("meshUploads", uploads),
+                Map.entry("meshSubmitted", submitted), Map.entry("meshTriangles", triangles), Map.entry("meshRejected", rejected));
     }
 
     public static Draw resolve(VisualMesh.Asset asset, String key) {
-        var part = asset.parts().stream().filter(p -> p.key().equals(key)).findFirst().orElse(null);
-        if (part == null || failed.contains(asset.id())) return null;
+        if (failed.contains(asset.id())) return null;
         var cached = loaded.get(asset.id());
-        if (cached != null && !cached.source().equals(asset)) return null;
         if (cached == null) {
-            int bytes = asset.texture().width() * asset.texture().height() * 4;
-            if (loaded.size() >= VisualMeshAssembly.MAX_ASSETS) { rejected++; return null; }
-            try {
-                byte[] png=asset.texture().bytes();
-                String hash=VisualMeshAssembly.sha256(png);
-                var lease=textures.acquire(hash,bytes,()->loadTexture(asset,png,hash));
-                if(lease==null) { rejected++; return null; }
-                cached=new Loaded(asset,lease); loaded.put(asset.id(),cached);
-                for(var source:asset.parts()){
-                    var clip=dev.expertbridge.core.MeshPoseClip.read(asset,source);
-                    if(clip!=null){
-                        clips.put(source,clip);
-                        clipRadii.put(source,clip.frames().stream().flatMap(partFrame->partFrame.vertices().stream())
-                            .mapToDouble(v->Math.sqrt(v.x()*v.x()+v.y()*v.y()+v.z()*v.z())).max().orElse(0));
-                    }
-                }
-            } catch (RuntimeException error) { failed.add(asset.id()); rejected++; return null; }
+            schedule(asset);
+            return null;
         }
+        if (cached.source() != asset && !cached.source().equals(asset)) return null;
+        var part = cached.source().parts().stream().filter(p -> p.key().equals(key)).findFirst().orElse(null);
+        if (part == null) return null;
         return new Draw(part, cached.texture(),null,0,null,null,VisualQuality.applies(asset.id()) && cached.lease().resource().fractionalAlpha());
     }
 
-    private static Texture loadTexture(VisualMesh.Asset asset,byte[] png,String hash) {
-        NativeImage image=null;DynamicTexture texture=null;
+    private static void schedule(VisualMesh.Asset asset) {
+        if (pending.containsKey(asset.id()) || pending.size() >= MAX_PENDING) return;
+        if (loaded.size() + pending.size() >= MAX_RESIDENT_MESHES) return;
+        long bytes = asset.parts().stream().mapToLong(part -> 192L + 48L * part.vertices().size() + 96L * part.triangles().size()).sum();
+        if (geometryBytes + pendingBytes + bytes > GEOMETRY_BUDGET) return;
+        var result = new CompletableFuture<Prepared>();
         try {
-            image=NativeImage.read(png);
+            prepareWorker.execute(() -> {
+                if (result.isCancelled()) return;
+                try {
+                    Prepared prepared = prepare(asset);
+                    if (!result.complete(prepared)) prepared.close();
+                } catch (RuntimeException failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+            pending.put(asset.id(), new Pending(asset, bytes, result));
+            pendingBytes += bytes;
+            preparations++;
+        } catch (RejectedExecutionException full) {
+            // The next frame retries if the asset still has a live or prepared owner.
+        }
+    }
+
+    static CompletionStage<Void> warmCatalog(String namespace, List<VisualMesh.Asset> entries,
+                                              java.util.function.BiConsumer<Integer, Integer> progress) {
+        if (entries.isEmpty() && !catalogs.containsKey(namespace)) return CompletableFuture.completedFuture(null);
+        var assets = new LinkedHashMap<ActionId, VisualMesh.Asset>();
+        for (var mesh : entries) {
+            if (!mesh.id().value().startsWith(namespace + ":") || assets.putIfAbsent(mesh.id(), mesh) != null) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid mesh catalog ownership"));
+            }
+        }
+        int pinned = assets.size();
+        for (var entry : catalogs.entrySet()) if (!entry.getKey().equals(namespace)) pinned += entry.getValue().meshes().size();
+        if (pinned > MAX_RESIDENT_MESHES || !catalogs.containsKey(namespace) && catalogs.size() >= 8) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Mesh catalog pin limit"));
+        }
+        var warmup = new Catalog(Collections.unmodifiableMap(assets), new CompletableFuture<>(),
+                System.nanoTime() + 45_000_000_000L, progress);
+        var replaced = catalogs.put(namespace, warmup);
+        if (replaced != null) replaced.ready().completeExceptionally(new IllegalStateException("Catalog revision replaced"));
+        if (!assets.isEmpty()) progress.accept(0, assets.size());
+        return warmup.ready();
+    }
+
+    static void warmCatalogs() {
+        long now = System.nanoTime();
+        for (var item : List.copyOf(catalogs.entrySet())) {
+            Catalog catalog = item.getValue();
+            if (catalog.ready().isDone()) continue;
+            boolean failedWarmup = false;
+            int count = 0;
+            for (var mesh : catalog.meshes().values()) {
+                var resident = loaded.get(mesh.id());
+                if (failed.contains(mesh.id()) || resident != null && resident.source() != mesh && !resident.source().equals(mesh)) {
+                    failedWarmup = true;
+                    break;
+                }
+                if (resident != null) count++;
+                else schedule(mesh);
+            }
+            if (!catalog.meshes().isEmpty()) catalog.progress().accept(count, catalog.meshes().size());
+            if (count == catalog.meshes().size() && !failedWarmup) {
+                catalog.ready().complete(null);
+            } else if (failedWarmup || now - catalog.expires() >= 0) {
+                catalogs.remove(item.getKey(), catalog);
+                catalog.ready().completeExceptionally(new IllegalStateException("Mesh catalog preparation failed or exceeded residency budget"));
+            }
+        }
+    }
+
+    private static void abandon(Pending request) {
+        if (!request.ready().cancel(false) && !request.ready().isCompletedExceptionally()) {
+            Prepared prepared = request.ready().getNow(null);
+            if (prepared != null) prepared.close();
+        }
+        pendingBytes -= request.geometryBytes();
+    }
+
+    /** Publish at most one prepared GPU texture/mesh per render frame. */
+    static void uploadOne() {
+        var entries = pending.entrySet().iterator();
+        while (entries.hasNext()) {
+            var entry = entries.next();
+            Pending request = entry.getValue();
+            if (!request.ready().isDone()) continue;
+            entries.remove();
+            pendingBytes -= request.geometryBytes();
+            Prepared prepared = null;
+            try {
+                prepared = request.ready().join();
+                Prepared candidate = prepared;
+                int bytes = candidate.image().getWidth() * candidate.image().getHeight() * 4;
+                boolean[] transferred = {false};
+                var lease = textures.acquire(candidate.hash(), bytes, () -> {
+                    transferred[0] = true;
+                    return upload(candidate);
+                });
+                if (transferred[0]) prepared = null;
+                if (lease == null) {
+                    failed.add(entry.getKey());
+                    rejected++;
+                    return;
+                }
+                loaded.put(entry.getKey(), new Loaded(request.asset(), lease, request.geometryBytes()));
+                geometryBytes += request.geometryBytes();
+                geometry.putAll(candidate.geometry());
+                candidate.geometry().keySet().forEach(part -> geometryOwners.merge(part, 1, Integer::sum));
+                clips.putAll(candidate.clips());
+                clipRadii.putAll(candidate.clipRadii());
+                uploads++;
+            } catch (RuntimeException failure) {
+                failed.add(entry.getKey());
+                rejected++;
+            } finally {
+                if (prepared != null) prepared.close();
+            }
+            return;
+        }
+    }
+
+    private static Prepared prepare(VisualMesh.Asset asset) {
+        NativeImage image = null;
+        try {
+            byte[] png = asset.texture().bytes();
+            String hash = VisualMeshAssembly.sha256(png);
+            image = NativeImage.read(png);
             if(image.getWidth()!=asset.texture().width() || image.getHeight()!=asset.texture().height())
                 throw new IllegalArgumentException("Decoded texture dimensions");
             boolean alpha=false;
             for(int y=0;y<image.getHeight()&&!alpha;y++) for(int x=0;x<image.getWidth();x++) {
                 int value=image.getPixel(x,y)>>>24; if(value>0 && value<255) { alpha=true;break; }
             }
-            var id=Identifier.fromNamespaceAndPath("expertbridge","runtime_mesh/"+hash);
-            texture=new DynamicTexture(()->"ExpertBridge shared texture "+hash,image);image=null;
-            Minecraft.getInstance().getTextureManager().register(id,texture);texture=null;
-            return new Texture(id,alpha);
+            var baked = new IdentityHashMap<VisualMesh.Part, Geometry>();
+            var poses = new IdentityHashMap<VisualMesh.Part, MeshPoseClip>();
+            var radii = new IdentityHashMap<VisualMesh.Part, Double>();
+            for (var part : asset.parts()) baked.put(part, bake(part));
+            for (var part : asset.parts()) {
+                MeshPoseClip clip = MeshPoseClip.read(asset, part);
+                if (clip == null) continue;
+                poses.put(part, clip);
+                radii.put(part, clip.frames().stream().mapToDouble(frame -> baked.get(frame).radius()).max().orElse(0));
+            }
+            var ready = new Prepared(hash, image, alpha, baked, poses, radii);
+            image = null;
+            return ready;
         } catch(Exception error) {
-            if(texture!=null) texture.close();if(image!=null) image.close();
             throw new IllegalArgumentException("Texture preparation failed",error);
+        } finally {
+            if (image != null) image.close();
+        }
+    }
+
+    private static Texture upload(Prepared prepared) {
+        var id = Identifier.fromNamespaceAndPath("expertbridge", "runtime_mesh/" + prepared.hash());
+        var texture = new DynamicTexture(() -> "ExpertBridge shared texture " + prepared.hash(), prepared.image());
+        try {
+            Minecraft.getInstance().getTextureManager().register(id, texture);
+            return new Texture(id, prepared.fractionalAlpha());
+        } catch (RuntimeException failure) {
+            texture.close();
+            throw failure;
         }
     }
     private static void dispose(Texture texture) {
         Minecraft.getInstance().getTextureManager().release(texture.id());MeshMaterials.release(texture.id());
     }
 
-    private static Geometry geometry(VisualMesh.Part part) {
-        return geometry.computeIfAbsent(part, source -> {
+    private static Geometry bake(VisualMesh.Part source) {
             var faces = new ArrayList<Face>(source.triangles().size());
             double radius = 0;
             var extents = new Vector3fc[source.vertices().size()];
@@ -180,7 +364,6 @@ public final class NativeVisualMesh {
                 faces.add(new Face(a,b,c,normal));
             }
             return new Geometry(List.copyOf(faces),extents,radius);
-        });
     }
 
     static void bounds(MeshDisplay display, VisualPose pose, boolean enabled) {
@@ -192,7 +375,9 @@ public final class NativeVisualMesh {
 
     static double radius(VisualMesh.Part part, VisualPose pose) {
         var scale = pose.scale();
-        return (clipRadii.getOrDefault(part,geometry(part).radius())+1)
+        Geometry resident = geometry.get(part);
+        double radius = resident == null ? 7 : clipRadii.getOrDefault(part, resident.radius());
+        return (radius + 1)
                 * Math.max(Math.abs(scale.x),Math.max(Math.abs(scale.y),Math.abs(scale.z)));
     }
 
@@ -204,7 +389,7 @@ public final class NativeVisualMesh {
         var layer = state.item.newLayer();
         layer.setupSpecialModel(RENDERER, draw);
         layer.setUsesBlockLight(true);
-        var extents = geometry(draw.part()).extents();
+        var extents = geometry.get(draw.part()).extents();
         layer.setExtents(() -> extents);
     }
 
@@ -239,8 +424,8 @@ public final class NativeVisualMesh {
                     poses.mulPose(Axis.YP.rotation((float) Math.PI));
                     var clip = clips.get(draw.part());
                     var sample = clip == null ? null : clip.sample(draw.age());
-                    var baked = geometry(sample==null ? draw.part() : clip.frames().get(sample.first()));
-                    var next = sample==null ? baked : geometry(clip.frames().get(sample.second()));
+                    var baked = geometry.get(sample==null ? draw.part() : clip.frames().get(sample.first()));
+                    var next = sample==null ? baked : geometry.get(clip.frames().get(sample.second()));
                     float blend = sample==null ? 0 : sample.weight();
                     int vertexLight=draw.material()!=null && draw.material().lighting()!=Visuals.Lighting.WORLD
                             ?net.minecraft.client.renderer.LightTexture.FULL_BRIGHT:light;

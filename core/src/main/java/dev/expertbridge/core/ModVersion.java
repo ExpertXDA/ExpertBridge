@@ -7,12 +7,25 @@ import java.util.regex.Pattern;
 public final class ModVersion {
     /** Default admission floor within the supported client major. */
     public static final String DEFAULT_CLIENT_MINIMUM = "2.0.0";
+    private static final String COMPATIBLE_CLIENT_PREFIX = "2.1.0+expertbridge.";
 
     private static final Pattern FORMAT =
             Pattern.compile(
                     "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?");
 
     private ModVersion() {}
+
+    public static String clientHelloVersion(String actual) {
+        if (!actual.startsWith("3.")) return actual;
+        return COMPATIBLE_CLIENT_PREFIX + actual.split("\\+", 2)[0];
+    }
+
+    public static String clientReleaseVersion(String hello) {
+        if (!hello.startsWith(COMPATIBLE_CLIENT_PREFIX)) return hello;
+        String actual = hello.substring(COMPATIBLE_CLIENT_PREFIX.length());
+        if (actual.startsWith("3.") && FORMAT.matcher(actual).matches()) return actual;
+        return hello;
+    }
 
     public static int compare(String left, String right) {
         if (left == null || right == null || left.length() > 128 || right.length() > 128)

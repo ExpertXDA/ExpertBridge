@@ -15,8 +15,11 @@ public final class ServerVisuals implements Visuals {
     private static final int BYTES_PER_SECOND = 262_144;
     private static final long RESOURCE_ACK_IDLE_MILLIS = 60_000;
     private static final int CUE_BYTE_RESERVE = 12_288;
+    private static final int MAX_PENDING_AUDIO = 64;
+    private static final long AUDIO_LIFETIME_MILLIS = 500;
     private static final int REGISTRY_ASSETS = 1024;
     private static final long REGISTRY_BYTES = 64L * 1024 * 1024;
+    private final Map<ActionId, String> definitionDigests = new HashMap<>();
 
     private record SharedBundle(String hash, byte[] bytes, PreparedResourceBundle prepared) {}
     private record ResourceProgress(long sent, long total) {}
@@ -28,6 +31,8 @@ public final class ServerVisuals implements Visuals {
     private static final class Viewer {
         long epoch, sequence, window, lastSent, prepareSequence, sceneRevision;
         final Map<ActionId, VisualWire.Prepare> preparations = new LinkedHashMap<>();
+        final Set<ActionId> explicitPreparations = new HashSet<>();
+        final Map<ActionId, Integer> profilePins = new HashMap<>();
         final Set<ActionId> ready = new HashSet<>();
         int bytes, version = 1;
         boolean snapshot, relayedResources;
@@ -45,6 +50,7 @@ public final class ServerVisuals implements Visuals {
         final Set<String> cachedBundleHashes = new HashSet<>();
         final Map<String, String> resourceBundles = new HashMap<>();
         final Map<String, String> readyResourceBundles = new HashMap<>();
+        final Map<String, Wire.ResourceCatalog> readyCatalogs = new HashMap<>();
         final LinkedHashMap<String, Integer> resourceAttempts = new LinkedHashMap<>();
         final Map<String, ResourceTransfer> resourceTransfers = new LinkedHashMap<>();
         final Map<String, ResourceRetry> resourceRetries = new HashMap<>();
@@ -54,7 +60,7 @@ public final class ServerVisuals implements Visuals {
         final Set<String> resourceBusy = new HashSet<>();
         final Map<String,String> resourceLastHash = new HashMap<>();
         final Set<ActionId> requestedMeshes = new HashSet<>();
-        final Set<ActionId> knownAssets = new HashSet<>();
+        final Set<ActionId> knownAssets = new LinkedHashSet<>();
         final Map<String, AudioBank> audioBanks = new LinkedHashMap<>();
         final Map<UUID, Instance> instances = new LinkedHashMap<>(),
                 sentInstances = new HashMap<>();
@@ -67,6 +73,7 @@ public final class ServerVisuals implements Visuals {
         final Map<UUID,Object> pendingLeaseStamps=new HashMap<>();Object protectedAttempt;
         final Map<UUID, Map<String, VisualWire.Operation>> animations = new LinkedHashMap<>();
         final LinkedHashMap<String, VisualWire.Operation> pending = new LinkedHashMap<>();
+        final Map<String, Long> audioDeadlines = new HashMap<>();
         final IdentityHashMap<VisualWire.Operation,ResourceChunkPreparation.Prepared> preparedResourceFrames=new IdentityHashMap<>();
         final IdentityHashMap<VisualWire.Operation,ResourceChunkPreparation.Ticket> preparedResourceTickets=new IdentityHashMap<>();
         final LinkedHashMap<UUID, VisualWire.CueEvent> cues = new LinkedHashMap<>();
@@ -82,6 +89,26 @@ public final class ServerVisuals implements Visuals {
     private final Map<ActionId, Set<ActionId>> referenceCache = new HashMap<>();
     private final Map<ActionId, List<VisualWire.MeshChunk>> meshes = new LinkedHashMap<>();
     private final Map<ActionId, Integer> meshSizes = new HashMap<>();
+    private java.util.function.BiConsumer<UUID, Wire.ResourceCatalog> resourcePlan = (viewer, plan) -> {};
+    private java.util.function.BiPredicate<UUID, Wire.PackExpectation> packPlan = (viewer, plan) -> false;
+    private Predicate<UUID> allowBundleBulk = viewer -> true;
+
+    void resourcePlan(java.util.function.BiConsumer<UUID, Wire.ResourceCatalog> consumer) {
+        resourcePlan = Objects.requireNonNull(consumer);
+    }
+    void bundleBulkGate(Predicate<UUID> admission) {
+        allowBundleBulk = Objects.requireNonNull(admission);
+    }
+
+    void vanillaPackPlan(java.util.function.BiPredicate<UUID, Wire.PackExpectation> consumer) {
+        packPlan = Objects.requireNonNull(consumer);
+    }
+
+    @Override public boolean expectVanillaPack(UUID viewer, UUID pack) {
+        thread();
+        var state = viewers.get(viewer);
+        return state != null && state.version >= 13 && packPlan.test(viewer, new Wire.PackExpectation(state.epoch, pack));
+    }
     private int meshBytes;
     private final Map<UUID, Viewer> viewers = new HashMap<>();
     private final Predicate<UUID> active;
@@ -232,6 +259,70 @@ public final class ServerVisuals implements Visuals {
                 && archiveSha256.equals(v.readyResourceBundles.get(namespace));
     }
 
+    @Override public boolean catalogReady(UUID viewer, String namespace, String archiveSha256) {
+        thread();
+        if (!resourceReady(viewer, namespace, archiveSha256)) return false;
+        var catalog = viewers.get(viewer).readyCatalogs.get(namespace);
+        return catalog != null && catalog.status() == 1 && archiveSha256.equals(catalog.hash());
+    }
+
+    ResourceProfiles.ItemState profileBundleState(UUID viewer, String namespace, String digest) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null) return ResourceProfiles.ItemState.WAITING;
+        if (catalogReady(viewer, namespace, digest)) return ResourceProfiles.ItemState.READY;
+        var report = state.readyCatalogs.get(namespace);
+        if (report != null && report.status() == 2 && digest.equals(report.hash()))
+            return ResourceProfiles.ItemState.REJECTED;
+        int attempts = state.resourceAttempts.getOrDefault(namespace + "/" + digest, 0);
+        return attempts >= 3 && !digest.equals(state.resourceBundles.get(namespace))
+                ? ResourceProfiles.ItemState.REJECTED : ResourceProfiles.ItemState.WAITING;
+    }
+
+    long profileBundleProgress(UUID viewer, String namespace, String digest) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null || !digest.equals(state.resourceLastHash.get(namespace))) return 0;
+        var progress = state.resourceProgress.get(namespace);
+        return progress == null ? 0 : progress.sent();
+    }
+
+    ResourceProfiles.ItemState profileAudioState(UUID viewer, String namespace, String digest) {
+        thread();
+        var state = viewers.get(viewer);
+        var bank = state == null ? null : state.audioBanks.get(namespace);
+        if (bank == null) return ResourceProfiles.ItemState.WAITING;
+        return digest.equals(bank.hash()) ? ResourceProfiles.ItemState.READY : ResourceProfiles.ItemState.REJECTED;
+    }
+
+    void catalogReady(UUID viewer, Wire.ResourceCatalog report) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null || state.epoch != report.epoch() || (report.status() != 1 && report.status() != 2)
+                || !resourceReady(viewer, report.namespace(), report.hash())) return;
+        state.readyCatalogs.put(report.namespace(), report);
+    }
+
+    @Override public Map<String, CatalogStage> catalogStatus(UUID viewer) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null) return Map.of();
+        var result = new LinkedHashMap<String, CatalogStage>();
+        state.resourceBundles.forEach((namespace, hash) -> {
+            var report = state.readyCatalogs.get(namespace);
+            CatalogStage stage = report != null && report.hash().equals(hash)
+                    ? report.status() == 1 ? CatalogStage.RESIDENT : CatalogStage.REJECTED : CatalogStage.PREPARING;
+            result.put(namespace, stage);
+        });
+        return Map.copyOf(result);
+    }
+
+
+    @Override
+    public List<PreparedMeshAsset> prepareMeshCatalog(String namespace, PreparedResourceBundle bundle) {
+        return VisualCatalogArchive.read(namespace, bundle);
+    }
+
     @Override
     public boolean installResourceBundle(UUID viewer, String namespace, byte[] archive) {
         thread();
@@ -276,9 +367,11 @@ public final class ServerVisuals implements Visuals {
         if (v.resourceAttempts.size() > 64) v.resourceAttempts.remove(v.resourceAttempts.keySet().iterator().next());
         v.pending.keySet().removeIf(key -> key.startsWith("resource/" + namespace + "/"));
         v.audioBanks.remove(namespace);
+        v.readyCatalogs.remove(namespace);
         beginResource(v,namespace,hash,new ResourceProgress(0,prepared.size()));
         v.resourceDeadlines.remove(namespace); v.resourceBundles.put(namespace, hash); v.readyResourceBundles.remove(namespace);
         v.resourceTransfers.remove(namespace);
+        if (prepared.requiresGuiResources()) resourcePlan.accept(viewer, new Wire.ResourceCatalog(v.epoch, namespace, hash, 3));
         if (v.cachedBundleHashes.contains(hash)) {
             v.pending.put("resource/" + namespace + "/ref", new VisualWire.ResourceReference(namespace, hash));
         } else v.resourceTransfers.put(namespace, new ResourceTransfer(namespace, bundle));
@@ -292,8 +385,10 @@ public final class ServerVisuals implements Visuals {
         if (v == null || v.version < 13) return false;
         String namespace = event.substring(0, Math.max(0, event.indexOf(':')));
         var bank = v.audioBanks.get(namespace);
-        if (bank == null || !bank.events().contains(event)) return false;
-        v.pending.put("audio/" + UUID.randomUUID(), new VisualWire.AudioPlay(event, dimension, origin, volume, pitch));
+        if (bank == null || !bank.events().contains(event) || v.audioDeadlines.size() >= MAX_PENDING_AUDIO) return false;
+        String key = "audio/" + UUID.randomUUID();
+        v.pending.put(key, new VisualWire.AudioPlay(event, dimension, origin, volume, pitch));
+        v.audioDeadlines.put(key, clock.getAsLong() + AUDIO_LIFETIME_MILLIS);
         return true;
     }
 
@@ -344,6 +439,12 @@ public final class ServerVisuals implements Visuals {
     @Override
     public boolean prepare(UUID id, ActionId assetId) {
         thread();
+        if (!queuePreparation(id, assetId)) return false;
+        viewers.get(id).explicitPreparations.add(assetId);
+        return true;
+    }
+
+    private boolean queuePreparation(UUID id, ActionId assetId) {
         if (version(id) < 7) return false;
         var asset = assets.get(assetId);
         if (asset == null) throw new IllegalArgumentException("Unregistered visual asset");
@@ -361,10 +462,64 @@ public final class ServerVisuals implements Visuals {
     }
 
     private String resourceHash(Asset asset) {
-        return VisualResourceHash.hash(asset, id -> {
+        return definitionDigests.computeIfAbsent(asset.id(), ignored -> VisualResourceHash.hash(asset, id -> {
             var chunks = meshes.get(id);
             return chunks == null ? null : chunks.getFirst().sha256();
-        });
+        }));
+    }
+
+    @Override public Optional<String> definitionDigest(ActionId assetId) {
+        thread();
+        return Optional.ofNullable(assets.get(assetId)).map(this::resourceHash);
+    }
+
+    ResourceProfiles.ItemState profileAssetState(UUID viewer, ActionId asset, String hash) {
+        thread();
+        var state = viewers.get(viewer);
+        var definition = assets.get(asset);
+        if (definition == null || state == null) return ResourceProfiles.ItemState.WAITING;
+        if (!hash.equals(resourceHash(definition))) return ResourceProfiles.ItemState.REJECTED;
+        var request = state.preparations.get(asset);
+        return request != null && hash.equals(request.hash()) && ready(viewer, asset)
+                ? ResourceProfiles.ItemState.READY : ResourceProfiles.ItemState.WAITING;
+    }
+
+    boolean prepareProfileAsset(UUID viewer, long epoch, ActionId asset, String hash) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null || state.epoch != epoch) return false;
+        var definition = assets.get(asset);
+        return definition != null && hash.equals(resourceHash(definition)) && queuePreparation(viewer, asset);
+    }
+
+    boolean pinProfileAsset(UUID viewer, long epoch, ActionId asset) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null || state.epoch != epoch) return false;
+        state.profilePins.merge(asset, 1, Integer::sum);
+        return true;
+    }
+
+    void unpinProfileAsset(UUID viewer, long epoch, ActionId asset) {
+        thread();
+        var state = viewers.get(viewer);
+        if (state == null || state.epoch != epoch) return;
+        var count = state.profilePins.get(asset);
+        if (count == null) return;
+        if (count > 1) {
+            state.profilePins.put(asset, count - 1);
+            return;
+        }
+        state.profilePins.remove(asset);
+        if (!state.explicitPreparations.contains(asset)) stopPreparation(state, asset);
+    }
+
+    private static void stopPreparation(Viewer viewer, ActionId asset) {
+        var request = viewer.preparations.remove(asset);
+        viewer.ready.remove(asset);
+        if (request == null) return;
+        if (!viewer.pending.remove("prepare/" + asset, request) && viewer.version >= PREPARE_RELEASE_VERSION)
+            viewer.pending.put("unprepare/" + asset, new VisualWire.Unprepare(asset, request.request()));
     }
 
     @Override
@@ -502,6 +657,7 @@ public final class ServerVisuals implements Visuals {
             throw new IllegalStateException("Mesh registry budget");
         meshes.put(mesh.id(), chunks);
         referenceCache.clear();
+        definitionDigests.clear();
         meshSizes.put(mesh.id(), size);
         meshBytes += size;
         return true;
@@ -521,10 +677,13 @@ public final class ServerVisuals implements Visuals {
             meshes.remove(id);
             int size = meshSizes.remove(id);
             meshBytes -= size;
-            for (var v : viewers.values())
-                if (v.requestedMeshes.contains(id)) v.retiredMeshes.putIfAbsent(id, size);
+            for (var v : viewers.values()) {
+                if (v.version >= DEFINITION_RETIREMENT_VERSION) forgetMesh(v, id);
+                else if (v.requestedMeshes.contains(id)) v.retiredMeshes.putIfAbsent(id, size);
+            }
         }
         referenceCache.clear();
+        definitionDigests.clear();
     }
 
     private Set<ActionId> references(Asset asset) {
@@ -561,13 +720,16 @@ public final class ServerVisuals implements Visuals {
         boolean retired = !v.retiredAssets.isEmpty() || !v.retiredMeshes.isEmpty();
         boolean reuse = retired && (v.retiredAssets.contains(incoming.id())
                 || !Collections.disjoint(references(incoming), v.retiredMeshes.keySet()));
-        boolean reclaim = v.retiredAssets.size() >= 32 || v.retiredMeshes.size() >= 32;
-        if (!reuse && !reclaim && canQueue(v, incoming)) return true;
+        // A cleanup snapshot resets every acknowledged preparation and loses unsent scene cues.
+        // Only reclaim when the incoming definition actually needs its space or an old ID.
+        if (!reuse && canQueue(v, incoming)) return true;
         if (!retired && v.version < 13) return false;
 
         // A live set that cannot fit must not continuously clear other working effects.
         var activeAssets = new HashSet<ActionId>();
         for (var instance : v.instances.values()) activeAssets.add(instance.asset());
+        for (ActionId pinned : v.profilePins.keySet())
+            if (assets.containsKey(pinned)) activeAssets.add(pinned);
         activeAssets.add(incoming.id());
         var activeMeshes = new HashSet<ActionId>();
         for (var key : activeAssets) activeMeshes.addAll(references(assets.get(key)));
@@ -575,10 +737,90 @@ public final class ServerVisuals implements Visuals {
         if (activeAssets.size() > limit || activeMeshes.size() > limit ||
                 activeMeshes.stream().mapToLong(key -> meshSizes.getOrDefault(key, 0)).sum()
                         > VisualMeshAssembly.byteLimit(v.version)) return false;
+        if (v.version >= DEFINITION_RETIREMENT_VERSION)
+            return reclaimUnused(v, incoming, activeAssets);
         v.preparations.keySet().removeIf(asset -> !activeAssets.contains(asset));
+        v.explicitPreparations.retainAll(v.preparations.keySet());
         v.ready.retainAll(v.preparations.keySet());
         snapshot(id);
         return canQueue(v, incoming);
+    }
+
+    private boolean reclaimUnused(Viewer viewer, Asset incoming, Set<ActionId> protectedAssets) {
+        var candidates = residentAssets(viewer);
+        candidates.add(incoming.id());
+        var references = new HashMap<ActionId, Integer>();
+        for (ActionId id : candidates)
+            for (ActionId mesh : references(assets.get(id))) references.merge(mesh, 1, Integer::sum);
+        Set<ActionId> retainedMeshes = references.keySet();
+        long bytes = retainedMeshes.stream().mapToLong(id -> meshSizes.getOrDefault(id, 0)).sum();
+        int limit = VisualMeshAssembly.assetLimit(viewer.version);
+        int byteLimit = VisualMeshAssembly.byteLimit(viewer.version);
+        var discarded = new ArrayList<ActionId>();
+        int remaining = candidates.size();
+        for (ActionId id : candidates) {
+            if (remaining <= limit && retainedMeshes.size() <= limit && bytes <= byteLimit) break;
+            if (protectedAssets.contains(id)) continue;
+            discarded.add(id);
+            remaining--;
+            for (ActionId mesh : references(assets.get(id))) {
+                int count = references.get(mesh);
+                if (count > 1) references.put(mesh, count - 1);
+                else {
+                    references.remove(mesh);
+                    bytes -= meshSizes.getOrDefault(mesh, 0);
+                }
+            }
+        }
+        if (remaining > limit || retainedMeshes.size() > limit || bytes > byteLimit) return false;
+        for (ActionId id : discarded) forgetAsset(viewer, id);
+        var obsolete = new HashSet<>(viewer.requestedMeshes);
+        obsolete.addAll(viewer.knownMeshes);
+        obsolete.removeAll(retainedMeshes);
+        for (ActionId mesh : obsolete) forgetMesh(viewer, mesh);
+        return canQueue(viewer, incoming);
+    }
+
+    private static Set<ActionId> residentAssets(Viewer viewer) {
+        var definitions = new LinkedHashSet<>(viewer.knownAssets);
+        for (var operation : viewer.pending.values())
+            if (operation instanceof VisualWire.Define define) definitions.add(define.asset().id());
+        return definitions;
+    }
+
+    void forgetViewerAsset(UUID viewerId, ActionId asset) {
+        thread();
+        var viewer = viewers.get(viewerId);
+        if (viewer == null || viewer.version < DEFINITION_RETIREMENT_VERSION) return;
+        for (var instance : List.copyOf(viewer.instances.values()))
+            if (instance.asset().equals(asset)) remove(viewerId, instance.id());
+        forgetAsset(viewer, asset);
+    }
+
+    void forgetViewerMesh(UUID viewerId, ActionId mesh) {
+        thread();
+        var viewer = viewers.get(viewerId);
+        if (viewer != null && viewer.version >= DEFINITION_RETIREMENT_VERSION) forgetMesh(viewer, mesh);
+    }
+
+    private static void forgetAsset(Viewer viewer, ActionId id) {
+        boolean resident = viewer.knownAssets.remove(id);
+        var definition = viewer.pending.remove("asset/" + id);
+        viewer.explicitPreparations.remove(id);
+        stopPreparation(viewer, id);
+        viewer.pending.remove("unprepare/" + id);
+        if (resident || definition != null)
+            viewer.pending.put("forget-asset/" + id, new VisualWire.ForgetAsset(id));
+    }
+
+    private static void forgetMesh(Viewer viewer, ActionId id) {
+        boolean requested = viewer.requestedMeshes.remove(id);
+        boolean resident = viewer.knownMeshes.remove(id);
+        if (!requested && !resident) return;
+        viewer.pending.entrySet().removeIf(entry ->
+                entry.getValue() instanceof VisualWire.MeshChunk chunk && chunk.id().equals(id)
+                || entry.getValue() instanceof VisualWire.MeshReference ref && ref.id().equals(id));
+        viewer.pending.put("forget-mesh/" + id, new VisualWire.ForgetMesh(id));
     }
 
     /** Account for resources already cached or queued, including no-longer-visible assets. */
@@ -587,9 +829,7 @@ public final class ServerVisuals implements Visuals {
         var references = references(asset);
         if ((v.knownAssets.contains(asset.id()) || v.pending.containsKey("asset/" + asset.id()))
                 && v.requestedMeshes.containsAll(references)) return true;
-        var definitions = new HashSet<>(v.knownAssets);
-        for (var operation : v.pending.values()) if (operation instanceof VisualWire.Define define)
-            definitions.add(define.asset().id());
+        var definitions = residentAssets(v);
         definitions.add(asset.id());
         int limit = VisualMeshAssembly.assetLimit(v.version);
         if (definitions.size()>limit) return false;
@@ -620,6 +860,7 @@ public final class ServerVisuals implements Visuals {
             throw new IllegalArgumentException("Visual asset already registered");
         if (assets.size() >= REGISTRY_ASSETS) throw new IllegalStateException("Visual asset registry limit");
         VisualWire.encode(new VisualWire.Frame(0, 0, 0, new VisualWire.Define(asset)));
+        definitionDigests.remove(asset.id());
         assets.put(asset.id(), asset);
     }
 
@@ -635,12 +876,17 @@ public final class ServerVisuals implements Visuals {
         for (ActionId id : ids) {
             if (assets.remove(id) == null) continue;
             referenceCache.remove(id);
+            definitionDigests.remove(id);
             for (var e : viewers.entrySet()) {
-                var v = e.getValue(); v.preparations.remove(id); v.ready.remove(id);
-                v.pending.remove("prepare/" + id);
-                if (v.knownAssets.contains(id) || v.pending.containsKey("asset/" + id))
-                    v.retiredAssets.add(id);
+                var v = e.getValue();
                 for (var i : List.copyOf(v.instances.values())) if (i.asset().equals(id)) remove(e.getKey(), i.id());
+                if (v.version >= DEFINITION_RETIREMENT_VERSION) forgetAsset(v, id);
+                else {
+                    v.explicitPreparations.remove(id);
+                    stopPreparation(v, id);
+                    if (v.knownAssets.contains(id) || v.pending.containsKey("asset/" + id))
+                        v.retiredAssets.add(id);
+                }
             }
         }
     }
@@ -728,7 +974,7 @@ public final class ServerVisuals implements Visuals {
         if (previous == null
                 || instance.generation() > prior
                 || !previous.asset().equals(instance.asset())
-                || !previous.attachment().equals(instance.attachment())) {
+                || !previous.attachment().sameSource(instance.attachment())) {
             removeNodeStates(v, instance.id());
             v.presentations.remove(instance.id());
             v.pending.remove("presentation/" + instance.id());
@@ -756,6 +1002,14 @@ public final class ServerVisuals implements Visuals {
             v.pending.put("asset/" + asset.id(), new VisualWire.Define(asset));
         v.pending.remove("instance/" + instance.id());
         v.pending.put("instance/" + instance.id(), new VisualWire.Put(instance));
+        if (previous != null && previous.attachment().sameSource(instance.attachment()) && !previous.attachment().equals(instance.attachment())) {
+            var materials = v.materials.get(instance.id());
+            if (materials != null) materials.values().forEach(material ->
+                    v.pending.put("material/" + instance.id() + "/" + material.node(), new VisualWire.MaterialState(material)));
+            var tints = v.tints.get(instance.id());
+            if (tints != null) tints.values().forEach(tint ->
+                    v.pending.put("tint/" + instance.id() + "/" + tint.node(), new VisualWire.TintState(tint)));
+        }
         if (v.generations.size() > 512) snapshot(viewer);
         return true;
     }
@@ -944,7 +1198,10 @@ public final class ServerVisuals implements Visuals {
         long now = clock.getAsLong();
         expireLeases(viewer, v, now);
         var resourcePending = new LinkedHashMap<String, VisualWire.Operation>();
-        v.pending.forEach((key, op) -> { if (op instanceof VisualWire.ResourceChunk || op instanceof VisualWire.ResourceReference) resourcePending.put(key, op); });
+        v.pending.forEach((key, op) -> {
+            if (op instanceof VisualWire.ResourceChunk || op instanceof VisualWire.ResourceReference
+                    || op instanceof VisualWire.AudioPlay) resourcePending.put(key, op);
+        });
         v.pending.clear();
         v.pending.putAll(resourcePending);
         v.pendingLeases.clear();v.pendingLeaseStamps.clear();
@@ -964,7 +1221,7 @@ public final class ServerVisuals implements Visuals {
             queueMeshes(v, assets.get(id));
             v.pending.put("asset/" + id, new VisualWire.Define(assets.get(id)));
         }
-        for (var id : preparedIds) prepare(viewer, id);
+        for (var id : preparedIds) queuePreparation(viewer, id);
         for (var instance : v.children.isEmpty() ? v.instances.values() : ordered(v.instances))
             v.pending.put("instance/" + instance.id(), new VisualWire.Put(instance));
         for (var animations : v.animations.values()) v.pending.putAll(animations);
@@ -1004,6 +1261,11 @@ public final class ServerVisuals implements Visuals {
             if(viewers.get(id)!=v)continue;
             expireLeases(id, v, now);
             if(v.protectedAttempt!=null)continue;
+            v.audioDeadlines.entrySet().removeIf(entry -> {
+                if (now < entry.getValue()) return false;
+                v.pending.remove(entry.getKey());
+                return true;
+            });
             if (now - v.window >= 1000) {
                 v.window = now;
                 v.bytes = 0;
@@ -1029,13 +1291,14 @@ public final class ServerVisuals implements Visuals {
                 v.pending.put("heartbeat", new VisualWire.Heartbeat());
             }
             int assemblySlots = 0;
+            boolean allowBundleChunks = allowBundleBulk.test(id);
             for (var transfer : List.copyOf(v.resourceTransfers.values())) {
                 String key = "resource/" + transfer.namespace + "/chunk";
                 byte[] data = transfer.bundle.bytes();
                 int count = (data.length + 16383) / 16384;
                 if (transfer.next >= count && !v.pending.containsKey(key)) { v.resourceTransfers.remove(transfer.namespace); continue; }
                 // Count assembly lifetime through submission of the final queued chunk, not ACK lifetime.
-                if (assemblySlots++ >= 2 || v.pending.containsKey(key)) continue;
+                if (!allowBundleChunks || assemblySlots++ >= 2 || v.pending.containsKey(key)) continue;
                 int index=transfer.next;
                 if(resourcePreparation==null){
                     v.pending.put(key,new VisualWire.ResourceChunk(transfer.namespace,transfer.bundle.hash(),index,count,data.length,Arrays.copyOfRange(data,index*16384,Math.min(data.length,(index+1)*16384))));transfer.next++;
@@ -1077,6 +1340,15 @@ public final class ServerVisuals implements Visuals {
                                 v.cues.values().stream().map(VisualWire.CueEvent::cue).toList()));
             } else v.cues.forEach((key, cue) -> orderedPending.put("cue/" + key, cue));
             for (var entry : v.pending.entrySet())
+                if (entry.getValue() instanceof VisualWire.AudioPlay)
+                    orderedPending.put(entry.getKey(), entry.getValue());
+            for (var entry : v.pending.entrySet())
+                if (entry.getValue() instanceof VisualWire.ForgetAsset)
+                    orderedPending.put(entry.getKey(), entry.getValue());
+            for (var entry : v.pending.entrySet())
+                if (entry.getValue() instanceof VisualWire.ForgetMesh)
+                    orderedPending.put(entry.getKey(), entry.getValue());
+            for (var entry : v.pending.entrySet())
                 if (entry.getValue() instanceof VisualWire.MeshChunk || entry.getValue() instanceof VisualWire.MeshReference)
                     orderedPending.put(entry.getKey(), entry.getValue());
             for (var entry : v.pending.entrySet())
@@ -1096,7 +1368,8 @@ public final class ServerVisuals implements Visuals {
                 }
             }
             for (var entry : v.pending.entrySet())
-                orderedPending.putIfAbsent(entry.getKey(), entry.getValue());
+                if (allowBundleChunks || !(entry.getValue() instanceof VisualWire.ResourceChunk))
+                    orderedPending.putIfAbsent(entry.getKey(), entry.getValue());
             for(var stale:List.copyOf(v.preparedResourceFrames.keySet()))if(!v.pending.containsValue(stale)){v.preparedResourceFrames.remove(stale);var ticket=v.preparedResourceTickets.remove(stale);if(ticket!=null){resourcePreparation.cancel(ticket);var transfer=(ResourceTransfer)ticket.transfer;if(transfer.preparation==ticket)transfer.preparation=null;}}
             var visualBatch = new ArrayList<byte[]>();
             var batchCommits=new ArrayList<java.util.function.LongConsumer>();
@@ -1145,7 +1418,9 @@ public final class ServerVisuals implements Visuals {
                 int frameCost = payload.length + 3;
                 boolean priorityOperation = operation instanceof VisualWire.CueEvent
                         || operation instanceof VisualWire.CueBatch || operation instanceof VisualWire.Clear
-                        || operation instanceof VisualWire.Remove || operation instanceof VisualWire.Lease;
+                        || operation instanceof VisualWire.Remove || operation instanceof VisualWire.Lease
+                        || operation instanceof VisualWire.AudioPlay
+                        || operation instanceof VisualWire.ForgetAsset || operation instanceof VisualWire.ForgetMesh;
                 if(protectedDispatch!=null&&!visualBatch.isEmpty()&&batchCritical&&!priorityOperation)break;
                 if (!priorityOperation && budgetBytes + frameCost > BYTES_PER_SECOND - CUE_BYTE_RESERVE) break;
                 if (budgetBytes + frameCost > BYTES_PER_SECOND) break;
@@ -1214,16 +1489,19 @@ public final class ServerVisuals implements Visuals {
                 // Bundles and one-shot cues survive scene snapshots explicitly.
                 if (v.sceneRevision != revision && !(sentOperation instanceof VisualWire.ResourceChunk
                         || sentOperation instanceof VisualWire.ResourceReference
-                        || sentOperation instanceof VisualWire.CueEvent || sentOperation instanceof VisualWire.CueBatch)) return;
+                        || sentOperation instanceof VisualWire.CueEvent || sentOperation instanceof VisualWire.CueBatch
+                        || sentOperation instanceof VisualWire.AudioPlay)) return;
                 if (original instanceof VisualWire.Put put)
                     v.sentInstances.put(put.instance().id(), put.instance());
                 else if (original instanceof VisualWire.Remove removed)
                     v.sentInstances.remove(removed.instance());
-                if (original instanceof VisualWire.Define defined)
+                if (original instanceof VisualWire.Define defined && v.pending.get(pendingKey) == original)
                     v.knownAssets.add(defined.asset().id());
-                if (sentOperation instanceof VisualWire.MeshChunk c && c.index() == c.count() - 1)
+                if (sentOperation instanceof VisualWire.MeshChunk c && c.index() == c.count() - 1
+                        && v.pending.get(pendingKey) == original)
                     v.knownMeshes.add(c.id());
-                if (sentOperation instanceof VisualWire.MeshReference ref) v.knownMeshes.add(ref.id());
+                if (sentOperation instanceof VisualWire.MeshReference ref && v.pending.get(pendingKey) == original)
+                    v.knownMeshes.add(ref.id());
                 if (sentOperation instanceof VisualWire.ResourceChunk resource && v.pending.get(pendingKey)==original && resource.sha256().equals(v.resourceBundles.get(resource.namespace()))) {
                     rememberResource(v,resource.namespace(),new ResourceProgress((long)resource.index()*16384+resource.bytes().length,resource.totalBytes()));
                     if(!resource.sha256().equals(v.readyResourceBundles.get(resource.namespace())))v.resourceDeadlines.put(resource.namespace(), dispatchedAt + RESOURCE_ACK_IDLE_MILLIS);
@@ -1231,6 +1509,10 @@ public final class ServerVisuals implements Visuals {
                 else if (sentOperation instanceof VisualWire.ResourceReference resource && v.pending.get(pendingKey)==original && resource.sha256().equals(v.resourceBundles.get(resource.namespace())))
                     if(!resource.sha256().equals(v.readyResourceBundles.get(resource.namespace())))v.resourceDeadlines.put(resource.namespace(), dispatchedAt + RESOURCE_ACK_IDLE_MILLIS);
                 if (sentOperation instanceof VisualWire.CueEvent cue) v.cues.remove(cue.cue().id());
+                else if (sentOperation instanceof VisualWire.AudioPlay) {
+                    v.pending.remove(pendingKey, original);
+                    v.audioDeadlines.remove(pendingKey);
+                }
                 else if (sentOperation instanceof VisualWire.CueBatch batch)
                     for (var cue : batch.cues()) v.cues.remove(cue.id());
                 else if (sentOperation instanceof VisualWire.Lease lease)
@@ -1250,7 +1532,7 @@ public final class ServerVisuals implements Visuals {
     void closeOutboundPreparation(){thread();outboundClosed=true;if(resourcePreparation!=null)resourcePreparation.close();}
 
     private void prefetchResources(UUID id,Viewer viewer){
-        if(resourcePreparation==null||viewers.get(id)!=viewer)return;
+        if(resourcePreparation==null||viewers.get(id)!=viewer||!allowBundleBulk.test(id))return;
         int slots=0;for(var transfer:viewer.resourceTransfers.values()){
             if(slots++>=2)break;
             if(transfer.preparation!=null||viewer.pending.containsKey("resource/"+transfer.namespace+"/chunk")&&viewer.protectedAttempt==null)continue;

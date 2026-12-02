@@ -10,8 +10,10 @@ import dev.expertbridge.api.EventType;
 import dev.expertbridge.api.Visuals;
 import dev.expertbridge.api.WorldVisuals;
 import dev.expertbridge.core.Wire;
+import dev.expertbridge.core.WorldWire;
 import dev.expertbridge.core.VisualSessionCrypto;
 import dev.expertbridge.core.MeshCacheWire;
+import dev.expertbridge.core.PhysicsWire;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.Connection;
@@ -29,6 +31,7 @@ import java.util.function.Predicate;
 
 /** Client transport endpoint and lifecycle shared by the loader adapters. */
 public final class ClientBridge {
+    private static boolean catalogNegotiated;
     public static final Map<ActionId, ActionDefinition> actions = new TreeMap<>();
     public static String network = "";
     public static String server = "";
@@ -155,6 +158,21 @@ public final class ClientBridge {
         }
 
         switch (packet) {
+            case Wire.PackExpectation expectation -> {
+                if (active() && expectation.epoch() == epoch && visualCrypto != null && catalogNegotiated)
+                    ClientResourcePacks.expectVanilla(expectation.id());
+            }
+            case Wire.ResourceCatalog catalog -> {
+                if (active() && catalog.epoch() == epoch && visualCrypto != null) {
+                    if (catalog.status() == 0) catalogNegotiated = true;
+                    if (catalog.status() == 3 && catalogNegotiated) ClientResourcePacks.plan(catalog.namespace(), catalog.hash());
+                }
+            }
+            case Wire.PhysicsData physics -> {
+                try {
+                    if (PhysicsWire.decode(physics.payload()) instanceof PhysicsWire.Features feature) ClientPhysics.offer(feature);
+                } catch (IllegalArgumentException invalid) { }
+            }
             case Wire.AvatarConstraintData peer -> ClientAvatarPeerControl.receive(peer.payload());
             case Wire.FreeTouchData touch -> ClientAvatarFreeTouchInput.receive(touch.payload());
             case Wire.AvatarContactData contact -> ClientAvatarContactInput.receive(contact.payload());
@@ -276,7 +294,8 @@ public final class ClientBridge {
             ClientVisuals.cacheInventory(hashes -> {
                 if (!active() || epoch != acceptedEpoch || visualCrypto != crypto) return;
                 if (sendInventory(hashes)) {
-                    send(new Wire.VisualFeatures(epoch, Visuals.VERSION));
+                    for (int version = Visuals.VERSION; version >= 13; version--)
+                        send(new Wire.VisualFeatures(epoch, version));
                     REMOTE_UI.announceIfNeeded();
                     for (int schema = Animations.SCHEMA; schema >= Animations.MIN_SCHEMA; schema--)
                         send(new Wire.AnimationFeatures(epoch, schema));
@@ -294,8 +313,10 @@ public final class ClientBridge {
                     send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT));
                     // World ticks can announce earlier, while the server is still waiting for protected visuals.
                     // Repeat the additive capability only after the same crypto grant as the ordinary world channel.
-                    if (Minecraft.getInstance().level != null)
+                    if (Minecraft.getInstance().level != null) {
                         send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, dev.expertbridge.api.PlayerImprint.FEATURE));
+                        send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT));
+                    }
                 }
             });
         } catch (java.security.GeneralSecurityException invalid) { pendingVisualCrypto = null; }
@@ -318,6 +339,30 @@ public final class ClientBridge {
             var ready = new Wire.ResourceReady(epoch, namespace, hash, success);
             send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(Wire.encode(ready))));
         } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) { beginVisualCrypto(); }
+    }
+
+    static void sendPhysics(PhysicsWire.Message packet) {
+        if (!active() || visualCrypto == null || packet.epoch() != epoch) return;
+        try {
+            byte[] payload = Wire.encode(new Wire.PhysicsData(PhysicsWire.encode(packet)));
+            send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(payload)));
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+            beginVisualCrypto();
+        }
+    }
+
+    static void reportCatalog(String namespace, String hash, boolean ready, int definitions) {
+        if (!active() || visualCrypto == null || !catalogNegotiated) return;
+        if (Boolean.getBoolean("expertbridge.lab"))
+            LogUtils.getLogger().info("BRIDGE_CATALOG namespace={} hash={} resident={} chunks={} references={} definitions={} diagnostics={}",
+                    namespace, hash, ready, ClientResourceBundle.chunksReceived, ClientResourceBundle.referencesReceived,
+                    definitions, NativeVisualMesh.diagnostics());
+        try {
+            byte[] data = Wire.encode(new Wire.ResourceCatalog(epoch, namespace, hash, ready ? 1 : 2));
+            send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(data)));
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+            beginVisualCrypto();
+        }
     }
 
     public static void refreshResourceInventory() {
@@ -344,6 +389,9 @@ public final class ClientBridge {
             if (!ClientVisuals.receive(visuals.payload())) resyncVisuals();
         } else if (packet instanceof Wire.WorldData world) {
             ClientWorldVisuals.receive(world.payload());
+        } else if (packet instanceof Wire.PhysicsData physics) {
+            try { ClientPhysics.receive(PhysicsWire.decode(physics.payload())); }
+            catch (IllegalArgumentException invalid) { }
         } else if (packet instanceof Wire.VisualBatch batch) {
             for (byte[] frame : batch.frames()) {
                 if (!ClientVisuals.receive(frame)) { resyncVisuals(); break; }
@@ -404,6 +452,7 @@ public final class ClientBridge {
         long now = now();
         ClientAnimations.tick();
         ClientWorldVisuals.tick();
+        ClientPhysics.tick(minecraft);
         ClientCameras.tick();
         ClientSceneMedia.tick();
         ClientActorControl.tick();
@@ -440,7 +489,10 @@ public final class ClientBridge {
     }
 
     private static void hello() {
-        send(new Wire.Hello(Wire.PROTOCOL, ClientBuild.VERSION));
+        // The v1 handshake on released 2.x servers rejects unknown product majors.
+        // Optional v3 services are negotiated independently after the base connection is active.
+        String compatibilityVersion = dev.expertbridge.core.ModVersion.clientHelloVersion(ClientBuild.VERSION);
+        send(new Wire.Hello(Wire.PROTOCOL, compatibilityVersion));
     }
 
     private static String trustKey() {
@@ -448,12 +500,14 @@ public final class ClientBridge {
     }
 
     private static void resetVisuals(long epoch) {
+        catalogNegotiated = false;
         visualAnnounced = false;
         visualCrypto = null;
         pendingVisualCrypto = null;
         ClientVisuals.reset(epoch);
         ClientAnimations.reset(epoch);
         ClientWorldVisuals.reset(epoch);
+        ClientPhysics.reset();
         ClientCameras.reset();
         ClientSceneMedia.reset();
         ClientNoticeDisplay.reset();

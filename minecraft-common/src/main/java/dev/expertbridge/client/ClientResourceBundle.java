@@ -1,5 +1,8 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.ActionId;
+import dev.expertbridge.api.VisualMesh;
+import dev.expertbridge.api.Visuals;
 import dev.expertbridge.core.*;
 import java.io.*;
 import java.util.*;
@@ -12,19 +15,36 @@ final class ClientResourceBundle {
         Pending(VisualWire.ResourceChunk c) { hash=c.sha256(); data=new byte[c.totalBytes()]; count=c.count(); }
     }
     private static final Map<String, Pending> pending = new HashMap<>();
+    private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
     private static final java.util.concurrent.ExecutorService worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2), r -> {
         var thread = new Thread(r, "ExpertBridge bundle unpack"); thread.setDaemon(true); return thread;
     });
     private static volatile long generation;
     static long chunksReceived, referencesReceived;
     private ClientResourceBundle() {}
-    static void clear() { pending.clear(); generation++; ClientResourcePacks.clear(); ClientPcmBank.clear(); }
+    static void clear() {
+        pending.clear();
+        residentDefinitions.clear();
+        generation++;
+        ClientResourcePacks.clear();
+        ClientPcmBank.clear();
+    }
+
+    static Visuals.PreparedMeshAsset residentDefinition(ActionId id) {
+        String key = id.value();
+        int separator = key.indexOf(':');
+        if (separator <= 0) return null;
+        var catalog = residentDefinitions.get(key.substring(0, separator));
+        return catalog == null ? null : catalog.get(id);
+    }
     static boolean accept(VisualWire.Operation operation, long epoch) {
         try {
             if (operation instanceof VisualWire.ResourceReference ref) {
                 referencesReceived++;
+                ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
                 var data = MeshCacheClient.getBytes(ref.sha256());
-                if (data.isEmpty()) { ClientBridge.resourceReady(ref.namespace(), ref.sha256(), false); return false; }
+                if (data.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
+                ClientResourcePacks.progress(ref.namespace(), ref.sha256());
                 return install(ref.namespace(), ref.sha256(), data.get(), epoch);
             }
             if (operation instanceof VisualWire.ResourceChunk c) {
@@ -37,7 +57,13 @@ final class ClientResourceBundle {
                     p = new Pending(c); pending.put(c.namespace(), p);
                 }
                 if (!p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
-                System.arraycopy(c.bytes(), 0, p.data, c.index() * 16384, c.bytes().length);
+                byte[] bytes = c.bytes();
+                int offset = c.index() * 16384;
+                System.arraycopy(bytes, 0, p.data, offset, bytes.length);
+                if (c.index() == 0)
+                    ClientResourcePacks.startLoading(c.namespace(), c.sha256(), "download", bytes.length, p.data.length);
+                else ClientResourcePacks.showLoading(c.namespace(), c.sha256(), "download", offset + bytes.length, p.data.length);
+                ClientResourcePacks.progress(c.namespace(), c.sha256());
                 if (++p.next == p.count) {
                     pending.remove(c.namespace());
                     return install(c.namespace(), c.sha256(), p.data, epoch);
@@ -48,13 +74,17 @@ final class ClientResourceBundle {
     }
     private static boolean install(String namespace, String hash, byte[] data, long epoch) {
         final long session = generation;
+        ClientResourcePacks.showLoading(namespace, hash, "verify", 0, -1);
         try { worker.execute(() -> unpack(namespace, hash, data, epoch, session)); return true; }
-        catch (java.util.concurrent.RejectedExecutionException busy) { ClientBridge.resourceReady(namespace, hash, false); return false; }
+        catch (java.util.concurrent.RejectedExecutionException busy) { failed(namespace, hash, session); return false; }
     }
     private static void unpack(String namespace, String hash, byte[] data, long epoch, long session) {
         if (!VisualMeshAssembly.sha256(data).equals(hash) || data.length < 4
                 || data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4) { failed(namespace, hash, session); return; }
-        var meshes = new ArrayList<dev.expertbridge.api.VisualMesh.Asset>();
+        var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
+        var archiveMeshHashes = new HashMap<String, String>();
+        var definitions = new LinkedHashMap<String, byte[]>();
+        byte[] manifest = null;
         long total = 0;
         boolean audioManifest = false;
         var guiEntries = new LinkedHashMap<String, byte[]>();
@@ -72,13 +102,24 @@ final class ClientResourceBundle {
                 if (total > 32L * 1024 * 1024) { failed(namespace, hash, session); return; }
                 if (entry.getName().startsWith("assets/")) guiEntries.put(entry.getName(), encoded);
                 if (entry.getName().startsWith("media/")) mediaEntries.put(entry.getName(), encoded);
-                if (!entry.getName().startsWith("mesh/") || !entry.getName().endsWith(".mesh")) continue;
-                if (encoded.length > dev.expertbridge.api.VisualMesh.MAX_ENCODED_BYTES) { failed(namespace, hash, session); return; }
-                meshes.add(VisualMeshCodec.decode(encoded));
+                String path = entry.getName();
+                if (path.equals("manifest.tsv")) manifest = encoded;
+                if (path.startsWith("asset/") && path.endsWith(".asset")) definitions.put(path, encoded);
+                if (!path.startsWith("mesh/") || !path.endsWith(".mesh")) continue;
+                if (encoded.length > VisualMesh.MAX_ENCODED_BYTES) { failed(namespace, hash, session); return; }
+                meshes.put(path, VisualMeshCodec.decode(encoded));
+                archiveMeshHashes.put(path, VisualMeshAssembly.sha256(encoded));
             }
             if (entries == 0) { failed(namespace, hash, session); return; }
         } catch (IOException | IllegalArgumentException bad) { failed(namespace, hash, session); return; }
         if (session != generation) return;
+        Map<ActionId, Visuals.PreparedMeshAsset> preparedDefinitions = new LinkedHashMap<>();
+        try {
+            var checked = VisualCatalogArchive.validate(namespace, manifest, definitions,
+                    (path, meshHash) -> meshHash.equals(archiveMeshHashes.get(path)) ? meshes.get(path) : null);
+            for (var definition : checked) preparedDefinitions.put(definition.definition().id(), definition);
+        } catch (IllegalArgumentException invalid) { failed(namespace, hash, session); return; }
+        var preparedMeshes = List.copyOf(meshes.values());
         final Map<net.minecraft.resources.Identifier, byte[]> guiPrepared;
         try { guiPrepared = ClientResourcePacks.prepare(namespace, guiEntries); }
         catch (RuntimeException invalid) { failed(namespace, hash, session); return; }
@@ -88,7 +129,7 @@ final class ClientResourceBundle {
         var audioPrepared = ClientAudioBank.prepare(namespace, data);
         if (audioManifest && audioPrepared == null) { failed(namespace, hash, session); return; }
         MeshCacheClient.putBytes(data);
-        for (var mesh : meshes) {
+        for (var mesh : preparedMeshes) {
             MeshCacheClient.put(mesh);
             var scoped = new dev.expertbridge.api.VisualMesh.Asset(VisualMeshAssembly.scopedMesh(mesh), mesh.parts(), mesh.texture());
             MeshCacheClient.put(scoped);
@@ -96,20 +137,36 @@ final class ClientResourceBundle {
         net.minecraft.client.Minecraft.getInstance().execute(() -> {
             if (session != generation) return;
             try { ClientPcmBank.install(namespace, hash, mediaPrepared); }
-            catch(RuntimeException invalid) { ClientBridge.resourceReady(namespace,hash,false); return; }
+            catch(RuntimeException invalid) { failed(namespace, hash, session); return; }
             var audio = audioPrepared == null ? null : ClientAudioBank.install(audioPrepared);
-            if (audioPrepared != null && audio == null) { ClientBridge.resourceReady(namespace, hash, false); return; }
+            if (audioPrepared != null && audio == null) { failed(namespace, hash, session); return; }
             if (audio != null) ClientBridge.send(new Wire.AudioBankReady(epoch, audio, true));
-            ClientResourcePacks.install(namespace, guiPrepared).whenCompleteAsync((unused, failure) -> {
+            ClientResourcePacks.install(namespace, hash, guiPrepared).whenCompleteAsync((unused, failure) -> {
                 if (session != generation) return;
                 ClientBridge.resourceReady(namespace, hash, failure == null);
-                if (failure == null) ClientBridge.refreshResourceInventory();
+                if (failure == null) {
+                    ClientBridge.refreshResourceInventory();
+                    residentDefinitions.remove(namespace);
+                    NativeVisualMesh.warmCatalog(namespace, preparedMeshes,
+                            (done, totalMeshes) -> ClientResourcePacks.showLoading(namespace, hash, "prepare", done, totalMeshes))
+                            .whenComplete((ignored, warmupFailure) -> {
+                        if (session != generation) return;
+                        if (warmupFailure == null && !preparedDefinitions.isEmpty())
+                            residentDefinitions.put(namespace, Map.copyOf(preparedDefinitions));
+                        ClientBridge.reportCatalog(namespace, hash, warmupFailure == null, preparedDefinitions.size());
+                        ClientResourcePacks.finishLoading(namespace, hash);
+                    });
+                } else ClientResourcePacks.finishLoading(namespace, hash);
             }, net.minecraft.client.Minecraft.getInstance());
         });
     }
     private static void failed(String namespace, String hash, long session) {
         net.minecraft.client.Minecraft.getInstance().execute(() -> {
-            if (session == generation) ClientBridge.resourceReady(namespace, hash, false);
+            if (session == generation) {
+                ClientResourcePacks.finishPlan(namespace, hash);
+                ClientResourcePacks.finishLoading(namespace, hash);
+                ClientBridge.resourceReady(namespace, hash, false);
+            }
         });
     }
 }

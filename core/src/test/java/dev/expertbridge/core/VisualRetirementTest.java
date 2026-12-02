@@ -97,7 +97,7 @@ class VisualRetirementTest {
             assertTrue(replicas.get(spectator).instances().containsKey(stationary));
         }
         assertEquals(1,clears.get(spectator));
-        assertTrue(clears.get(actor)<=5,"Clear is amortized, never tied to individual bones or clips");
+        assertEquals(1, clears.get(actor), "Free space lets new clips preserve ready and queued work");
     }
 
     @Test void reusingAMeshNameReloadsOnlyItsOriginalViewerWithTheNewGeometry() {
@@ -126,6 +126,61 @@ class VisualRetirementTest {
         assertFalse(replicas.get(viewer).instances().containsKey(instance));
         assertEquals(1,clears.get(other));
         assertEquals(2,clears.get(viewer));
+    }
+
+    @Test void negotiatedRetirementReusesNamesWithoutClearingAnUnrelatedPreparedRig() {
+        UUID viewer = join(Visuals.DEFINITION_RETIREMENT_VERSION);
+        var fixed = mesh("pinned", .9f);
+        var active = rig("pinned", fixed);
+        var replaced = mesh("reused", .6f);
+        var rolling = rig("reused", replaced);
+        for (var mesh : List.of(fixed, replaced)) server.registerMesh(mesh);
+        for (var asset : List.of(active, rolling)) {
+            server.register(asset);
+            assertTrue(server.prepare(viewer, asset.id()));
+        }
+        tick();
+        UUID held = UUID.randomUUID(), changed = UUID.randomUUID();
+        assertTrue(server.put(viewer, visible(held, active, 1)));
+        assertTrue(server.put(viewer, visible(changed, rolling, 1)));
+        tick();
+        server.unregisterMesh(replaced.id());
+        var replacement = mesh("reused", 1.4f);
+        server.registerMesh(replacement);
+        server.register(rolling);
+        assertTrue(server.prepare(viewer, rolling.id()));
+        assertTrue(server.put(viewer, visible(changed, rolling, 2)));
+        tick();
+
+        assertEquals(1, clears.get(viewer));
+        assertTrue(server.ready(viewer, active.id()));
+        assertEquals(replacement, replicas.get(viewer).meshes().get(replacement.id()));
+        assertEquals(1L, replicas.get(viewer).instances().get(held).generation());
+        assertEquals(2L, replicas.get(viewer).instances().get(changed).generation());
+    }
+
+    @Test void capacityPressureReleasesOnlyUnpinnedDefinitionsWithoutResendingTheLiveSet() {
+        UUID viewer = join(Visuals.DEFINITION_RETIREMENT_VERSION);
+        var fixed = mesh("keep", 1f);
+        var retained = rig("keep", fixed);
+        server.registerMesh(fixed);
+        server.register(retained);
+        assertTrue(server.prepareProfileAsset(viewer, 1, retained.id(), server.definitionDigest(retained.id()).orElseThrow()));
+        assertTrue(server.pinProfileAsset(viewer, 1, retained.id()));
+        tick();
+        for (int i = 0; i < VisualMeshAssembly.MAX_ASSETS + 5; i++) {
+            var next = mesh("pressure_" + i, 1f);
+            var temporary = rig("pressure_" + i, next);
+            server.registerMesh(next);
+            server.register(temporary);
+            assertTrue(server.prepare(viewer, temporary.id()));
+            tick();
+            assertTrue(server.ready(viewer, temporary.id()));
+            assertTrue(server.ready(viewer, retained.id()));
+        }
+        assertEquals(1, clears.get(viewer));
+        assertEquals(VisualMeshAssembly.MAX_ASSETS, replicas.get(viewer).meshes().size());
+        assertEquals(fixed, replicas.get(viewer).meshes().get(fixed.id()));
     }
 
     @Test void delayedProtectedDispatchCannotConsumeTheFirstChunkOfANewerSnapshot() {

@@ -21,7 +21,10 @@ class VisualResourceReadinessTest {
         service.negotiate(viewer, 17, 7);
     }
     private List<VisualWire.Frame> frames() {
-        return bytes.stream().map(b -> VisualWire.decode(((Wire.VisualData) Wire.decode(b)).payload())).toList();
+        return bytes.stream().map(Wire::decode).flatMap(packet -> {
+            if (packet instanceof Wire.VisualBatch batch) return batch.frames().stream();
+            return java.util.stream.Stream.of(((Wire.VisualData) packet).payload());
+        }).map(VisualWire::decode).toList();
     }
     private VisualWire.Prepare drain(VisualReplica replica) {
         VisualWire.Prepare result = null;
@@ -75,6 +78,45 @@ class VisualResourceReadinessTest {
         service.remove(viewer, id); drainWithoutPrepare(replica);
         assertNull(replica.surface(id, "surface"));
         assertFalse(service.surfaceAt(viewer, surface, 0));
+    }
+
+    @Test void profileReleaseIsReferenceCountedAndCannotRetireAnotherEpochOrAnExplicitPreparation() {
+        install();
+        service.negotiate(viewer, 17, Visuals.PREPARE_RELEASE_VERSION);
+        var id = asset().id();
+        var hash = service.definitionDigest(id).orElseThrow();
+        assertTrue(service.prepareProfileAsset(viewer, 17, id, hash));
+        assertTrue(service.pinProfileAsset(viewer, 17, id));
+        assertTrue(service.pinProfileAsset(viewer, 17, id));
+        assertFalse(service.pinProfileAsset(viewer, 18, id));
+        var replica = new VisualReplica();
+        replica.reset(17);
+        var first = drain(replica);
+        service.unpinProfileAsset(viewer, 18, id);
+        service.unpinProfileAsset(viewer, 17, id);
+        drainWithoutPrepare(replica);
+        assertEquals(first, replica.preparations().get(id));
+
+        service.unpinProfileAsset(viewer, 17, id);
+        // A brief reacquisition cancelled before dispatch must leave the older pending release intact.
+        assertTrue(service.prepareProfileAsset(viewer, 17, id, hash));
+        assertTrue(service.pinProfileAsset(viewer, 17, id));
+        service.unpinProfileAsset(viewer, 17, id);
+        drainWithoutPrepare(replica);
+        assertFalse(replica.preparations().containsKey(id));
+
+        assertTrue(service.prepareProfileAsset(viewer, 17, id, hash));
+        assertTrue(service.pinProfileAsset(viewer, 17, id));
+        assertTrue(service.prepare(viewer, id));
+        var next = drain(replica);
+        assertTrue(next.request() > first.request());
+        service.unpinProfileAsset(viewer, 17, id);
+        drainWithoutPrepare(replica);
+        assertEquals(next, replica.preparations().get(id));
+        var delayed = new VisualWire.Frame(17, replica.sequence() + 1, now.get(),
+                new VisualWire.Unprepare(id, first.request()));
+        assertTrue(replica.accept(delayed, now.get()));
+        assertEquals(next, replica.preparations().get(id));
     }
     private void drainWithoutPrepare(VisualReplica replica) {
         for (int pass=0; pass<5; pass++) { service.tick();

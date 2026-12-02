@@ -20,11 +20,17 @@ public final class VisualReplica {
     public Material material(UUID instance, String node) { return materials.getOrDefault(instance, Map.of()).get(node); }
     public Presentation presentation(UUID id) { return presentations.get(id); }
     private final Map<ActionId, VisualMesh.Asset> meshes = new LinkedHashMap<>();
+    private final Map<ActionId, String> meshHashes = new HashMap<>();
+    private final Map<ActionId, Integer> meshSizes = new HashMap<>();
     private java.util.function.Function<String, Optional<VisualMesh.Asset>> cacheLookup = h -> Optional.empty();
     private java.util.function.Consumer<VisualMesh.Asset> cacheStore = m -> {};
+    private java.util.function.Function<ActionId, PreparedMeshAsset> preparedCatalog = id -> null;
     public void meshCache(java.util.function.Function<String, Optional<VisualMesh.Asset>> lookup,
                           java.util.function.Consumer<VisualMesh.Asset> store) {
         cacheLookup = Objects.requireNonNull(lookup); cacheStore = Objects.requireNonNull(store);
+    }
+    public void preparedCatalog(java.util.function.Function<ActionId, PreparedMeshAsset> lookup) {
+        preparedCatalog = Objects.requireNonNull(lookup);
     }
     private final VisualMeshAssembly assembly = new VisualMeshAssembly();
     private int meshBytes;
@@ -57,6 +63,8 @@ public final class VisualReplica {
         leaseDeadlines.clear();
         expiredInstances.clear();
         meshes.clear();
+        meshHashes.clear();
+        meshSizes.clear();
         meshBytes = 0;
         drawableParts = 0;
         assembly.clear();
@@ -104,6 +112,17 @@ public final class VisualReplica {
 
     public boolean synchronizedState() {
         return synchronizedState;
+    }
+
+    private boolean checkPreparation(Asset definition, String hash) {
+        var prepared = preparedCatalog.apply(definition.id());
+        if (prepared != null && prepared.definition() == definition && prepared.definitionHash().equals(hash)
+                && prepared.meshHash().equals(meshHashes.get(prepared.mesh().id()))) {
+            return definition.parts().stream().flatMap(part -> part.models().stream())
+                    .allMatch(model -> model.item().equals(prepared.mesh().id().value())
+                            || model.item().length() > 128 || !meshHashes.containsKey(new ActionId(model.item())));
+        }
+        return hash.equals(VisualResourceHash.hash(definition, meshHashes::get));
     }
 
     /** Removes expired instance state, including all dependent animation/surface/held state.
@@ -219,7 +238,10 @@ public final class VisualReplica {
             if (previous != null && !previous.equals(cached.get())) return invalidate();
             if (previous == null) {
                 if (meshes.size() >= VisualMeshAssembly.MAX_ASSETS || meshBytes + encoded.length > VisualMeshAssembly.MAX_RESIDENT_BYTES) return invalidate();
-                meshes.put(ref.id(), cached.get()); meshBytes += encoded.length;
+                meshes.put(ref.id(), cached.get());
+                meshHashes.put(ref.id(), ref.sha256());
+                meshSizes.put(ref.id(), encoded.length);
+                meshBytes += encoded.length;
             }
         } else if (operation instanceof VisualWire.MeshChunk c) {
             try {
@@ -233,6 +255,8 @@ public final class VisualReplica {
                                 || meshBytes + size > VisualMeshAssembly.MAX_RESIDENT_BYTES)
                             return invalidate();
                         meshes.put(completed.id(), completed);
+                        meshHashes.put(completed.id(), c.sha256());
+                        meshSizes.put(completed.id(), size);
                         meshBytes += size;
                         cacheStore.accept(completed);
                     }
@@ -262,10 +286,26 @@ public final class VisualReplica {
             presentations.put(instance.id(), p.presentation());
         } else if (operation instanceof VisualWire.Prepare p) {
             var definition = assets.get(p.asset());
-            if (definition == null || !p.hash().equals(VisualResourceHash.hash(definition,
-                    id -> meshes.containsKey(id) ? VisualMeshAssembly.sha256(VisualMeshCodec.encode(meshes.get(id))) : null)))
+            if (definition == null || !checkPreparation(definition, p.hash()))
                 return invalidate();
             preparations.put(p.asset(), p);
+        } else if (operation instanceof VisualWire.Unprepare p) {
+            preparations.computeIfPresent(p.asset(), (asset, request) -> request.request() == p.request() ? null : request);
+        } else if (operation instanceof VisualWire.ForgetAsset p) {
+            var removed = new HashSet<UUID>();
+            for (var instance : List.copyOf(instances.values()))
+                if (instance.asset().equals(p.asset())) expireInstance(instance.id(), removed);
+            preparations.remove(p.asset());
+            assets.remove(p.asset());
+        } else if (operation instanceof VisualWire.ForgetMesh p) {
+            boolean referenced = assets.values().stream().flatMap(asset -> asset.parts().stream())
+                    .flatMap(part -> part.models().stream()).anyMatch(model -> model.item().equals(p.mesh().value()));
+            if (referenced) return invalidate();
+            assembly.forget(p.mesh());
+            meshes.remove(p.mesh());
+            meshHashes.remove(p.mesh());
+            Integer bytes = meshSizes.remove(p.mesh());
+            if (bytes != null) meshBytes -= bytes;
         } else if (operation instanceof VisualWire.SurfaceMotion p) {
             var instance = instances.get(p.surface().instance());
             if (instance == null || p.startedMillis() > frame.sentMillis()
@@ -290,7 +330,9 @@ public final class VisualReplica {
             // prevents existing instances silently changing shape under the renderer.
             var old = assets.get(p.asset().id());
             if (old != null && !old.equals(p.asset())) return invalidate();
-            assets.put(p.asset().id(), p.asset());
+            var prepared = preparedCatalog.apply(p.asset().id());
+            assets.put(p.asset().id(), prepared != null && prepared.definition().equals(p.asset())
+                    ? prepared.definition() : p.asset());
         } else if (operation instanceof VisualWire.Put p) {
             var value = p.instance();
             var asset = assets.get(value.asset());
@@ -327,7 +369,7 @@ public final class VisualReplica {
             if (previous == null
                     || value.generation() > generation
                     || !previous.asset().equals(value.asset())
-                    || !previous.attachment().equals(value.attachment())) {
+                    || !previous.attachment().sameSource(value.attachment())) {
                 materials.remove(value.id());
                 tints.remove(value.id());
                 presentations.remove(value.id());
