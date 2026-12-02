@@ -19,7 +19,7 @@ TOOLS = {'build.ps1', 'capture-client.py', 'launch-client.py', 'platform_test.py
          'no_mod_test.py', 'prototype_test.py', 'chat_probe.cjs', 'protocol_load.cjs',
          'install_protocol_lab.py', 'requirements-test.txt', 'fetch-dependencies.py',
          'dependencies.json', 'fetch_spigot.py', 'fetch_velocity.py', 'package.py',
-         'release_sources.py'}
+         'release_sources.py', 'launcher_integrity.py', 'launcher-sha256.json'}
 
 
 def sha(path):
