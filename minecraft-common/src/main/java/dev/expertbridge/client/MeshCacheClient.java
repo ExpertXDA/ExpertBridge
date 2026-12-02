@@ -7,8 +7,10 @@ import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.VisualMeshCodec;
 import java.io.IOException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +33,7 @@ final class MeshCacheClient {
         byte[] copyForWorker() { return data.clone(); }
     }
     private static final AvatarAssetCache<Entry> resident = new AvatarAssetCache<>(900, 48 * 1024 * 1024);
+    private static final Set<String> residentBundles = new HashSet<>();
     private static final ExecutorService io = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(124), task -> {
                 var thread = new Thread(task, "ExpertBridge resource cache");
@@ -108,6 +111,7 @@ final class MeshCacheClient {
         generation++;
         warmed = false;
         resident.clear();
+        residentBundles.clear();
     }
 
     static void clearInventory(String origin) {
@@ -116,6 +120,7 @@ final class MeshCacheClient {
             generation++;
             warmed = true;
             resident.clear();
+            residentBundles.clear();
         }
         disk.thenAccept(cache -> submit(() -> {
             if (cache != null) {
@@ -146,10 +151,8 @@ final class MeshCacheClient {
 
     private static synchronized List<String> snapshot(long session) {
         if (session != generation) return List.of();
-        return resident.keys().stream().map(hash -> java.util.Map.entry(hash, resident.get(hash)))
-                .sorted(Comparator.<java.util.Map.Entry<String, Entry>>comparingInt(item ->
-                        archive(item.getValue().data()) ? 0 : 1).thenComparing(java.util.Map.Entry::getKey))
-                .map(java.util.Map.Entry::getKey).toList();
+        return resident.keys().stream().sorted(Comparator.<String>comparingInt(hash ->
+                residentBundles.contains(hash) ? 0 : 1).thenComparing(Comparator.naturalOrder())).toList();
     }
 
     private static void persist(String origin, Entry entry) {
@@ -170,7 +173,10 @@ final class MeshCacheClient {
                 if (cache == null) return;
                 var evicted = cache.putScopedBytes(origin, data);
                 synchronized (MeshCacheClient.class) {
-                    if (session == generation) evicted.forEach(resident::remove);
+                    if (session == generation) evicted.forEach(hashToRemove -> {
+                        resident.remove(hashToRemove);
+                        residentBundles.remove(hashToRemove);
+                    });
                 }
             } catch (IOException failure) {
                 // The in-memory entry can still serve this session.
@@ -188,7 +194,14 @@ final class MeshCacheClient {
             for (var part : entry.mesh().parts())
                 weight += part.vertices().size() * 32L + part.triangles().size() * 32L;
         }
-        resident.put(hash, entry, (int) Math.min(Integer.MAX_VALUE, weight), ignored -> false, ignored -> {});
+        int size = (int) Math.min(Integer.MAX_VALUE, weight);
+        // Meshes decoded from an archive can be reconstructed from it. Keep verified archives
+        // ahead of those derived records, including between advertisement and server replay.
+        boolean retained = resident.put(hash, entry, size, residentBundles::contains, residentBundles::remove);
+        if (entry.mesh() == null) {
+            if (!retained) retained = resident.put(hash, entry, size, ignored -> false, residentBundles::remove);
+            if (retained) residentBundles.add(hash);
+        }
     }
 
     private static boolean archive(byte[] data) {
