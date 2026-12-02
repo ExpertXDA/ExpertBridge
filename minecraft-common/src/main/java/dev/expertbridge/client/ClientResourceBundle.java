@@ -6,12 +6,14 @@ import dev.expertbridge.api.Visuals;
 import dev.expertbridge.core.*;
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 import java.util.zip.ZipInputStream;
 
 /** Bounded authenticated resource stream. Archives and their entries never touch disk in plaintext. */
 final class ClientResourceBundle {
-    // The protocol permits at most eight concurrently installed namespaces of up to 8 MiB each.
-    private static final long MAX_REFERENCED_BYTES_PER_SESSION = 64L * 1024 * 1024;
+    private static final int MAX_REFERENCED_INSTALLS = 8;
+    private static final int MAX_DOWNLOADED_INSTALLS = 3;
+    private static final long MAX_REFERENCED_BYTES_PER_SESSION = MAX_REFERENCED_INSTALLS * 8L * 1024 * 1024;
     private static final long ASSEMBLY_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     private static final class Pending {
         final String hash, scope; final byte[] data; final int count; int next;
@@ -31,7 +33,13 @@ final class ClientResourceBundle {
     private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
     private static final Set<Installing> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
-    private static final java.util.concurrent.ExecutorService worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2), r -> {
+    // A cache reference holds an existing entry until the single unpack worker clones it.
+    // Downloaded archives hold fresh buffers and keep their previous admission limit.
+    private static final Semaphore referencedInstalls = new Semaphore(MAX_REFERENCED_INSTALLS);
+    private static final Semaphore downloadedInstalls = new Semaphore(MAX_DOWNLOADED_INSTALLS);
+    private static final java.util.concurrent.ExecutorService worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0,
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(MAX_REFERENCED_INSTALLS + MAX_DOWNLOADED_INSTALLS), r -> {
         var thread = new Thread(r, "ExpertBridge bundle unpack"); thread.setDaemon(true); return thread;
     });
     private static volatile long generation;
@@ -62,6 +70,9 @@ final class ClientResourceBundle {
                 if (acknowledgeInstalled(ref.namespace(), ref.sha256(), epoch, true)) return true;
                 ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
                 var handle = MeshCacheClient.getBytesHandle(scope, ref.sha256());
+                if (Boolean.getBoolean("expertbridge.lab"))
+                    com.mojang.logging.LogUtils.getLogger().info("BRIDGE_CACHE_REFERENCE namespace={} hash={} hit={}",
+                            ref.namespace(), ref.sha256(), handle.isPresent());
                 if (handle.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
                 return installCached(ref.namespace(), ref.sha256(), handle.get(), epoch, scope);
             }
@@ -122,25 +133,38 @@ final class ClientResourceBundle {
         final long session = generation;
         var key = new Installing(scope, namespace, hash, session);
         if (!installing.add(key)) return true;
-        if (referenceBytes > 0 && !reserveReferenceBytes(session, referenceBytes)) {
+        boolean reference = referenceBytes > 0;
+        var slots = reference ? referencedInstalls : downloadedInstalls;
+        if (!slots.tryAcquire()) {
             installing.remove(key);
+            failed(namespace, hash, session);
+            return false;
+        }
+        if (reference && !reserveReferenceBytes(session, referenceBytes)) {
+            slots.release();
+            installing.remove(key);
+            failed(namespace, hash, session);
+            return false;
+        }
+        try {
+            worker.execute(() -> {
+                try {
+                    if (session == generation) task.accept(session);
+                } finally {
+                    installing.remove(key);
+                    slots.release();
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            installing.remove(key);
+            slots.release();
+            if (reference) releaseReferenceBytes(session, referenceBytes);
             failed(namespace, hash, session);
             return false;
         }
         installed.remove(namespace);
         ClientResourcePacks.showLoading(namespace, hash, "verify", 0, -1);
-        try {
-            worker.execute(() -> {
-                try { task.accept(session); }
-                finally { installing.remove(key); }
-            });
-            return true;
-        } catch (java.util.concurrent.RejectedExecutionException busy) {
-            installing.remove(key);
-            if (referenceBytes > 0) releaseReferenceBytes(session, referenceBytes);
-            failed(namespace, hash, session);
-            return false;
-        }
+        return true;
     }
     private static synchronized boolean reserveReferenceBytes(long session, int bytes) {
         if (session != generation || referencedBytes > MAX_REFERENCED_BYTES_PER_SESSION - bytes) return false;
