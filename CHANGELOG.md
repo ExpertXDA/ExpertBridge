@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.23
+
+- Reserves separate, bounded unpack slots for cached bundle references and downloaded archives.
+
 ## 3.0.0-dev.22
 
 - Restores server audio readiness when an already installed bundle is offered again, including after a mixed warm resource reload.
