@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.25
+
+- Resynchronizes scene meshes without invalidating verified bundle references in the same trust scope.
+
 ## 3.0.0-dev.24
 
 - Retains verified resource archives ahead of derived mesh entries under the existing client cache budget.
