@@ -10,6 +10,9 @@ public final class ServerWorldVisuals implements WorldVisuals {
     private static final int MAX_PROGRAMS = 256, MAX_PROGRAM_BYTES = 32 * 1024 * 1024;
     private static final int BYTES_PER_SECOND = 2 * 1024 * 1024;
     private static final long CLOCK_INTERVAL_TICK_MILLIS = 100;
+    private static final int RECOVERIES_PER_SECOND = BYTES_PER_SECOND / MAX_FRAME_BYTES;
+    // Includes the largest logical payload plus conservative metadata room for every fragment.
+    private static final int RECOVERY_RESERVE_BYTES = MAX_FRAME_BYTES + WorldWire.MAX_CHUNKS * 256;
     public record Result(UUID viewer, long ticket, UUID scope, long generation, long frameTick,
                          ActionId program, String hash, boolean accepted, String reason) {}
     private record Definition(Program program, String hash, byte[] bytes) {}
@@ -21,14 +24,16 @@ public final class ServerWorldVisuals implements WorldVisuals {
         LiveState(State state, long now, long ticks) { this.state=state; sampledMillis=now; sampledTicks=ticks; }
     }
     private static final class Viewer {
-        long epoch, sequence, ticket, window, receivedSequence, lastLease;
+        long epoch, sequence, ticket, window, recoveryWindow, receivedSequence, lastLease;
         long lastClock = -1;
         AsyncFlight flight; WorldWire.Feedback earlyFeedback; boolean failed, lastSentWasClock; ProtectedDispatch.Retirement retirement;
         final IdentityHashMap<List<WorldWire.Message>,Integer> offsets=new IdentityHashMap<>();
         final Map<Long,CommitScope> commits=new HashMap<>();
         final IdentityHashMap<List<WorldWire.Message>,Map<UUID,Object>> leaseOwners=new IdentityHashMap<>();
-        int bytes;
+        int bytes, recoveryRequests;
         boolean firstPerson = true, playerImprints, programRetirement;
+        final Set<UUID> recoveryScopes = new HashSet<>();
+        final Map<UUID,Long> pendingRecoveries = new HashMap<>();
         final Set<ActionId> prepared = new HashSet<>();
         final Map<ActionId,String> ready = new HashMap<>();
         final Map<ActionId,String> offeredPrograms = new HashMap<>();
@@ -82,7 +87,7 @@ public final class ServerWorldVisuals implements WorldVisuals {
         }
         if (!NATIVE_FORMAT.equals(nativeFormat)) return;
         Viewer previous=viewers.get(viewer);
-        var next=new Viewer(); next.epoch=epoch; next.window=clock.getAsLong();
+        var next=new Viewer(); next.epoch=epoch; next.window=clock.getAsLong();next.recoveryWindow=next.window;
         if(viewers.get(viewer)!=previous)return;
         if(dispatch!=null){next.retirement=dispatch.captureRetirement(viewer,epoch);if(viewers.get(viewer)!=previous)return;}
         if(previous!=null&&previous.epoch==epoch) {
@@ -251,13 +256,13 @@ public final class ServerWorldVisuals implements WorldVisuals {
     }
     @Override public void stop(UUID viewer, UUID instance) {
         thread(); var v=viewers.get(viewer); if(v==null)return;
-        v.states.remove(instance); v.deadlines.remove(instance); v.pending.remove("state/"+instance);
+        v.states.remove(instance); v.deadlines.remove(instance); v.pending.remove("state/"+instance);v.pendingRecoveries.remove(instance);
         cancelQueued(v,instance);
         send(viewer,v,new WorldWire.Stop(instance));
     }
     @Override public void clear(UUID viewer, UUID scope) {
         thread(); var v=viewers.get(viewer); if(v==null)return;
-        v.scopes.remove(scope);v.deadlines.remove(scope);
+        v.scopes.remove(scope);v.deadlines.remove(scope);v.pendingRecoveries.remove(scope);
         cancelQueued(v,scope);
         send(viewer,v,new WorldWire.Clear(scope));
     }
@@ -305,16 +310,32 @@ public final class ServerWorldVisuals implements WorldVisuals {
     public boolean requestScope(UUID viewer,UUID id) {
         thread();var v=viewers.get(viewer);if(v==null)return false;
         var snapshot=v.scopes.get(id);
-        if(snapshot!=null)return submit(viewer,new Frame(snapshot.scope(),snapshot.generation(),snapshot.tick(),
-                snapshot.dimension(),true,List.of(),snapshot.displays(),List.of(),snapshot.leaseMillis()));
         var live=v.states.get(id);
-        if(live!=null) {
+        if(snapshot==null&&live==null)return false;
+        var pending=v.pendingRecoveries.get(id);
+        if(pending!=null&&v.delivery.containsKey(pending))return true;
+        v.pendingRecoveries.remove(id);
+        if(!admitRecovery(viewer,v,id))return false;
+        boolean accepted;
+        if(snapshot!=null)accepted=submit(viewer,new Frame(snapshot.scope(),snapshot.generation(),snapshot.tick(),
+                snapshot.dimension(),true,List.of(),snapshot.displays(),List.of(),snapshot.leaseMillis()));
+        else {
             var state=live.state;v.states.remove(id);
-            return state(viewer,new State(state.instance(),state.generation(),state.program(),state.dimension(),
+            accepted=state(viewer,new State(state.instance(),state.generation(),state.program(),state.dimension(),
                     state.anchor(),state.rotation(),elapsed(live,clock.getAsLong(),currentTicks(viewer)),state.rate(),state.clock(),
                     state.seed(),state.parameters(),state.leaseMillis(),state.attachment()));
         }
-        return false;
+        if(accepted)v.pendingRecoveries.put(id,v.ticket);
+        return accepted;
+    }
+    private boolean admitRecovery(UUID viewer,Viewer v,UUID scope) {
+        long now=clock.getAsLong();if(viewers.get(viewer)!=v||v.failed)return false;
+        if(now-v.window>=1000){v.window=now;v.bytes=0;}
+        if(now-v.recoveryWindow>=1000){v.recoveryWindow=now;v.recoveryRequests=0;v.recoveryScopes.clear();}
+        if(v.recoveryRequests>=RECOVERIES_PER_SECOND||v.recoveryScopes.contains(scope)
+                ||v.bytes>BYTES_PER_SECOND-RECOVERY_RESERVE_BYTES||v.pending.size()>=128
+                ||v.delivery.size()>=256||v.canceled.size()>=256){refused++;return false;}
+        v.recoveryRequests++;v.recoveryScopes.add(scope);return true;
     }
     public void receive(UUID viewer, byte[] payload) {
         thread();var v=viewers.get(viewer);if(v==null||!ready(viewer))return;
@@ -323,7 +344,8 @@ public final class ServerWorldVisuals implements WorldVisuals {
         v.receivedSequence=envelope.sequence();
         if(envelope.message() instanceof WorldWire.Camera camera) { v.firstPerson=camera.firstPerson();return; }
         if(envelope.message() instanceof WorldWire.Request request) {
-            if(!requestScope(viewer,request.scope()))for(var listener:List.copyOf(requests))listener.accept(viewer,request.scope());
+            if(v.scopes.containsKey(request.scope())||v.states.containsKey(request.scope()))requestScope(viewer,request.scope());
+            else for(var listener:List.copyOf(requests))listener.accept(viewer,request.scope());
             return;
         }
         if(envelope.message() instanceof WorldWire.Fault fault) {
