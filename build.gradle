@@ -7,7 +7,7 @@ apply from: 'gradle/windows-test-classpath.gradle'
 
 allprojects {
     group = 'dev.expertbridge'
-    version = '3.0.0-dev.25'
+    version = '3.0.0-dev.26'
     repositories { mavenCentral() }
 }
 

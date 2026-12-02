@@ -1,6 +1,6 @@
 # Сборка, проверки и откат
 
-Используй Java 21, Gradle wrapper 9.2.1 из репозитория и Python 3. Размести ERP 1.2.1 в соседнем checkout `ExpertResourcePacks`. Другой путь передаётся параметром `-PerpSource=<каталог>`.
+Используй Java 21, Gradle wrapper 9.2.1 из репозитория и Python 3. Размести ERP 1.2.1 в соседнем checkout `ExpertResourcePacks`. Другой путь передаётся параметром `-PerpSource=<каталог>`. Для сборки со standalone JAR сверь его SHA-256 с инвентарём релиза и передай `-PerpArtifact=<jar>`. Gradle возьмёт API из этого JAR и вложит тот же файл в Fabric-версию.
 
 ```powershell
 python tools/fetch-dependencies.py

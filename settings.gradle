@@ -9,9 +9,16 @@ pluginManagement {
 rootProject.name = 'ExpertBridge'
 include 'api', 'core', 'paper', 'velocity', 'fabric', 'neoforge'
 
-def erpSource = file(providers.gradleProperty('erpSource').getOrElse('../ExpertResourcePacks'))
-includeBuild(erpSource)
-gradle.ext.erpSource = erpSource
+def erpArtifact = providers.gradleProperty('erpArtifact')
+def erpSource = providers.gradleProperty('erpSource')
+if (erpArtifact.isPresent() && erpSource.isPresent()) {
+    throw new GradleException('Specify either -PerpArtifact or -PerpSource')
+}
+gradle.ext.erpArtifact = erpArtifact.map { file(it) }.getOrNull()
+if (!erpArtifact.isPresent()) {
+    gradle.ext.erpSource = file(erpSource.getOrElse('../ExpertResourcePacks'))
+    includeBuild(gradle.ext.erpSource)
+}
 
 def groups = [
     examples: ['example', 'animation-example', 'docs-example', 'status-example', 'ui-example', 'visual-examples']

@@ -1,12 +1,30 @@
 plugins { id 'fabric-loom' }
 base { archivesName='expertbridge' }
 def erpVersion = '1.2.1'
-def erpBuild = gradle.includedBuild('ExpertResourcePacks')
-def erpSource = gradle.ext.erpSource
-def erpMod = files(new File(erpSource, "fabric/build/libs/expertresourcepacks-${erpVersion}-fabric.jar"))
-erpMod.builtBy(erpBuild.task(':fabric:remapJar'))
-def erpApi = files(new File(erpSource, "core/build/libs/core-${erpVersion}.jar"))
-erpApi.builtBy(erpBuild.task(':core:jar'))
+def erpMod
+def erpApi
+if (gradle.ext.erpArtifact == null) {
+    def erpBuild = gradle.includedBuild('ExpertResourcePacks')
+    def erpSource = gradle.ext.erpSource
+    erpMod = files(new File(erpSource, "fabric/build/libs/expertresourcepacks-${erpVersion}-fabric.jar"))
+    erpMod.builtBy(erpBuild.task(':fabric:remapJar'))
+    erpApi = files(new File(erpSource, "core/build/libs/core-${erpVersion}.jar"))
+    erpApi.builtBy(erpBuild.task(':core:jar'))
+} else {
+    def artifact = gradle.ext.erpArtifact
+    if (!artifact.isFile()) throw new GradleException("Missing standalone ERP JAR: ${artifact}")
+    def coreJar = "core-${erpVersion}.jar"
+    def compileApi = tasks.register('extractErpCompileApi', Copy) {
+        from(zipTree(artifact)) {
+            include "META-INF/jars/${coreJar}"
+            eachFile { path = name }
+        }
+        includeEmptyDirs = false
+        into(layout.buildDirectory.dir('erp'))
+    }
+    erpApi = files(layout.buildDirectory.file("erp/${coreJar}")).builtBy(compileApi)
+    erpMod = files(artifact)
+}
 dependencies {
  minecraft 'com.mojang:minecraft:1.21.11'
  mappings loom.officialMojangMappings()

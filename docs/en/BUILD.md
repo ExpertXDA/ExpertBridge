@@ -1,6 +1,6 @@
 # Build, verification and rollback
 
-Use Java 21, the checked-in Gradle 9.2.1 wrapper and Python 3. Place ERP 1.2.1 in the adjacent `ExpertResourcePacks` checkout. You can point Gradle at another directory with `-PerpSource=<path>`.
+Use Java 21, the checked-in Gradle 9.2.1 wrapper and Python 3. Place ERP 1.2.1 in the adjacent `ExpertResourcePacks` checkout. You can point Gradle at another directory with `-PerpSource=<path>`. To build against the standalone ERP JAR, verify its SHA-256 against the release inventory and pass `-PerpArtifact=<jar>`. Gradle uses the ERP API from that JAR and includes the same file in the Fabric release.
 
 ```powershell
 python tools/fetch-dependencies.py
