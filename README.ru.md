@@ -22,4 +22,4 @@ Fabric Bridge включает ERP 1.2.1. Тот же артефакт дост�
 - [Совместимость](docs/ru/COMPATIBILITY.md)
 - [Безопасность](docs/ru/SECURITY.md)
 
-Текущая версия — `3.0.0-dev.21`. Статус см. в [changelog](CHANGELOG.md), условия распространения — в [уведомлениях](docs/NOTICES.md).
+Текущая версия — `3.0.0-dev.22`. Статус см. в [changelog](CHANGELOG.md), условия распространения — в [уведомлениях](docs/NOTICES.md).

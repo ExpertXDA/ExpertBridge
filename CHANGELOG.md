@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.22
+
+- Restores server audio readiness when an already installed bundle is offered again, including after a mixed warm resource reload.
+
 ## 3.0.0-dev.21
 
 - Velocity checks backend frame authentication and player identity before reserving relay queue capacity. Authentication work has a separate per-connection limit.
