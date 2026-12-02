@@ -7,7 +7,7 @@ protocol:
   handshake-timeout-ms: 5000
 client:
   minimum-version: '2.0.0'
-  # Matching development clients are required for the new Lovs preview capabilities.
+  # Recommend the matching Bridge client for the capabilities of this server build.
   recommended-version: '@bridgeRecommendedVersion@'
   notify-updates: true
   missing-client-policy: WARN_AND_FALLBACK

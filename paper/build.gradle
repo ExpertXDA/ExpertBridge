@@ -13,8 +13,7 @@ tasks.named('jar') {
 
 // Only the bundled Paper default is templated; existing server configs are untouched.
 // A dedicated token avoids evaluating unrelated ${...} or other YAML placeholders.
-// 2.0.3 is server-only; recommend the client release that is already available.
-def recommendedClientVersion = '2.0.1'
+def recommendedClientVersion = project.version.toString()
 tasks.named('processResources', org.gradle.language.jvm.tasks.ProcessResources) {
     inputs.property('recommendedBridgeVersion', recommendedClientVersion)
     filesMatching('config.yml') {
