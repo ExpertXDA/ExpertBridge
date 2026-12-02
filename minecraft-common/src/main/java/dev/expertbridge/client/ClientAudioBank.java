@@ -215,6 +215,15 @@ public final class ClientAudioBank {
     public static void request(long epoch) {
         for (Bank bank : banks.values()) ClientBridge.send(new Wire.AudioBankReady(epoch, bank.descriptor(), restore(bank)));
     }
+
+    /** A repeated bundle offer can reset the server's readiness for an installed bank. */
+    static void acknowledge(Visuals.AudioBank expected, long epoch) {
+        var bank = banks.get(expected.namespace());
+        if (bank == null || !expected.equals(bank.descriptor())) return;
+        boolean ready = restore(bank);
+        readiness.put(expected.namespace(), ready);
+        ClientBridge.send(new Wire.AudioBankReady(epoch, expected, ready));
+    }
     /** Relative native AMBIENT sound, matching PositionedSoundInstance.ambient; returned handle is stoppable. */
     public static UUID playRelative(String event,float volume,float pitch){
         if(!ClientBridge.active()||!Float.isFinite(volume)||volume<0||volume>4||!Float.isFinite(pitch)||pitch<.5f||pitch>2)return null;

@@ -26,7 +26,7 @@ final class ClientResourceBundle {
         }
     }
     private static final Map<String, Pending> pending = new HashMap<>();
-    private record Installed(String hash, int definitions) {}
+    private record Installed(String hash, int definitions, Visuals.AudioBank audio) {}
     private record Installing(String scope, String namespace, String hash, long session) {}
     private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
     private static final Set<Installing> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -59,7 +59,7 @@ final class ClientResourceBundle {
         try {
             if (operation instanceof VisualWire.ResourceReference ref) {
                 referencesReceived++;
-                if (acknowledgeInstalled(ref.namespace(), ref.sha256(), true)) return true;
+                if (acknowledgeInstalled(ref.namespace(), ref.sha256(), epoch, true)) return true;
                 ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
                 var handle = MeshCacheClient.getBytesHandle(scope, ref.sha256());
                 if (handle.isEmpty()) { failed(ref.namespace(), ref.sha256(), generation); return false; }
@@ -67,7 +67,7 @@ final class ClientResourceBundle {
             }
             if (operation instanceof VisualWire.ResourceChunk c) {
                 chunksReceived++;
-                if (acknowledgeInstalled(c.namespace(), c.sha256(), c.index() == 0)) return true;
+                if (acknowledgeInstalled(c.namespace(), c.sha256(), epoch, c.index() == 0)) return true;
                 long now = System.nanoTime();
                 if (c.index() == 0)
                     pending.values().removeIf(assembly -> now - assembly.lastProgress >= ASSEMBLY_IDLE_NANOS);
@@ -94,13 +94,14 @@ final class ClientResourceBundle {
             return true;
         } catch (RuntimeException invalid) { return false; }
     }
-    private static boolean acknowledgeInstalled(String namespace, String hash, boolean send) {
+    private static boolean acknowledgeInstalled(String namespace, String hash, long epoch, boolean send) {
         var current = installed.get(namespace);
         if (current == null || !current.hash().equals(hash)) return false;
         if (send) {
             ClientResourcePacks.finishPlan(namespace, hash);
             ClientResourcePacks.finishLoading(namespace, hash);
             ClientBridge.resourceReady(namespace, hash, true);
+            if (current.audio() != null) ClientAudioBank.acknowledge(current.audio(), epoch);
             ClientBridge.reportCatalog(namespace, hash, true, current.definitions());
         }
         return true;
@@ -228,7 +229,7 @@ final class ClientResourceBundle {
                         if (warmupFailure == null && !preparedDefinitions.isEmpty())
                             residentDefinitions.put(namespace, Map.copyOf(preparedDefinitions));
                         if (warmupFailure == null) {
-                            installed.putLast(namespace, new Installed(hash, preparedDefinitions.size()));
+                            installed.putLast(namespace, new Installed(hash, preparedDefinitions.size(), audio));
                             if (installed.size() > 64) installed.pollFirstEntry();
                         }
                         ClientBridge.reportCatalog(namespace, hash, warmupFailure == null, preparedDefinitions.size());
