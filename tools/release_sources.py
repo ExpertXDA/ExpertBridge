@@ -10,7 +10,8 @@ def write_tracked_source_zip(output, root, include, *, date_time, compresslevel=
                              executable_names=(), required_names=()):
     """Write selected regular files from HEAD without reading the live worktree."""
     result = subprocess.run(
-        ['git', '-C', str(root), 'archive', '--format=tar', 'HEAD'],
+        ['git', '-C', str(root), '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+         'archive', '--format=tar', 'HEAD'],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,

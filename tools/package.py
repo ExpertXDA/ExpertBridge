@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -27,6 +26,13 @@ def digest(content):
 
 def source_member(path):
     return not IGNORED.intersection(path.parts) and path.parts[:2] != ('tools', 'lib')
+
+
+def write_member(archive, name, data):
+    member = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+    member.compress_type = zipfile.ZIP_DEFLATED
+    member.external_attr = 0o100644 << 16
+    archive.writestr(member, data)
 
 
 def inspect_jar(file, role):
@@ -97,8 +103,8 @@ def main():
         binary = directory / (stem + '-binary.zip')
         with zipfile.ZipFile(binary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for role, path in inputs.items():
-                archive.writestr(f'jars/{role}/{path.name}', path.read_bytes())
-            archive.writestr('INVENTORY.json', inventory_path.read_bytes())
+                write_member(archive, f'jars/{role}/{path.name}', path.read_bytes())
+            write_member(archive, 'INVENTORY.json', inventory_path.read_bytes())
         with zipfile.ZipFile(binary) as archive:
             if archive.testzip() is not None:
                 raise ValueError('Invalid binary package')

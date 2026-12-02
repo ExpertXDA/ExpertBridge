@@ -42,12 +42,31 @@ class ReleaseSourcesTest(unittest.TestCase):
                     output, root, lambda path: True, date_time=(2026, 1, 1, 0, 0, 0))
 
             run.assert_called_once_with(
-                ['git', '-C', str(root), 'archive', '--format=tar', 'HEAD'],
+                ['git', '-C', str(root), '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+                 'archive', '--format=tar', 'HEAD'],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
             self.assertEqual(['README.md'], names)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(['README.md'], archive.namelist())
                 self.assertEqual(b'committed content', archive.read('README.md'))
+
+    def test_source_zip_is_independent_of_checkout_line_endings(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', directory], check=True)
+            subprocess.run(['git', '-C', directory, 'config', 'core.autocrlf', 'false'], check=True)
+            (root / 'README.md').write_bytes(b'First line\nSecond line\n')
+            subprocess.run(['git', '-C', directory, 'add', 'README.md'], check=True)
+            subprocess.run(['git', '-C', directory, '-c', 'user.name=Test',
+                            '-c', 'user.email=test@example.test', 'commit', '-qm', 'Fixture'], check=True)
+            snapshots = []
+            for mode in ('false', 'true'):
+                subprocess.run(['git', '-C', directory, 'config', 'core.autocrlf', mode], check=True)
+                out = root / 'source.zip'
+                write_tracked_source_zip(out, root, lambda name: name.suffix == '.md',
+                                         date_time=(2026, 1, 1, 0, 0, 0))
+                snapshots.append(out.read_bytes())
+            self.assertEqual(*snapshots)
 
     def test_rejects_selected_symlink_without_reading_target(self):
         with TemporaryDirectory() as directory:
