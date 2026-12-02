@@ -322,20 +322,21 @@ public final class VelocityBridge {
 
     private void enqueueBackend(
             UUID player, String backend, ServerConnection connection, byte[] data) {
-        var lease = backendIngress.acquire(player, connection, data.length, now());
-        if (lease == null) return;
-        final byte[] bytes;
+        if (!backendIngress.admitUnauthenticated(player, connection, now())) return;
+        final InternalWire.Frame frame;
         try {
-            bytes = data.clone();
-        } catch (RuntimeException | Error failure) {
-            lease.close();
-            throw failure;
+            frame = new InternalWire(secret, backend).decode(data);
+        } catch (IllegalArgumentException invalid) {
+            return;
         }
+        if (!frame.player().equals(player)) return;
+        var lease = backendIngress.acquireAuthenticated(player, connection, data.length, now());
+        if (lease == null) return;
         try {
             executor.execute(
                     () -> {
                         try {
-                            receiveBackend(player, backend, connection, bytes);
+                            receiveBackend(player, backend, connection, frame);
                         } finally {
                             lease.close();
                         }
@@ -400,7 +401,7 @@ public final class VelocityBridge {
     }
 
     private void receiveBackend(
-            UUID player, String backend, ServerConnection connection, byte[] bytes) {
+            UUID player, String backend, ServerConnection connection, InternalWire.Frame frame) {
         var peer = peers.get(player);
         if (peer == null
                 || !peer.backend.equals(backend)
@@ -409,13 +410,6 @@ public final class VelocityBridge {
                         .getCurrentServer()
                         .map(current -> !current.getServerInfo().equals(connection.getServerInfo()))
                         .orElse(true)) return;
-        final InternalWire.Frame frame;
-        try {
-            frame = new InternalWire(secret, backend).decode(bytes);
-        } catch (IllegalArgumentException invalid) {
-            return;
-        }
-        if (!frame.player().equals(player)) return;
         if (frame.kind() == InternalWire.CHALLENGE) {
             respondToChallenge(player, peer, frame);
             return;

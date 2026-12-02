@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Thread-safe admission acquired before a backend payload is copied onto the proxy executor. */
+/** Thread-safe admission separating untrusted authentication work from verified relay capacity. */
 final class BackendIngressAdmission {
     static final int MAX_PENDING_FRAMES = 512;
     static final long MAX_RETAINED_BYTES = (long) MAX_PENDING_FRAMES * Wire.MAX_BYTES;
@@ -25,6 +25,8 @@ final class BackendIngressAdmission {
     static final int PLAYER_RATE_BURST = PLAYER_RATE_PER_SECOND * 2;
     static final int CONNECTION_RATE_PER_SECOND = 512;
     static final int CONNECTION_RATE_BURST = CONNECTION_RATE_PER_SECOND * 2;
+    static final int PRE_AUTH_RATE_PER_SECOND = CONNECTION_RATE_PER_SECOND;
+    static final int PRE_AUTH_RATE_BURST = PRE_AUTH_RATE_PER_SECOND * 2;
 
     private final Map<UUID, PlayerState> players = new HashMap<>();
     private final IdentityHashMap<Object, ConnectionState> connections = new IdentityHashMap<>();
@@ -62,7 +64,33 @@ final class BackendIngressAdmission {
         finishTransition(Objects.requireNonNull(player), transition);
     }
 
-    synchronized Lease acquire(UUID player, Object connection, int bytes, long nowMillis) {
+    synchronized boolean admitUnauthenticated(UUID player, Object connection, long nowMillis) {
+        Objects.requireNonNull(player);
+        Objects.requireNonNull(connection);
+        if (closed) return false;
+
+        var playerState = players.get(player);
+        if (playerState == null
+                || !playerState.accepting
+                || playerState.connection != connection) return false;
+        var connectionState = connections.get(connection);
+        boolean newConnection = connectionState == null;
+        if (newConnection) connectionState = new ConnectionState(playerState);
+        else if (!connectionState.accepting || connectionState.player != playerState) return false;
+
+        refill(
+                connectionState.preAuth,
+                nowMillis,
+                PRE_AUTH_RATE_PER_SECOND,
+                PRE_AUTH_RATE_BURST);
+        if (connectionState.preAuth.tokens < 1) return false;
+        if (newConnection) connections.put(connection, connectionState);
+        connectionState.preAuth.tokens -= 1;
+        return true;
+    }
+
+    synchronized Lease acquireAuthenticated(
+            UUID player, Object connection, int bytes, long nowMillis) {
         Objects.requireNonNull(player);
         Objects.requireNonNull(connection);
         if (bytes < 0 || bytes > Wire.MAX_BYTES)
@@ -74,9 +102,9 @@ final class BackendIngressAdmission {
                 || !playerState.accepting
                 || playerState.connection != connection) return null;
         var connectionState = connections.get(connection);
-        boolean newConnection = connectionState == null;
-        if (newConnection) connectionState = new ConnectionState(playerState);
-        else if (!connectionState.accepting || connectionState.player != playerState) return null;
+        if (connectionState == null
+                || !connectionState.accepting
+                || connectionState.player != playerState) return null;
 
         refillGlobal(nowMillis);
         refill(playerState, nowMillis, PLAYER_RATE_PER_SECOND, PLAYER_RATE_BURST);
@@ -90,7 +118,6 @@ final class BackendIngressAdmission {
                 || bytes > MAX_CONNECTION_RETAINED_BYTES - connectionState.retainedBytes)
             return null;
 
-        if (newConnection) connections.put(connection, connectionState);
         tokens -= 1;
         playerState.tokens -= 1;
         connectionState.tokens -= 1;
@@ -218,9 +245,13 @@ final class BackendIngressAdmission {
         }
     }
 
-    private abstract static class RateState {
+    private static class RateState {
         double tokens;
         long lastRefillMillis;
+
+        RateState(double tokens) {
+            this.tokens = tokens;
+        }
     }
 
     private static final class PlayerState extends RateState {
@@ -231,19 +262,20 @@ final class BackendIngressAdmission {
         boolean accepting;
 
         PlayerState() {
-            tokens = PLAYER_RATE_BURST;
+            super(PLAYER_RATE_BURST);
         }
     }
 
     private static final class ConnectionState extends RateState {
         final PlayerState player;
+        final RateState preAuth = new RateState(PRE_AUTH_RATE_BURST);
         int pendingFrames;
         long retainedBytes;
         boolean accepting = true;
 
         ConnectionState(PlayerState player) {
+            super(CONNECTION_RATE_BURST);
             this.player = player;
-            tokens = CONNECTION_RATE_BURST;
         }
     }
 }
