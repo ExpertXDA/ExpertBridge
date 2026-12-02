@@ -1,7 +1,6 @@
 package dev.expertbridge.client;
 
 import com.google.common.collect.ImmutableMultimap;
-import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.*;
 
@@ -18,7 +17,6 @@ import net.minecraft.world.item.component.ResolvableProfile;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
@@ -105,52 +103,29 @@ final class RemotePlayerPortrait {
 
     private CompletableFuture<Optional<PlayerSkin>> lookup(UiPlayerPortrait portrait) {
         var client = Minecraft.getInstance();
-        if (!portrait.textures().isEmpty()) {
-            try {
-                var json =
-                        JsonParser.parseString(
-                                        new String(
-                                                Base64.getDecoder().decode(portrait.textures()),
-                                                StandardCharsets.UTF_8))
-                                .getAsJsonObject();
-                var textures = json.getAsJsonObject("textures");
-                if (textures == null || !textures.has("SKIN"))
-                    return CompletableFuture.completedFuture(Optional.empty());
-                for (var entry : textures.entrySet())
-                    if (!entry.getValue()
-                            .getAsJsonObject()
-                            .get("url")
-                            .getAsString()
-                            .matches(
-                                    "https?://textures\\.minecraft\\.net/texture/[a-fA-F0-9]{32,128}"))
-                        return CompletableFuture.completedFuture(Optional.empty());
-                var property =
-                        new Property(
-                                "textures",
-                                portrait.textures(),
-                                portrait.signature().isEmpty() ? null : portrait.signature());
-                var profile =
-                        new GameProfile(
-                                portrait.player(),
-                                portrait.name(),
-                                new PropertyMap(ImmutableMultimap.of("textures", property)));
-                return client.getSkinManager()
-                        .get(profile)
-                        .thenApply(
-                                skin ->
-                                        skin.filter(
-                                                s ->
-                                                        real(s)
-                                                                && (!property.hasSignature()
-                                                                        || s.secure())));
-            } catch (RuntimeException invalid) {
-                return CompletableFuture.completedFuture(Optional.empty());
-            }
-        }
         var info =
                 client.getConnection() == null
                         ? null
                         : client.getConnection().getPlayerInfo(portrait.player());
+        if (!portrait.textures().isEmpty()) {
+            var validated = TexturePropertyValidator.validate(
+                    portrait.player(), portrait.textures(), portrait.signature(),
+                    info == null ? null : info.getProfile());
+            if (validated.isEmpty())
+                return CompletableFuture.completedFuture(Optional.empty());
+            if (validated.get().authenticated() && info != null)
+                return CompletableFuture.completedFuture(
+                        Optional.of(info.getSkin()).filter(RemotePlayerPortrait::real));
+            var property = validated.get().property();
+            var profile =
+                    new GameProfile(
+                            portrait.player(),
+                            portrait.name(),
+                            new PropertyMap(ImmutableMultimap.of("textures", property)));
+            return client.getSkinManager()
+                    .get(profile)
+                    .thenApply(skin -> skin.filter(s -> real(s) && s.secure()));
+        }
         if (info != null)
             return client.getSkinManager()
                     .get(info.getProfile())

@@ -2,7 +2,6 @@ package dev.expertbridge.client;
 
 import com.google.common.collect.ImmutableMultimap;
 import com.mojang.authlib.GameProfile;
-import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
 import dev.expertbridge.api.PlayerImprint;
 import java.util.Arrays;
@@ -39,13 +38,17 @@ final class ImprintDisplay extends Display.ItemDisplay {
     private static Supplier<PlayerSkin> skinLookup(PlayerImprint.Skin skin) {
         var mc=Minecraft.getInstance();
         var info=mc.getConnection()==null?null:mc.getConnection().getPlayerInfo(skin.owner());
-        if(info!=null&&(skin.value().isEmpty()||info.getProfile().properties().get("textures").stream()
-                .anyMatch(p->p.value().equals(skin.value()) && (skin.signature().isEmpty()||skin.signature().equals(p.signature())))))
-            return info::getSkin;
         var profile=new GameProfile(skin.owner(),skin.name());
-        if(skin.value().isEmpty()) {PlayerSkin fallback=DefaultPlayerSkin.get(profile);return ()->fallback;}
-        var prop=new Property("textures",skin.value(),skin.signature().isEmpty()?null:skin.signature());
+        if(skin.value().isEmpty()) {
+            if(info!=null)return info::getSkin;
+            PlayerSkin fallback=DefaultPlayerSkin.get(profile);return ()->fallback;
+        }
+        var validated=TexturePropertyValidator.validate(
+                skin.owner(),skin.value(),skin.signature(),info==null?null:info.getProfile());
+        if(validated.isEmpty()) {PlayerSkin fallback=DefaultPlayerSkin.get(profile);return ()->fallback;}
+        if(validated.get().authenticated()&&info!=null)return info::getSkin;
+        var prop=validated.get().property();
         return mc.getSkinManager().createLookup(new GameProfile(skin.owner(),skin.name(),
-                new PropertyMap(ImmutableMultimap.of("textures",prop))),!mc.isLocalPlayer(skin.owner()));
+                new PropertyMap(ImmutableMultimap.of("textures",prop))),true);
     }
 }
