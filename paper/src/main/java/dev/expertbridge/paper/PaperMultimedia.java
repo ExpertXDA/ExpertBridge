@@ -162,18 +162,22 @@ final class PaperMultimedia implements AutoCloseable {
     synchronized void tick() {
         if (closed) return;
         long now = System.nanoTime();
-        if (providersAt == 0 || now - providersAt >= 500_000_000L) {
-            updateProviders();
-            providersAt = now;
+        for (var entry : lanes.entrySet()) {
+            var medium = entry.getKey();
+            var lane = entry.getValue();
+            var viewers = router.viewers(medium);
+            // Assign providers to new audio participants before considering a native listener.
+            if (medium == Medium.AUDIO && (providersAt == 0 || now - providersAt >= 500_000_000L
+                    || !viewers.equals(lane.members))) {
+                updateProviders(lane, viewers);
+                providersAt = now;
+            }
+            tickLane(medium, lane, viewers, now);
         }
-        for (var entry : lanes.entrySet()) tickLane(entry.getKey(), entry.getValue(), now);
         for (var adapter : external.values()) adapter.tick(now);
     }
 
-    private void updateProviders() {
-        var audioLane = lanes.get(Medium.AUDIO);
-        if (audioLane == null) return;
-        var viewers = router.viewers(Medium.AUDIO);
+    private void updateProviders(Lane audioLane, Set<UUID> viewers) {
         for (var player : Set.copyOf(externalLinks.keySet())) {
             if (!viewers.contains(player) || provider(player) != externalLinks.get(player).provider())
                 externalLinks.remove(player).close();
@@ -218,7 +222,7 @@ final class PaperMultimedia implements AutoCloseable {
         return session != null ? Provider.NATIVE : null;
     }
 
-    private void tickLane(Medium medium, Lane lane, long now) {
+    private void tickLane(Medium medium, Lane lane, Set<UUID> viewers, long now) {
         if (lane.starting != null && lane.starting.isDone()) {
             try { lane.relay = lane.starting.join(); }
             catch (RuntimeException error) {
@@ -229,7 +233,6 @@ final class PaperMultimedia implements AutoCloseable {
             }
             lane.starting = null;
         }
-        var viewers = router.viewers(medium);
         boolean hasNativeViewers = viewers.stream().anyMatch(id -> sessions.containsKey(id)
                 && (medium == Medium.VIDEO || !externalLinks.containsKey(id)));
         if (router.demand(medium) == 0 || !hasNativeViewers) {
