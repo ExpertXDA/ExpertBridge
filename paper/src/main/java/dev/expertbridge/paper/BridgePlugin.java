@@ -54,7 +54,7 @@ public final class BridgePlugin extends JavaPlugin
         getServer()
                 .getServicesManager()
                 .register(ExpertBridgeApi.class, api, this, ServicePriority.Normal);
-        startupPack = PaperStartupPack.register(this, api);
+        startupPack = PaperStartupPack.register(this, runtime);
         var command = Objects.requireNonNull(getCommand("expertbridge"));
         command.setExecutor(this);
         command.setTabCompleter(this);

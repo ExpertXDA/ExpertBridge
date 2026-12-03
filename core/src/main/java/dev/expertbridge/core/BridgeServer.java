@@ -171,6 +171,12 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     private ServerVisuals visualService;
+    private Consumer<UUID> initialEnrollmentOpened = ignored -> {};
+
+    public void initialEnrollmentOpened(Consumer<UUID> listener) {
+        thread();
+        initialEnrollmentOpened = Objects.requireNonNull(listener);
+    }
     private ServerWorldVisuals worldService;
     private ServerPhysics physicsService;
     private final ServerResourceProfiles profileService;
@@ -643,8 +649,14 @@ public final class BridgeServer implements ExpertBridgeApi {
                     crypto.establish(offer.publicKey(), s.epoch);
                     s.visualCrypto = crypto;
                     transport.send(player, Wire.encode(new Wire.VisualCryptoAccept(s.epoch, crypto.publicKey())));
-                    if (s.version != null && s.version.startsWith("3."))
+                    if (s.version != null && s.version.startsWith("3.")) {
                         sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.INITIAL_OPEN);
+                        try {
+                            initialEnrollmentOpened.accept(player);
+                        } catch (RuntimeException failure) {
+                            errors.accept(failure);
+                        }
+                    }
                 } catch (java.security.GeneralSecurityException invalid) { s.visualCrypto = null; }
             }
             case Wire.VisualEncrypted encrypted

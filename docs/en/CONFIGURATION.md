@@ -14,7 +14,7 @@ The server creates `plugins/ExpertBridge/config.yml`. Set `identity.network-id` 
 | `transport.async-preparation` | `true` | Prepares eligible resources away from the owner thread |
 | `transport.async-protected-dispatch` | `true` | Uses bounded scheduling for protected dispatch |
 
-A compatible Fabric client advertises support for moving the optional `server.properties` offer to Bridge enrollment. The offer retains its UUID, URL, hash and prompt. Required packs and connections without that capability use the normal Minecraft configuration exchange. Set `resources.coordinate-optional-server-pack` to `false` to use that exchange for the optional pack as well.
+On direct Paper connections, a compatible Fabric client advertises support for moving the optional `server.properties` offer to Bridge enrollment. The offer retains its UUID, URL, hash and prompt. Required packs and connections without that capability use the normal Minecraft configuration exchange. Set `resources.coordinate-optional-server-pack` to `false` to use that exchange for the optional pack as well.
 
 Use `resources.optional-startup-pack` to configure a separate optional play-phase offer. Set `url`, `id`, `sha1` and `prompt`. If you are migrating a pack to this setting, clear the old `resource-pack` value to avoid duplicate offers on older clients. When using this setting, a client without Bridge receives its offer after five seconds.
 

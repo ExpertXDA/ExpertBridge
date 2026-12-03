@@ -2,7 +2,6 @@ package dev.expertbridge.paper;
 
 import dev.expertbridge.api.BridgeClients;
 import dev.expertbridge.api.ClientState;
-import dev.expertbridge.api.ExpertBridgeApi;
 import dev.expertbridge.api.Subscription;
 import java.net.URI;
 import java.util.HashMap;
@@ -39,13 +38,21 @@ final class PaperStartupPack implements Listener {
         this.configured = configured;
     }
 
-    static Subscription register(BridgePlugin plugin, ExpertBridgeApi api) {
-        var configured = configuredPack(plugin);
+    static Subscription register(BridgePlugin plugin, PaperBridgeRuntime runtime) {
+        var api = runtime.api();
+        var configured = runtime.hasLocalEnrollment() ? configuredPack(plugin) : null;
         var explicit = explicitPack(plugin);
         if (configured == null && explicit == null) return () -> {};
         var pack = new PaperStartupPack(plugin, api.clients(), explicit, configured);
         plugin.getServer().getPluginManager().registerEvents(pack, plugin);
         for (var player : plugin.getServer().getOnlinePlayers()) pack.connected(player);
+        if (configured != null) {
+            runtime.initialEnrollmentOpened(id -> {
+                if (!pack.deferred.containsKey(id)) return;
+                var viewer = plugin.getServer().getPlayer(id);
+                if (viewer != null) pack.offer(viewer);
+            });
+        }
         var events = api.clients().onSession(event -> {
             if (!event.connected()) return;
             boolean ready = event.state() == ClientState.ACTIVE && api.visuals().version(event.player()) >= 13;
@@ -56,7 +63,10 @@ final class PaperStartupPack implements Listener {
         });
         return () -> {
             events.close();
-            if (configured != null) configured.close();
+            if (configured != null) {
+                runtime.initialEnrollmentOpened(unused -> {});
+                configured.close();
+            }
         };
     }
 

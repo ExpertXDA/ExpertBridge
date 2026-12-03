@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.37
+
+- Sends the deferred optional server pack as Bridge opens resource enrollment, before visual providers negotiate.
+
 ## 3.0.0-dev.36
 
 - Includes the optional server.properties resource pack in Bridge startup on compatible Paper and Fabric builds.

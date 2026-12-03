@@ -107,6 +107,14 @@ final class PaperBridgeRuntime {
         return standalone != null ? standalone : remote;
     }
 
+    boolean hasLocalEnrollment() {
+        return standalone != null;
+    }
+
+    void initialEnrollmentOpened(java.util.function.Consumer<UUID> listener) {
+        standalone.initialEnrollmentOpened(listener);
+    }
+
     ServerAnimations animations() {
         return animations;
     }
