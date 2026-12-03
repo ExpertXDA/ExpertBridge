@@ -310,10 +310,18 @@ final class ServerPhysics implements Physics {
         tick++;
         long now = time.getAsLong();
         long start = nanos.getAsLong();
+        long lastBoundary = start;
+        long estimatedStepNanos = 0;
         var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, GUEST_DEADLINE_NANOS);
         int started = 0, initializing = 0;
         for (int remaining = schedule.size(); remaining > 0; remaining--) {
-            if (started > 0 && elapsed(start, nanos.getAsLong()) >= STEP_NANOS) break;
+            if (started > 0) {
+                long boundary = nanos.getAsLong();
+                estimatedStepNanos = Math.max(estimatedStepNanos, elapsed(lastBoundary, boundary));
+                // Leave time for the complete authority step, including publishing its state.
+                if (estimatedStepNanos >= STEP_NANOS - elapsed(start, boundary)) break;
+                lastBoundary = boundary;
+            }
             UUID id = schedule.removeFirst();
             Live live = objects.get(id);
             if (live == null) continue;

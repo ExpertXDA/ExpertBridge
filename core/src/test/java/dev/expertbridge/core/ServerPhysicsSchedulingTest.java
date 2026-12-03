@@ -47,6 +47,29 @@ class ServerPhysicsSchedulingTest {
         assertEquals(victimBeforePressure + 4, victim.accepted);
     }
 
+    @Test void anotherStepWaitsWhenTheRemainingBudgetIsShorterThanTheCompletedStep() {
+        var nanos = new ScriptedNanos();
+        var server = new ServerPhysics((viewer, packet, control, dispatched, failed) -> true, () -> 0, nanos);
+        var owner = server.owner("fixtures");
+        var kernel = owner.register(MODULE);
+        var first = new Authority();
+        var next = new Authority();
+        assertTrue(owner.start(kernel, spec(1), first));
+        assertTrue(owner.start(kernel, spec(2), next));
+        server.tick();
+        server.tick();
+        int firstBefore = first.accepted;
+        int nextBefore = next.accepted;
+
+        long cost = 1_100_000;
+        tick(server, nanos, 0, 0, cost, cost, cost);
+        assertEquals(firstBefore + 1, first.accepted);
+        assertEquals(nextBefore, next.accepted);
+        tick(server, nanos, cost, cost, 2 * cost, 2 * cost, 2 * cost);
+        assertEquals(firstBefore + 1, first.accepted);
+        assertEquals(nextBefore + 1, next.accepted);
+    }
+
     @Test void predictionStopSurvivesStaggeringAndAQueuedResume() {
         var sent = new ArrayList<PhysicsWire.State>();
         var held = new ArrayDeque<Runnable>();

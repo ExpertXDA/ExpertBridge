@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.39
+
+- Reserve time for the next complete server physics step using the step costs already measured in the current tick.
+
 ## 3.0.0-dev.38
 
 - Adds private window drafts with explicit submit receipts and expiring activity events.
