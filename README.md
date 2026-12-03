@@ -1,26 +1,14 @@
 # ExpertBridge
 
-[English documentation](docs/en/README.md) | [Русский](README.ru.md)
+[Русский](README.ru.md) · [Documentation](docs/en/README.md)
 
-ExpertBridge connects Paper and Leaf plugins to the Minecraft client. Plugins can register actions, interfaces, animations, local effects, camera controls, resources and portable movement programs. The server remains authoritative for gameplay and damage.
+ExpertBridge gives Minecraft server plugins a way to use features that need to run on the player's client. A Paper or Leaf plugin can use Bridge to open a custom interface, play an animation or a visual effect, or control the camera for a cutscene. The client mod handles what the player sees and interacts with; the server still controls gameplay and damage.
 
-## Install
+## Get started
 
-1. Run Minecraft 1.21.11 and Java 21. Put the Paper build of Bridge in the Paper or Leaf server's `plugins` directory.
-2. On the client, install Fabric Loader 0.19.2 and Fabric API 0.141.6+1.21.11, then put the Fabric Bridge JAR in `mods`.
-3. Connect and grant consent to the server's Bridge features. `/expertbridge` shows your session. Admins can use `/expertbridge status <player>`, `/expertbridge resources <player>` and `/expertbridge physics`.
+Use Minecraft 1.21.11 and Java 21. Put the Paper build in your Paper or Leaf server's `plugins` folder and the matching Fabric, NeoForge or Forge build in the client's `mods` folder.
 
-Fabric Bridge includes ERP 1.2.1. The same ERP artifact is available separately. The bundled ERP handles ordinary packs on a server that has no Bridge. When Bridge transfers resources, the ERP interface shows download, verification, apply and preparation progress.
-
-## Develop
-
-Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertBridgeApi` from Bukkit's `ServicesManager`. Install the [Spring-chain example](examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>` to use an independent Wasm kernel.
-
-- [Java SDK](docs/en/SDK.md)
+- [Download ExpertBridge](https://github.com/ExpertXDA/ExpertBridge-3/releases/latest)
 - [Installation and configuration](docs/en/INSTALL.md)
-- [Build, verification and rollback](docs/en/BUILD.md)
-- [Compatibility](docs/en/COMPATIBILITY.md)
-- [Security](docs/en/SECURITY.md)
-- [License](LICENSE.md)
-
-See the [3.0.0 release notes](CHANGELOG.md#300) for changes and [notices](docs/en/NOTICES.md) for distribution information.
+- [Java SDK for plugin developers](docs/en/SDK.md)
+- [Compatibility](docs/en/COMPATIBILITY.md) · [License](LICENSE.md)
