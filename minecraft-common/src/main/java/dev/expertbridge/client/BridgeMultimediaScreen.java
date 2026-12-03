@@ -11,6 +11,9 @@ import net.minecraft.network.chat.Component;
 final class BridgeMultimediaScreen extends Screen {
     private final Screen parent;
     private Button share;
+    private boolean sideBySide;
+    private int controlsLeft;
+    private int controlsWidth;
 
     BridgeMultimediaScreen(Screen parent) {
         super(ClientBridge.text("media"));
@@ -22,7 +25,7 @@ final class BridgeMultimediaScreen extends Screen {
         addRenderableWidget(Button.builder(state(label, value.getAsBoolean()), button -> {
             action.accept(!value.getAsBoolean());
             button.setMessage(state(label, value.getAsBoolean()));
-        }).bounds(width / 2 - 127, y, 254, 20).build());
+        }).bounds(controlsLeft, y, controlsWidth, 20).build());
     }
 
     private static Component state(String label, boolean on) {
@@ -31,24 +34,31 @@ final class BridgeMultimediaScreen extends Screen {
 
     @Override protected void init() {
         ClientMultimediaVideo.viewing(true);
+        sideBySide = width >= 406;
+        controlsWidth = sideBySide ? Math.min(254, width / 2 - 24) : Math.min(254, width - 16);
+        controlsLeft = sideBySide ? 12 : (width - controlsWidth) / 2;
         toggle(48, "media_mic", ClientMultimedia::microphone, ClientMultimedia::microphone);
         toggle(72, "media_output", ClientMultimedia::listen, ClientMultimedia::listen);
         toggle(96, "media_raw", ClientMultimedia::share, ClientMultimedia::share);
-        share = addRenderableWidget(Button.builder(state("media_game", ClientMultimediaVideo.sharing()), button -> {
+        share = addRenderableWidget(Button.builder(shareLabel(), button -> {
             if (ClientMultimediaVideo.sharing()) ClientMultimediaVideo.stopSharing();
-            else {
-                ClientMultimediaVideo.share(ClientMultimedia.video());
-                if (ClientMultimediaVideo.sharing()) minecraft.setScreen(null);
-            }
-            button.setMessage(state("media_game", ClientMultimediaVideo.sharing()));
-        }).bounds(width / 2 - 127, 120, 254, 20).build());
+            else minecraft.setScreen(new BridgeVideoSourceScreen(this, ClientMultimedia.video()));
+            button.setMessage(shareLabel());
+        }).bounds(controlsLeft, 120, controlsWidth, 20).build());
         addRenderableWidget(Button.builder(preference(), button -> {
             ClientMultimedia.cyclePreference();
             button.setMessage(preference());
-        }).bounds(width / 2 - 127, 144, 254, 20).build());
+        }).bounds(controlsLeft, 144, controlsWidth, 20).build());
+        addRenderableWidget(Button.builder(ClientBridge.text("media_voice_devices"), button ->
+                minecraft.setScreen(new BridgeVoiceDeviceScreen(this)))
+                .bounds(controlsLeft, 168, controlsWidth, 20).build());
         addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
                 .bounds(width / 2 - 65, height - 27, 130, 20).build());
         tick();
+    }
+
+    private static Component shareLabel() {
+        return ClientBridge.text(ClientMultimediaVideo.sharing() ? "media_capture_stop" : "media_capture_choose");
     }
 
     private static Component preference() {
@@ -65,7 +75,7 @@ final class BridgeMultimediaScreen extends Screen {
 
     @Override public void tick() {
         share.active = ClientMultimediaVideo.sharing() || ClientMultimediaVideo.canShare(ClientMultimedia.video());
-        share.setMessage(state("media_game", ClientMultimediaVideo.sharing()));
+        share.setMessage(shareLabel());
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
@@ -75,18 +85,27 @@ final class BridgeMultimediaScreen extends Screen {
                 provider(ClientMultimedia.activeProvider(), "media_idle"),
                 ClientBridge.text(ClientMultimedia.connected(Medium.VIDEO) ? "media_connected" : "media_idle")),
                 width / 2, 23, 0xffcccccc);
-        graphics.drawCenteredString(font, ClientBridge.text("media_ptt", BridgeKeyControls.talkMapping().getTranslatedKeyMessage()),
-                width / 2, 35, 0xffcccccc);
+        Component activation = ClientMultimedia.inputSettings().activation()
+                ? ClientBridge.text("media_mic_activated")
+                : ClientBridge.text("media_ptt", BridgeKeyControls.talkMapping().getTranslatedKeyMessage());
+        graphics.drawCenteredString(font, activation, width / 2, 35, 0xffcccccc);
         var preferred = ClientMultimedia.preferred();
-        if (ClientMultimedia.error() != null)
-            graphics.drawCenteredString(font, ClientBridge.text("media_audio_error", ClientMultimedia.error()), width / 2, 167, 0xffffaaaa);
+        if (ClientMultimediaVideo.captureFailed())
+            graphics.drawCenteredString(font, ClientBridge.text("media_capture_failed"), width / 2, 191, 0xffffaaaa);
+        else if (ClientMultimedia.error() != null)
+            graphics.drawCenteredString(font, ClientBridge.text("media_audio_error", ClientMultimedia.error()), width / 2, 191, 0xffffaaaa);
         else if (preferred != null && !ClientMultimedia.providerAvailable(preferred))
-            graphics.drawCenteredString(font, ClientBridge.text("media_provider_unavailable", provider(preferred, "media_idle")), width / 2, 167, 0xffffaaaa);
+            graphics.drawCenteredString(font, ClientBridge.text("media_provider_unavailable", provider(preferred, "media_idle")), width / 2, 191, 0xffffaaaa);
         int w = ClientMultimediaVideo.videoWidth(), h = ClientMultimediaVideo.videoHeight();
-        if (w == 0 || height < 212) return;
-        double scale = Math.min((width - 16.0) / w, (height - 214.0) / h);
+        int viewLeft = sideBySide ? controlsLeft + controlsWidth + 12 : 8;
+        int viewTop = sideBySide ? 48 : 206;
+        int viewWidth = width - viewLeft - 8;
+        int viewHeight = height - viewTop - 32;
+        if (w == 0 || viewHeight < 12 || viewWidth < 12) return;
+        double scale = Math.min(viewWidth / (double) w, viewHeight / (double) h);
         int drawnW = Math.max(1, (int) (w * scale)), drawnH = Math.max(1, (int) (h * scale));
-        graphics.blit(RenderPipelines.GUI_TEXTURED, ClientMultimediaVideo.TEXTURE, (width - drawnW) / 2, 181,
+        graphics.blit(RenderPipelines.GUI_TEXTURED, ClientMultimediaVideo.TEXTURE,
+                viewLeft + (viewWidth - drawnW) / 2, viewTop,
                 0, 0, drawnW, drawnH, w, h, w, h);
     }
 

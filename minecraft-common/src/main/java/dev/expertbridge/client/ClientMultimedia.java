@@ -8,26 +8,25 @@ import dev.expertbridge.core.MultimediaClientLink;
 import dev.expertbridge.core.MultimediaControl;
 import java.net.InetAddress;
 import java.util.EnumMap;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.LineUnavailableException;
 import net.minecraft.client.Minecraft;
 
 /** Client grants and device lifecycle survive only the current authenticated game session. */
 final class ClientMultimedia {
-    private static final AudioFormat PCM = new AudioFormat(16_000, 16, 1, true, false);
     private static final EnumMap<Medium, Lane> LANES = new EnumMap<>(Medium.class);
     private static long epoch;
-    private static boolean keyDown;
     private static volatile boolean microphone;
     private static volatile boolean listen = true;
     private static volatile boolean share;
-    private static volatile String audioError;
+    private static volatile String playbackError;
+    private static String playbackDevice;
+    private static volatile String microphoneError;
+    private static VoiceInput.Settings inputSettings;
     private static volatile Ear ears;
     private static int availableProviders;
     private static Provider activeProvider;
@@ -37,7 +36,9 @@ final class ClientMultimedia {
         final AtomicLong sequence = new AtomicLong();
         volatile boolean alive = true;
         volatile UUID talkChannel;
-        volatile boolean recording;
+        private boolean recording;
+        private long captureGeneration;
+        private VoiceInput openedInput;
 
         Lane(MultimediaControl.Endpoint endpoint, InetAddress host) {
             link = new MultimediaClientLink(endpoint, host, this::receive, () -> {
@@ -60,8 +61,7 @@ final class ClientMultimedia {
 
         void stop() {
             alive = false;
-            talkChannel = null;
-            link.clearOutgoing();
+            stopCapture();
             Thread.startVirtualThread(link::close);
         }
 
@@ -70,28 +70,62 @@ final class ClientMultimedia {
             return channels.size() == 1 ? channels.getFirst() : null;
         }
 
-        void capture(UUID channel) {
-            talkChannel = channel;
+        private synchronized void capture(UUID channel, VoiceInput.Settings settings) {
             if (recording) return;
+            talkChannel = channel;
             recording = true;
-            Thread.startVirtualThread(() -> {
-                try {
-                    if (!alive || !microphone || !channel.equals(talkChannel)) return;
-                    try (var input = AudioSystem.getTargetDataLine(PCM)) {
-                        input.open(PCM, 640 * 4);
-                        input.start();
-                        while (alive && microphone && channel.equals(talkChannel) && link.access(channel).publish()) {
-                            byte[] data = new byte[640];
-                            if (input.read(data, 0, data.length) == data.length && alive && microphone && channel.equals(talkChannel))
+            long generation = ++captureGeneration;
+            Thread.startVirtualThread(() -> record(channel, settings, generation));
+        }
+
+        private synchronized boolean capturing(UUID channel, long generation) {
+            return alive && microphone && generation == captureGeneration && channel.equals(talkChannel)
+                    && link.access(channel).publish();
+        }
+
+        private void record(UUID channel, VoiceInput.Settings settings, long generation) {
+            try {
+                if (!capturing(channel, generation)) return;
+                try (var input = VoiceInput.open(settings.device())) {
+                    synchronized (this) {
+                        if (!capturing(channel, generation)) return;
+                        openedInput = input;
+                    }
+                    var gate = new VoiceInput.Gate();
+                    while (capturing(channel, generation)) {
+                        byte[] data = input.next();
+                        if (data == null) {
+                            if (capturing(channel, generation)) throw new IllegalStateException("Microphone stopped");
+                            break;
+                        }
+                        if (settings.activation() && !gate.audible(VoiceInput.level(data), settings.threshold())) continue;
+                        VoiceInput.amplify(data, settings.gain());
+                        synchronized (this) {
+                            if (capturing(channel, generation))
                                 link.publish(channel, new Frame(Format.PCM_16K_MONO, sequence.getAndIncrement(), data), share);
                         }
                     }
-                } catch (LineUnavailableException | IllegalArgumentException | SecurityException failure) {
-                    audioError = failure.getClass().getSimpleName();
-                } finally {
-                    recording = false;
                 }
-            });
+            } catch (javax.sound.sampled.LineUnavailableException | RuntimeException failure) {
+                synchronized (this) {
+                    if (capturing(channel, generation)) microphoneError = failure.getClass().getSimpleName();
+                }
+            } finally {
+                synchronized (this) {
+                    openedInput = null;
+                    recording = false;
+                    if (generation == captureGeneration) talkChannel = null;
+                }
+            }
+        }
+
+        private synchronized void stopCapture() {
+            if (talkChannel == null) return;
+            talkChannel = null;
+            captureGeneration++;
+            link.clearOutgoing();
+            var input = openedInput;
+            if (input != null) Thread.startVirtualThread(input::close);
         }
     }
 
@@ -153,7 +187,7 @@ final class ClientMultimedia {
                     }
                 }
             } catch (RuntimeException failure) {
-                audioError = failure.getClass().getSimpleName();
+                if (ears == this && running) playbackError = failure.getClass().getSimpleName();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -244,8 +278,9 @@ final class ClientMultimedia {
         microphone = false;
         listen = true;
         share = false;
-        keyDown = false;
-        audioError = null;
+        microphoneError = null;
+        playbackError = null;
+        playbackDevice = null;
         availableProviders = 0;
         activeProvider = null;
         LANES.values().forEach(Lane::stop);
@@ -267,25 +302,30 @@ final class ClientMultimedia {
             LISTENER.set(new Listener(client.player.getX(), client.player.getZ(), -Math.cos(yaw), -Math.sin(yaw)));
         }
         var audio = LANES.get(Medium.AUDIO);
-        boolean pressed = client.isWindowActive() && client.screen == null && client.getOverlay() == null
-                && BridgeKeyControls.talkMapping().isDown();
-        if (audio != null && !pressed && audio.talkChannel != null) {
-            audio.talkChannel = null;
-            audio.link.clearOutgoing();
+        if (audio != null) {
+            var settings = inputSettings();
+            boolean listeningForSpeech = microphone && microphoneError == null && activeProvider == Provider.NATIVE
+                    && client.isWindowActive() && client.screen == null && client.getOverlay() == null
+                    && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
+            UUID wanted = listeningForSpeech ? audio.publisher() : null;
+            if (!Objects.equals(audio.talkChannel, wanted)) {
+                audio.stopCapture();
+                if (wanted != null) audio.capture(wanted, settings);
+            }
         }
-        if (audio != null && pressed && !keyDown && microphone && !audio.recording) {
-            var channel = audio.publisher();
-            if (channel != null) audio.capture(channel);
-        }
-        keyDown = pressed;
         String device = client.options.soundDevice().get();
+        if (!Objects.equals(playbackDevice, device)) {
+            playbackDevice = device;
+            playbackError = null;
+            stopPlayback();
+        }
         var volumes = new Volumes(client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.VOICE),
                 client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.RECORDS),
                 client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.BLOCKS));
         var playback = ears;
-        if (playback != null && (!playback.device.equals(device) || audio == null || !listen)) stopPlayback();
+        if (playback != null && (audio == null || !listen)) stopPlayback();
         if (listen && audio != null && audio.link.connected() && !audio.link.channels().isEmpty()
-                && ears == null && audioError == null) {
+                && ears == null && playbackError == null) {
             var started = new Ear(device, volumes);
             ears = started;
             started.worker.start();
@@ -311,19 +351,33 @@ final class ClientMultimedia {
     static boolean microphone() { return microphone; }
     static boolean listen() { return listen; }
     static boolean share() { return share; }
-    static String error() { return audioError; }
+    static String error() { return microphoneError == null ? playbackError : microphoneError; }
+
+    static VoiceInput.Settings inputSettings() {
+        if (inputSettings == null) inputSettings = VoiceInput.Settings.read();
+        return inputSettings;
+    }
+
+    static void inputSettings(VoiceInput.Settings value) {
+        if (value.equals(inputSettings())) return;
+        inputSettings = value;
+        value.save();
+        microphoneError = null;
+        var lane = LANES.get(Medium.AUDIO);
+        if (lane != null) lane.stopCapture();
+    }
+
     static void microphone(boolean value) {
         microphone = value;
         var lane = LANES.get(Medium.AUDIO);
-        if (!value && lane != null) {
-            lane.talkChannel = null;
-            lane.link.clearOutgoing();
-        }
+        if (!value && lane != null) lane.stopCapture();
+        microphoneError = null;
         updateControls();
     }
     static void listen(boolean value) {
         listen = value;
         if (!value) stopPlayback();
+        playbackError = null;
         updateControls();
     }
     static void share(boolean value) {
@@ -332,7 +386,6 @@ final class ClientMultimedia {
         if (!value && lane != null) lane.link.clearOutgoing();
     }
     private static void updateControls() {
-        audioError = null;
         var lane = LANES.get(Medium.AUDIO);
         if (lane != null) lane.link.controls(!microphone, !listen);
     }

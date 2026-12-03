@@ -40,7 +40,11 @@ final class ClientUiPreferences {
     static String get(String key, String fallback) { return values().getProperty(key, fallback); }
 
     static void set(String key, String value) {
-        values().setProperty(key, value);
+        setAll(java.util.Map.of(key, value));
+    }
+
+    static void setAll(java.util.Map<String, String> settings) {
+        values().putAll(settings);
         Path file = file();
         try {
             Files.createDirectories(file.getParent());
