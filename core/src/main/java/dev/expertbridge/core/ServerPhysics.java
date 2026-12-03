@@ -99,12 +99,13 @@ final class ServerPhysics implements Physics {
                 if (generations.size() > 8192) generations.remove(generations.keySet().iterator().next());
             } else if (live.owner != this || live.host != null || live.kernel != kernel || live.spec.generation() != spec.generation()
                     || !live.spec.dimension().equals(spec.dimension())) return false;
+            boolean predictionStop = live.stopsPrediction(nextControl);
             live.state = state;
             live.control = nextControl;
             live.manualAudience = Set.copyOf(viewers);
             live.tick = tick;
             live.initialized = true;
-            ServerPhysics.this.publish(live);
+            ServerPhysics.this.publish(live, predictionStop);
             return true;
         }
 
@@ -159,6 +160,10 @@ final class ServerPhysics implements Physics {
         }
 
         Set<UUID> audience() { return host == null ? manualAudience : host.viewers(); }
+
+        boolean stopsPrediction(Control next) {
+            return spec.clientPrediction() && initialized && control.predict() && !next.predict();
+        }
     }
 
     private static final class Transfer {
@@ -174,8 +179,7 @@ final class ServerPhysics implements Physics {
         final Map<UUID, Long> visible = new LinkedHashMap<>();
         final Map<UUID, Basis> bases = new HashMap<>();
         final LinkedHashMap<UUID, PhysicsWire.Stop> stops = new LinkedHashMap<>();
-        final LinkedHashMap<UUID, PhysicsWire.State> checkpoints = new LinkedHashMap<>();
-        final Map<UUID, Long> queuedAt = new HashMap<>();
+        final LinkedHashMap<UUID, PendingCheckpoint> checkpoints = new LinkedHashMap<>();
         Transfer transfer;
         int tokens = BURST_BYTES, messages;
         boolean inFlight, compact;
@@ -183,6 +187,7 @@ final class ServerPhysics implements Physics {
         Peer(long epoch) { this.epoch = epoch; }
     }
     private record Basis(PhysicsWire.State state, long lastFullTick) {}
+    private record PendingCheckpoint(PhysicsWire.State state, long queuedAt, boolean predictionStop) {}
 
     private final Sender sender;
     private final LongSupplier time;
@@ -261,7 +266,7 @@ final class ServerPhysics implements Physics {
         if (peer == null || tick % 8 == 0) return true;
         long now = time.getAsLong();
         if (peer.inFlight && now - peer.dispatchedAt >= CHECKPOINT_QUEUE_TARGET_MS) return false;
-        return peer.queuedAt.values().stream().noneMatch(created -> now - created >= CHECKPOINT_QUEUE_TARGET_MS);
+        return peer.checkpoints.values().stream().noneMatch(pending -> now - pending.queuedAt() >= CHECKPOINT_QUEUE_TARGET_MS);
     }
 
     void receive(UUID viewer, PhysicsWire.Message packet) {
@@ -288,7 +293,6 @@ final class ServerPhysics implements Physics {
                 peer.visible.remove(need.id());
                 peer.bases.remove(need.id());
                 peer.checkpoints.remove(need.id());
-                peer.queuedAt.remove(need.id());
             }
         }
     }
@@ -349,12 +353,14 @@ final class ServerPhysics implements Physics {
     private long advance(Live live, PhysicsInterpreter.Budget budget) {
         PhysicsAbi.Output proposed;
         long guestNanos;
+        boolean predictionStop;
         try {
             Control control = live.host.controls(tick, live.state);
             if (objects.get(live.spec.id()) != live) return -1;
             var input = Physics.input(live.spec, tick, live.state, control);
             Scene scene = live.host.scene(tick);
             if (objects.get(live.spec.id()) != live) return -1;
+            predictionStop = live.stopsPrediction(control);
             live.control = control;
             long guestStart = nanos.getAsLong();
             proposed = live.initialized ? live.kernel.interpreter().step(input, scene, budget) : live.kernel.interpreter().init(input, scene, budget);
@@ -373,7 +379,7 @@ final class ServerPhysics implements Physics {
             if (live.state.stateSchema() != live.spec.stateSchema()) throw new IllegalArgumentException("Authority changed state schema");
             live.tick = tick;
             live.initialized = true;
-            if (objects.get(live.spec.id()) == live) publish(live);
+            if (objects.get(live.spec.id()) == live) publish(live, predictionStop);
         } catch (RuntimeException failed) {
             faults++;
             end(live, End.ADAPTER_FAULT);
@@ -387,7 +393,7 @@ final class ServerPhysics implements Physics {
         return elapsed < 0 ? Long.MAX_VALUE : elapsed;
     }
 
-    private void publish(Live live) {
+    private void publish(Live live, boolean predictionStop) {
         UUID id = live.spec.id();
         Set<UUID> audience = Objects.requireNonNull(live.audience());
         long now = time.getAsLong();
@@ -401,18 +407,20 @@ final class ServerPhysics implements Physics {
             }
             boolean spawn = !Objects.equals(peer.visible.get(id), live.spec.generation());
             if (peer.stops.containsKey(id) || spawn && peer.visible.size() >= MAX_VIEW_OBJECTS) continue;
-            // Stagger updates across ticks. Large audiences keep state admission bounded at the lower rate.
+            // Stagger regular updates. A prediction stop marks the exact boundary before a new motion starts.
             int cadence = peer.visible.size() > 64 ? 4 : 2;
-            if (!spawn && Math.floorMod(id.hashCode(), cadence) != tick % cadence) continue;
-            if (!peer.checkpoints.containsKey(id) && peer.checkpoints.size() + peer.stops.size() >= 128) continue;
+            if (!spawn && !predictionStop && Math.floorMod(id.hashCode(), cadence) != tick % cadence) continue;
+            PendingCheckpoint pending = peer.checkpoints.get(id);
+            if (pending != null && pending.predictionStop()) continue;
+            if (pending == null && peer.checkpoints.size() + peer.stops.size() >= 128) continue;
             Control publicControl = live.spec.clientPrediction() && live.control.predict() ? live.control : new Control(live.control.stepMicros(), live.control.timeScale(), live.control.worldRevision(), live.control.gameplayMicros(), new byte[0], false);
             var value = live.state;
             var publicOutput = live.spec.clientPrediction() ? value : new PhysicsAbi.Output(value.stateSchema(), 0, value.position(), value.velocity(), value.rotation(), new byte[0], List.of());
             var spec = live.spec;
             ObjectSpec publicSpec = spec.clientPrediction() ? spec : new ObjectSpec(id, spec.generation(), spec.dimension(), spec.stateSchema(),
                     0, publicOutput.position(), publicOutput.velocity(), publicOutput.rotation(), new byte[0], false);
-            peer.checkpoints.put(id, new PhysicsWire.State(peer.epoch, id, spec.generation(), tick, spawn ? publicSpec : null, hash, publicControl, publicOutput));
-            peer.queuedAt.putIfAbsent(id, now);
+            var state = new PhysicsWire.State(peer.epoch, id, spec.generation(), tick, spawn ? publicSpec : null, hash, publicControl, publicOutput);
+            peer.checkpoints.put(id, new PendingCheckpoint(state, pending == null ? now : pending.queuedAt(), predictionStop));
         }
     }
 
@@ -428,20 +436,17 @@ final class ServerPhysics implements Physics {
     private void unpublish(Peer peer, Live live) {
         UUID id = live.spec.id();
         peer.checkpoints.remove(id);
-        peer.queuedAt.remove(id);
         peer.bases.remove(id);
         if (peer.visible.containsKey(id)) peer.stops.put(id, new PhysicsWire.Stop(peer.epoch, id, live.spec.generation(), tick));
     }
 
     private void flush(UUID viewer, Peer peer, long now) {
         if (peer.inFlight) return;
-        for (var entry : List.copyOf(peer.queuedAt.entrySet())) {
-            long age = now - entry.getValue();
+        for (var checkpoints = peer.checkpoints.values().iterator(); checkpoints.hasNext();) {
+            long age = now - checkpoints.next().queuedAt();
             // Leave room for protected preparation and the next owner flush within the 500 ms transport window.
             if (age <= CHECKPOINT_ADMISSION_AGE_MS) continue;
-            UUID id = entry.getKey();
-            peer.checkpoints.remove(id);
-            peer.queuedAt.remove(id);
+            checkpoints.remove();
             expiredCheckpoints++;
             // The object is still owned and visible. A fresh checkpoint may follow, and the client already has a lease.
         }
@@ -451,22 +456,25 @@ final class ServerPhysics implements Physics {
             return;
         }
         if (!peer.checkpoints.isEmpty()) {
+            var selected = new ArrayList<PendingCheckpoint>();
             var batch = new ArrayList<PhysicsWire.State>();
             var compactBatch = new ArrayList<PhysicsWire.Checkpoint>();
+            long earliest = now;
             int bytes = 10;
-            for (PhysicsWire.State state : peer.checkpoints.values()) {
+            for (PendingCheckpoint pending : peer.checkpoints.values()) {
+                PhysicsWire.State state = pending.state();
                 var previous = peer.bases.get(state.id());
                 PhysicsWire.Delta delta = peer.compact && previous != null && state.tick() - previous.lastFullTick() < FULL_INTERVAL_TICKS
                         ? PhysicsWire.compact(previous.state(), state) : null;
                 PhysicsWire.Checkpoint frame = delta == null ? state : delta;
                 int next = PhysicsWire.encode(frame).length + 2;
                 if (batch.size() == 64 || bytes + next > PhysicsWire.MAX_BYTES) break;
+                selected.add(pending);
                 batch.add(state);
+                earliest = Math.min(earliest, pending.queuedAt());
                 if (peer.compact) compactBatch.add(frame);
                 bytes += next;
             }
-            long earliest = now;
-            for (var state : batch) earliest = Math.min(earliest, peer.queuedAt.getOrDefault(state.id(), now));
             long queued = earliest;
             PhysicsWire.Message packet = peer.compact ? new PhysicsWire.CompactBatch(peer.epoch, compactBatch) : new PhysicsWire.Batch(peer.epoch, batch);
             if (dispatch(viewer, peer, packet, true, () -> {
@@ -490,10 +498,7 @@ final class ServerPhysics implements Physics {
                     }
                 }
             })) {
-                for (PhysicsWire.State state : batch) {
-                    peer.checkpoints.remove(state.id(), state);
-                    peer.queuedAt.remove(state.id());
-                }
+                for (var pending : selected) peer.checkpoints.remove(pending.state().id(), pending);
             }
             if ((tick & 3) != 0 || peer.inFlight) return;
         }

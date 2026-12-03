@@ -191,7 +191,8 @@ final class ClientPhysics {
         if (old.checkpoint.tick() >= state.tick() || old.spec.stateSchema() != state.output().stateSchema()) return;
         var predicted = old.history.get(state.tick());
         var previous = predicted == null ? old.checkpoint.output() : predicted;
-        boolean snap = vec(previous.position()).distanceTo(vec(state.output().position())) > 1;
+        boolean predictionStopped = old.checkpoint.control().predict() && !state.control().predict();
+        boolean snap = predictionStopped || vec(previous.position()).distanceTo(vec(state.output().position())) > 1;
         old.checkpoint = state;
         old.confirmedAt = now;
         old.predictedTick = state.tick();

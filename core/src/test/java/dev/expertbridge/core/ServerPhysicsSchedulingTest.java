@@ -4,7 +4,9 @@ import dev.expertbridge.api.Physics;
 import dev.expertbridge.api.PhysicsAbi;
 import dev.expertbridge.api.Visuals;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.LongSupplier;
@@ -43,6 +45,57 @@ class ServerPhysicsSchedulingTest {
         assertEquals(1L, server.diagnostics().get("objects").longValue());
         server.tick();
         assertEquals(victimBeforePressure + 4, victim.accepted);
+    }
+
+    @Test void predictionStopSurvivesStaggeringAndAQueuedResume() {
+        var sent = new ArrayList<PhysicsWire.State>();
+        var held = new ArrayDeque<Runnable>();
+        var server = new ServerPhysics((viewer, packet, control, dispatched, failed) -> {
+            if (packet instanceof PhysicsWire.Batch batch) {
+                sent.addAll(batch.states());
+                if (sent.size() == 2) {
+                    held.addLast(dispatched);
+                    return true;
+                }
+            }
+            dispatched.run();
+            return true;
+        }, () -> 0);
+        var viewer = new UUID(0, 41);
+        var owner = server.owner("reflection");
+        var kernel = owner.register(MODULE);
+        var object = new Physics.ObjectSpec(new UUID(0, 2), 1, "minecraft:overworld", 1, 2,
+                Visuals.Vec.ZERO, Visuals.Vec.ZERO, Visuals.Rotation.IDENTITY, new byte[8], true);
+        server.receive(viewer, new PhysicsWire.Features(7, PhysicsAbi.VERSION));
+        owner.prepare(kernel, viewer);
+        server.tick();
+        server.receive(viewer, new PhysicsWire.Prepared(7, kernel.sha256(), true));
+        publish(owner, kernel, object, viewer, 1, true);
+        server.tick();
+        assertTrue(server.ready(viewer, object.id()));
+        publish(owner, kernel, object, viewer, 2, true);
+        server.tick();
+        assertEquals(1, held.size());
+
+        // The even object normally skips tick 3. Keep its contact while tick 4 publishes resumed motion.
+        publish(owner, kernel, object, viewer, 3, false);
+        server.tick();
+        publish(owner, kernel, object, viewer, 4, true);
+        assertEquals(2, sent.size());
+        held.removeFirst().run();
+        server.tick();
+        var contact = sent.getLast();
+        assertEquals(3, contact.tick());
+        assertEquals(3, contact.output().position().x());
+        assertFalse(contact.control().predict());
+    }
+
+    private static void publish(Physics.Owner owner, Physics.Kernel kernel, Physics.ObjectSpec object,
+                                UUID viewer, int step, boolean predict) {
+        var control = new Physics.Control(50_000, predict ? 1 : 0, 0, step * 50_000L, new byte[0], predict);
+        var state = new PhysicsAbi.Output(1, 2, new Visuals.Vec(step, 0, 0), Visuals.Vec.ZERO,
+                Visuals.Rotation.IDENTITY, new byte[0], List.of());
+        assertTrue(owner.publish(kernel, object, control, state, Set.of(viewer)));
     }
 
     private static Physics.ObjectSpec spec(long id) {
