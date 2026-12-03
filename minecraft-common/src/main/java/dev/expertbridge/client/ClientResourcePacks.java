@@ -1,8 +1,8 @@
 package dev.expertbridge.client;
 
-import com.google.gson.*;
-import java.io.*;
-import java.nio.*;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -118,65 +118,8 @@ public final class ClientResourcePacks {
     public static boolean contains(Identifier id) { return ready(id.getNamespace()) && packs.getOrDefault(id.getNamespace(), Map.of()).containsKey(id); }
 
     static Map<Identifier, byte[]> prepare(String namespace, Map<String, byte[]> entries) {
-        if (entries.isEmpty()) return Map.of();
-        if (!namespace.matches("[a-z0-9_][a-z0-9_.-]{0,63}") || Set.of("minecraft", "realms", "expertbridge").contains(namespace)) throw new IllegalArgumentException("Reserved GUI namespace");
-        Map<Identifier, byte[]> result = new LinkedHashMap<>();
-        long pixels = 0; int fonts = 0;
-        for (var e : entries.entrySet()) {
-            String prefix = "assets/" + namespace + "/";
-            if (!e.getKey().startsWith(prefix)) throw new IllegalArgumentException("Cross namespace GUI asset");
-            String p = e.getKey().substring(prefix.length()); byte[] b = e.getValue();
-            if (p.length() > 192 || !p.matches("[a-z0-9_./-]+") || p.contains("..") || p.contains("//")) throw new IllegalArgumentException("GUI asset path");
-            if (p.startsWith("textures/") && p.endsWith(".png")) {
-                if (b.length < 33 || b.length > 4*1024*1024) throw new IllegalArgumentException("PNG bytes");
-                ByteBuffer h = ByteBuffer.wrap(b).order(ByteOrder.BIG_ENDIAN);
-                if (h.getLong() != 0x89504e470d0a1a0aL || h.getInt() != 13 || h.getInt() != 0x49484452) throw new IllegalArgumentException("PNG header");
-                int w = h.getInt(), height = h.getInt();
-                if (w < 1 || height < 1 || w > 4096 || height > 4096 || (pixels += (long)w*height) > 16_777_216) throw new IllegalArgumentException("PNG pixel budget");
-                try { var image = javax.imageio.ImageIO.read(new javax.imageio.stream.MemoryCacheImageInputStream(new ByteArrayInputStream(b))); if (image == null || image.getWidth()!=w || image.getHeight()!=height) throw new IllegalArgumentException("PNG decode"); image.flush(); }
-                catch(IOException bad) { throw new IllegalArgumentException("PNG decode",bad); }
-            } else if (p.startsWith("font/") && p.endsWith(".ttf")) {
-                if (++fonts > 8 || b.length < 12 || b.length > 2*1024*1024) throw new IllegalArgumentException("TTF budget");
-                ByteBuffer h = ByteBuffer.wrap(b).order(ByteOrder.BIG_ENDIAN);
-                if (h.getInt() != 0x00010000) throw new IllegalArgumentException("TrueType signature");
-                int count = Short.toUnsignedInt(h.getShort());
-                if (count < 1 || count > 256 || 12+count*16 > b.length) throw new IllegalArgumentException("TrueType tables");
-                for(int i=0;i<count;i++) { long offset=Integer.toUnsignedLong(h.getInt(12+i*16+8)), length=Integer.toUnsignedLong(h.getInt(12+i*16+12)); if(offset+length>b.length) throw new IllegalArgumentException("TrueType table bounds"); }
-            } else if (p.startsWith("font/") && p.endsWith(".json")) {
-                if(b.length>16384) throw new IllegalArgumentException("Font definition budget");
-            } else throw new IllegalArgumentException("Unsupported GUI asset");
-            if(result.size()>=256 || result.put(Identifier.fromNamespaceAndPath(namespace,p), b)!=null) throw new IllegalArgumentException("GUI entry budget");
-        }
-        for(var e:result.entrySet()) if(e.getKey().getPath().endsWith(".json")) validateFont(namespace,e.getValue(),result);
-        return Map.copyOf(result);
+        return GuiPackAssets.prepare(namespace, entries);
     }
-    private static void validateFont(String namespace, byte[] bytes, Map<Identifier,byte[]> assets) {
-        String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-        int depth=0; boolean quoted=false, escaped=false;
-        for(char c:json.toCharArray()) {
-            if(quoted) { if(escaped) escaped=false; else if(c=='\\') escaped=true; else if(c=='"') quoted=false; }
-            else if(c=='"') quoted=true;
-            else if(c=='{' || c=='[') { if(++depth>16) throw new IllegalArgumentException("Font JSON depth"); }
-            else if(c=='}' || c==']') depth--;
-        }
-        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
-        if(!root.keySet().equals(Set.of("providers"))) throw new IllegalArgumentException("Font keys");
-        JsonArray providers=root.getAsJsonArray("providers");
-        if(providers.isEmpty() || providers.size()>4) throw new IllegalArgumentException("Font providers");
-        for(JsonElement value:providers) {
-            JsonObject p=value.getAsJsonObject(); String type=p.get("type").getAsString();
-            if(type.equals("reference")) {
-                if(!p.keySet().equals(Set.of("type","id")) || !p.get("id").getAsString().equals("minecraft:default")) throw new IllegalArgumentException("Font reference");
-            } else if(type.equals("ttf")) {
-                if(!Set.of("type","file","shift","size","oversample").containsAll(p.keySet())) throw new IllegalArgumentException("Font provider keys");
-                Identifier file=Identifier.parse(p.get("file").getAsString());
-                if(!file.getNamespace().equals(namespace) || !file.getPath().endsWith(".ttf") || !assets.containsKey(Identifier.fromNamespaceAndPath(namespace,"font/"+file.getPath()))) throw new IllegalArgumentException("Font file");
-                number(p,"size",18,1,48); number(p,"oversample",1,1,3);
-                if(p.has("shift")) { JsonArray a=p.getAsJsonArray("shift"); if(a.size()!=2) throw new IllegalArgumentException("Font shift"); for(JsonElement n:a) { double d=n.getAsDouble(); if(!Double.isFinite(d)||Math.abs(d)>32)throw new IllegalArgumentException("Font shift"); } }
-            } else throw new IllegalArgumentException("Font provider type");
-        }
-    }
-    private static void number(JsonObject p,String key,double fallback,double min,double max) { double n=p.has(key)?p.get(key).getAsDouble():fallback; if(!Double.isFinite(n)||n<min||n>max)throw new IllegalArgumentException("Font "+key); }
 
     static CompletableFuture<Void> install(String namespace, String hash, Map<Identifier,byte[]> assets,
                                            BooleanSupplier active) {
