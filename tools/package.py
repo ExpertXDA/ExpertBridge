@@ -14,11 +14,16 @@ from release_sources import write_tracked_source_zip
 
 ROOT = Path(__file__).resolve().parents[1]
 ZIP_TIME = (2026, 12, 2, 0, 0, 0)
-REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples')
+REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples', 'ui-example')
 OPTIONAL_ROLES = ('neoforge', 'forge')
 CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
+IMAGE_CODEC_LICENSE = 'docs/licenses/TwelveMonkeys-LICENSE.txt'
 BRIDGE_LICENSES = {'META-INF/LICENSE.md': 'LICENSE.md', 'META-INF/LICENSE.ru.md': 'docs/ru/LICENSE.md'}
-DISTRIBUTION_DOCS = (*BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE)
+DISTRIBUTION_DOCS = (
+    *BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE, IMAGE_CODEC_LICENSE,
+    'docs/en/INSTALL.md', 'docs/ru/INSTALL.md',
+    'docs/en/reference/COMMUNICATION_UI.md', 'docs/ru/reference/COMMUNICATION_UI.md',
+)
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
 
@@ -63,6 +68,12 @@ def inspect_jar(file, role):
             languages = [json.loads(jar.read(f'assets/expertbridge/lang/{locale}.json')) for locale in ('ru_ru', 'en_us')]
             if languages[0].keys() != languages[1].keys():
                 raise ValueError(f'Incomplete translations in {file.name}')
+            if jar.read('META-INF/licenses/TwelveMonkeys-LICENSE.txt') != (ROOT / IMAGE_CODEC_LICENSE).read_bytes():
+                raise ValueError(f'Unexpected image codec license in {file.name}')
+            for entry in ('dev/expertbridge/internal/imagecodec/imageio/plugins/webp/WebPImageReaderSpi.class',
+                          'assets/expertbridge/shaders/core/ui_glass.fsh'):
+                if entry not in names:
+                    raise ValueError(f'Missing client resource in {file.name}: {entry}')
         return {'file': file.name, 'sha256': digest(file.read_bytes()), 'classes': len(classes)}
 
 
