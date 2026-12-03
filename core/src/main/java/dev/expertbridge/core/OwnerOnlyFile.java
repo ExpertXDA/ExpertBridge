@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
@@ -27,6 +28,7 @@ import java.util.Set;
 
 /** Owner-only, no-follow access for configuration files that contain reusable secrets. */
 public final class OwnerOnlyFile {
+    private static final Path LINUX_THREAD_STATUS = Path.of("/proc/thread-self/status");
     private static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS =
             Set.of(
                     PosixFilePermission.OWNER_READ,
@@ -48,7 +50,7 @@ public final class OwnerOnlyFile {
     public static Path prepareDirectory(Path directory, String purpose) throws IOException {
         directory = normalize(directory);
         purpose = Objects.requireNonNull(purpose, "purpose");
-        UserPrincipal owner = currentUser(directory, purpose);
+        ServiceAccount owner = currentUser(directory, purpose);
         if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
             if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS))
                 throw refuse(
@@ -77,7 +79,7 @@ public final class OwnerOnlyFile {
         path = normalize(path);
         purpose = Objects.requireNonNull(purpose, "purpose");
         Objects.requireNonNull(reader, "reader");
-        UserPrincipal owner = currentUser(path, purpose);
+        ServiceAccount owner = currentUser(path, purpose);
         secure(path, owner, false, purpose);
 
         SeekableByteChannel channel;
@@ -102,7 +104,7 @@ public final class OwnerOnlyFile {
         Objects.requireNonNull(writer, "writer");
         Path parent = path.getParent();
         if (parent == null) throw refuse(path, purpose, "secret file has no parent directory");
-        UserPrincipal owner = currentUser(path, purpose);
+        ServiceAccount owner = currentUser(path, purpose);
 
         SeekableByteChannel channel;
         try {
@@ -147,7 +149,14 @@ public final class OwnerOnlyFile {
         return Objects.requireNonNull(path, "path").toAbsolutePath().normalize();
     }
 
-    private static UserPrincipal currentUser(Path path, String purpose) throws IOException {
+    private static ServiceAccount currentUser(Path path, String purpose) throws IOException {
+        if ("Linux".equals(System.getProperty("os.name"))) {
+            try {
+                return new ServiceAccount(null, linuxEffectiveUid());
+            } catch (IOException | UnsupportedOperationException error) {
+                throw refuse(path, purpose, "cannot identify the service account's numeric UID", error);
+            }
+        }
         String name =
                 ProcessHandle.current()
                         .info()
@@ -161,31 +170,54 @@ public final class OwnerOnlyFile {
                                                 "cannot identify the service account that must own"
                                                         + " the secret"));
         try {
-            return path.getFileSystem()
+            var principal = path.getFileSystem()
                     .getUserPrincipalLookupService()
                     .lookupPrincipalByName(name);
+            return new ServiceAccount(principal, null);
         } catch (IOException | UnsupportedOperationException error) {
             throw refuse(path, purpose, "cannot resolve service account " + name, error);
         }
     }
 
+    private static int linuxEffectiveUid() throws IOException {
+        if (!"proc".equals(Files.getFileStore(LINUX_THREAD_STATUS).type())) {
+            throw new IOException("Thread status is not on procfs");
+        }
+        for (String line : Files.readAllLines(LINUX_THREAD_STATUS, StandardCharsets.ISO_8859_1)) {
+            if (!line.startsWith("Uid:")) continue;
+            // Linux reports the real, effective, saved and filesystem UIDs in this order.
+            String[] ids = line.substring(4).trim().split("\\s+");
+            if (ids.length != 4) break;
+            try {
+                int effectiveUid = Integer.parseUnsignedInt(ids[1]);
+                int filesystemUid = Integer.parseUnsignedInt(ids[3]);
+                if (effectiveUid == filesystemUid && effectiveUid != -1) return effectiveUid;
+            } catch (NumberFormatException error) {
+                throw new IOException("Invalid numeric UID in procfs thread status", error);
+            }
+            break;
+        }
+        throw new IOException("Cannot verify matching effective and filesystem UIDs");
+    }
+
     private static FileAttribute<?>[] creationAttributes(
-            Path parent, UserPrincipal owner, boolean directory, String purpose)
+            Path parent, ServiceAccount owner, boolean directory, String purpose)
             throws IOException {
         if (Files.getFileAttributeView(parent, PosixFileAttributeView.class) != null) {
             Set<PosixFilePermission> permissions =
                     directory ? DIRECTORY_PERMISSIONS : FILE_PERMISSIONS;
             return new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(permissions)};
         }
-        if (Files.getFileAttributeView(parent, AclFileAttributeView.class) != null)
+        if (owner.principal() != null
+                && Files.getFileAttributeView(parent, AclFileAttributeView.class) != null)
             return new FileAttribute<?>[] {
-                new InitialAttribute<>("acl:acl", List.of(ownerEntry(owner, directory)))
+                new InitialAttribute<>("acl:acl", List.of(ownerEntry(owner.principal(), directory)))
             };
         throw refuse(parent, purpose, "filesystem exposes neither POSIX permissions nor ACLs");
     }
 
     private static void secure(
-            Path path, UserPrincipal owner, boolean directory, String purpose) throws IOException {
+            Path path, ServiceAccount account, boolean directory, String purpose) throws IOException {
         boolean expectedType =
                 directory
                         ? Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
@@ -202,9 +234,7 @@ public final class OwnerOnlyFile {
                 Files.getFileAttributeView(
                         path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
         if (posix != null) {
-            var before = posix.readAttributes();
-            if (!before.owner().equals(owner))
-                throw refuse(path, purpose, "path is not owned by the service account");
+            verifyPosix(path, posix, account, directory, purpose, null);
             Set<PosixFilePermission> expected =
                     directory ? DIRECTORY_PERMISSIONS : FILE_PERMISSIONS;
             try {
@@ -213,17 +243,15 @@ public final class OwnerOnlyFile {
                 throw refuse(
                         path, purpose, "cannot enforce owner-only POSIX permissions", error);
             }
-            var after = posix.readAttributes();
-            if (!after.owner().equals(owner) || !after.permissions().equals(expected))
-                throw refuse(
-                        path, purpose, "owner-only POSIX permissions could not be verified");
+            verifyPosix(path, posix, account, directory, purpose, expected);
             return;
         }
 
         var acl =
                 Files.getFileAttributeView(
                         path, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (acl == null)
+        var owner = account.principal();
+        if (acl == null || owner == null)
             throw refuse(
                     path, purpose, "filesystem exposes neither POSIX permissions nor ACLs");
         if (!acl.getOwner().equals(owner))
@@ -236,6 +264,33 @@ public final class OwnerOnlyFile {
         }
         if (!acl.getOwner().equals(owner) || !acl.getAcl().equals(List.of(expected)))
             throw refuse(path, purpose, "owner-only ACL could not be verified");
+    }
+
+    private static void verifyPosix(
+            Path path,
+            PosixFileAttributeView posix,
+            ServiceAccount owner,
+            boolean directory,
+            String purpose,
+            Set<PosixFilePermission> expectedPermissions)
+            throws IOException {
+        boolean owned;
+        Object permissions;
+        if (owner.uid() != null) {
+            // Check numeric ownership, file type and mode from the same no-follow stat.
+            var attributes = Files.readAttributes(
+                    path, "unix:uid,permissions,isDirectory,isRegularFile", LinkOption.NOFOLLOW_LINKS);
+            var expectedType = attributes.get(directory ? "isDirectory" : "isRegularFile");
+            owned = Boolean.TRUE.equals(expectedType) && owner.uid().equals(attributes.get("uid"));
+            permissions = attributes.get("permissions");
+        } else {
+            var attributes = posix.readAttributes();
+            owned = attributes.owner().equals(owner.principal());
+            permissions = attributes.permissions();
+        }
+        if (!owned) throw refuse(path, purpose, "path is not owned by the service account");
+        if (expectedPermissions != null && !expectedPermissions.equals(permissions))
+            throw refuse(path, purpose, "owner-only POSIX permissions could not be verified");
     }
 
     private static AclEntry ownerEntry(UserPrincipal owner, boolean directory) {
@@ -260,4 +315,6 @@ public final class OwnerOnlyFile {
     }
 
     private record InitialAttribute<T>(String name, T value) implements FileAttribute<T> {}
+
+    private record ServiceAccount(UserPrincipal principal, Integer uid) {}
 }
