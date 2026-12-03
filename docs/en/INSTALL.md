@@ -8,3 +8,7 @@
 Fabric Bridge includes ERP 1.2.1. Install the separate ERP JAR when you want ordinary pack handling without installing Bridge. The bundled ERP handles ordinary resource packs if the connected server has no Bridge. Bridge-specific features are negotiated with the server.
 
 For standalone testing, the Paper plugin and client suffice. The example plugin is optional. [Build and rollback](BUILD.md) covers a change to an existing installation.
+
+## Controls
+
+Open **Options → Controls → Key Binds → ExpertBridge Controls** to edit Bridge actions and inspect the keyboard map. You can assign a shortcut in the ExpertBridge section of Key Binds. The map lists each key's configured game and Bridge actions, including the mod or plugin ID when available.

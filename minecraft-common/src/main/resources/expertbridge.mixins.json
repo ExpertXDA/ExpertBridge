@@ -15,6 +15,8 @@
     "CameraPerspectiveInputMixin",
     "CameraFovMixin",
     "KeyMappingAccessor",
+    "BridgeOptionsMixin",
+    "BridgeKeyBindsScreenMixin",
     "EditBoxAccessor",
     "VisualFrameMixin",
     "LivingRendererAccess",

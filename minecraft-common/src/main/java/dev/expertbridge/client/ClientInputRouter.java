@@ -1,6 +1,5 @@
 package dev.expertbridge.client;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 
 import dev.expertbridge.api.ActionDefinition;
@@ -9,7 +8,6 @@ import dev.expertbridge.api.InputContext;
 import dev.expertbridge.core.ContextInput;
 import dev.expertbridge.core.InputEngine;
 import dev.expertbridge.core.Profiles;
-import dev.expertbridge.mixin.KeyMappingAccessor;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
@@ -17,7 +15,6 @@ import net.minecraft.network.chat.Component;
 
 import org.lwjgl.glfw.GLFW;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -156,11 +153,6 @@ final class ClientInputRouter {
             captureKey(screen, key, action);
             return;
         }
-        if (key == GLFW.GLFW_KEY_F8 && action == GLFW.GLFW_PRESS && minecraft.screen == null) {
-            reset();
-            minecraft.setScreen(new BridgeScreen(false));
-            return;
-        }
         if (!ClientBridge.active()
                 || minecraft.screen != null
                 || minecraft.getOverlay() != null
@@ -274,26 +266,6 @@ final class ClientInputRouter {
     }
 
     static String conflicts(ActionDefinition action) {
-        var keys = ClientBridge.binding(action);
-        if (keys.isEmpty()) return "";
-        var names = new ArrayList<String>();
-        for (var other : ClientBridge.actions.values()) {
-            if (!other.id().equals(action.id())
-                    && !ClientBridge.hidden(other)
-                    && new HashSet<>(ClientBridge.binding(other)).equals(new HashSet<>(keys))) {
-                names.add(label(other).name());
-            }
-        }
-        for (var mapping : Minecraft.getInstance().options.keyMappings) {
-            var key = ((KeyMappingAccessor) (Object) mapping).bridge$key();
-            int code =
-                    key.getType() == InputConstants.Type.MOUSE
-                            ? -1 - key.getValue()
-                            : key.getValue();
-            if (keys.contains(code))
-                names.add(Component.translatable(mapping.getName()).getString());
-        }
-        if (keys.contains(GLFW.GLFW_KEY_F8)) names.add("ExpertBridge F8");
-        return String.join(", ", names);
+        return BridgeKeyUses.conflicts(action);
     }
 }

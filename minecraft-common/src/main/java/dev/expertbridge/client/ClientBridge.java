@@ -598,6 +598,11 @@ public final class ClientBridge {
         REMOTE_UI.send(packet);
     }
 
+    static void resetControlCapture() {
+        INPUT.reset();
+        INPUT.cancelCapture();
+    }
+
     public static boolean routeKey(int key, int action) {
         return routeKey(key, action, 0);
     }

@@ -1,5 +1,6 @@
 package dev.expertbridge.fabric;
 
+import dev.expertbridge.client.BridgeKeyControls;
 import dev.expertbridge.client.ClientBridge;
 import dev.expertbridge.client.ClientResourcePacks;
 import dev.expertbridge.minecraft.BridgePayload;
@@ -12,6 +13,8 @@ import net.fabricmc.loader.api.FabricLoader;
 public final class FabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         FabricLoader loader = FabricLoader.getInstance();
+        BridgeKeyControls.modNames(id -> loader.getModContainer(id)
+                .map(mod -> mod.getMetadata().getName()).orElse(null));
         var providers = loader.getEntrypoints(PackCoordination.ENTRYPOINT, PackCoordination.class);
         if (providers.size() != 1) throw new IllegalStateException("ExpertBridge requires one ERP coordination provider");
         PackCoordination coordinator = providers.getFirst();

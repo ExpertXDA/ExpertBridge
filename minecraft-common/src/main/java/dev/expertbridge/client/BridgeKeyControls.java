@@ -1,0 +1,60 @@
+package dev.expertbridge.client;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import java.util.function.Function;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.resources.Identifier;
+import org.lwjgl.glfw.GLFW;
+
+/** Entry points shared by the native key bindings menu and the configured shortcut. */
+public final class BridgeKeyControls {
+    private static final KeyMapping OPEN = new KeyMapping(
+            "key.expertbridge.open_controls",
+            InputConstants.Type.KEYSYM,
+            InputConstants.UNKNOWN.getValue(),
+            KeyMapping.Category.register(Identifier.fromNamespaceAndPath("expertbridge", "controls")));
+
+    private static Function<String, String> modNames = ignored -> null;
+
+    private BridgeKeyControls() {}
+
+    public static KeyMapping openMapping() {
+        return OPEN;
+    }
+
+    public static void modNames(Function<String, String> lookup) {
+        modNames = lookup;
+    }
+
+    static String knownModName(String id) {
+        return modNames.apply(id);
+    }
+
+    public static void open(Screen parent) {
+        ClientBridge.resetControlCapture();
+        Minecraft.getInstance().setScreen(new BridgeScreen(false, parent));
+    }
+
+    public static boolean keyboard(long window, int action, KeyEvent event) {
+        return action == GLFW.GLFW_PRESS && !OPEN.isUnbound() && OPEN.matches(event)
+                && openShortcut(window);
+    }
+
+    public static boolean mouse(long window, int action, MouseButtonInfo button) {
+        return action == GLFW.GLFW_PRESS && !OPEN.isUnbound()
+                && OPEN.matchesMouse(new MouseButtonEvent(0, 0, button)) && openShortcut(window);
+    }
+
+    private static boolean openShortcut(long window) {
+        var client = Minecraft.getInstance();
+        if (client.getWindow().handle() != window || !client.isWindowActive() || client.player == null
+                || client.screen != null || client.getOverlay() != null) return false;
+        open(null);
+        return true;
+    }
+}

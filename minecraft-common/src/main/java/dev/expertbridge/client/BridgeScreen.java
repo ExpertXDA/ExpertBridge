@@ -11,6 +11,7 @@ import java.util.*;
 
 public final class BridgeScreen extends Screen {
     private final boolean consent;
+    private final Screen parent;
     private boolean advanced;
     private long revision;
     private int page, category;
@@ -21,8 +22,13 @@ public final class BridgeScreen extends Screen {
     private int left, contentWidth, listY, capacity;
 
     public BridgeScreen(boolean consent) {
+        this(consent, null);
+    }
+
+    public BridgeScreen(boolean consent, Screen parent) {
         super(Component.literal("ExpertBridge"));
         this.consent = consent;
+        this.parent = parent;
     }
 
     public void refresh() {
@@ -70,7 +76,11 @@ public final class BridgeScreen extends Screen {
             }
             rows = ClientBridge.actions.values().stream().toList();
         } else {
-            search = new EditBox(font, left, 70, contentWidth / 2 - 4, 22, t("search"));
+            int mapWidth = Math.min(104, contentWidth / 3);
+            int filtersWidth = contentWidth - mapWidth - 6;
+            search = new EditBox(font, left, 70, filtersWidth / 2 - 4, 22, t("search"));
+            button(left + filtersWidth + 6, 70, mapWidth, 22, t("keymap"),
+                    0xff79dfff, () -> minecraft.setScreen(new BridgeKeyMapScreen(this)));
             search.setMaxLength(96);
             search.setValue(query);
             search.setHint(t("search"));
@@ -83,9 +93,9 @@ public final class BridgeScreen extends Screen {
                     });
             addRenderableWidget(search);
             button(
-                    left + contentWidth / 2 + 3,
+                    left + filtersWidth / 2 + 3,
                     70,
-                    contentWidth / 2 - 3,
+                    filtersWidth / 2 - 3,
                     22,
                     category == 0
                             ? t("all_categories")
@@ -310,16 +320,11 @@ public final class BridgeScreen extends Screen {
                     left + 7,
                     y + 5,
                     0xfff8f5ff);
-            String detail =
-                    consent
-                            ? ClientBridge.label(a).category() + " · " + a.scope()
-                            : ClientBridge.label(a).category()
-                                    + (ClientBridge.hidden(a)
-                                            ? " · " + t("hidden").getString()
-                                            : "");
+            String detail = BridgeKeyUses.owner(a).getString() + " · " + ClientBridge.label(a).category();
+            if (!consent && ClientBridge.hidden(a)) detail += " · " + t("hidden").getString();
             String conflict = consent ? "" : ClientBridge.conflicts(a);
             if (!conflict.isEmpty())
-                detail = "! " + t("conflict").getString() + (advanced ? ": " + conflict : "");
+                detail = "! " + conflict;
             g.drawString(
                     font,
                     font.plainSubstrByWidth(detail, textW),
@@ -330,7 +335,8 @@ public final class BridgeScreen extends Screen {
                 g.setTooltipForNextFrame(
                         font,
                         Component.literal(
-                                ClientBridge.label(a).description() + " [" + a.id() + "]"),
+                                ClientBridge.label(a).description() + " [" + a.id() + "]"
+                                        + (conflict.isEmpty() ? "" : "\n" + t("conflict").getString() + " " + conflict)),
                         mx,
                         my);
         }
@@ -367,6 +373,6 @@ public final class BridgeScreen extends Screen {
     @Override
     public void onClose() {
         ClientBridge.capturing = null;
-        minecraft.setScreen(null);
+        minecraft.setScreen(parent);
     }
 }

@@ -1,5 +1,6 @@
 package dev.expertbridge.mixin;
 
+import dev.expertbridge.client.BridgeKeyControls;
 import dev.expertbridge.client.ClientBridge;
 
 import net.minecraft.client.MouseHandler;
@@ -29,7 +30,7 @@ public class MouseMixin implements dev.expertbridge.client.CameraPointerBuffer {
             net.minecraft.client.input.MouseButtonInfo info,
             int action,
             CallbackInfo ci) {
-        if (dev.expertbridge.client.ClientAvatarFreeTouchInput.button(info,action)||dev.expertbridge.client.ClientAvatarContactInput.button(info.button(),action)||dev.expertbridge.client.ClientSceneButtons.button(info.button(),action)||ClientBridge.routeKey(-1 - info.button(), action)) ci.cancel();
+        if (BridgeKeyControls.mouse(window, action, info) || dev.expertbridge.client.ClientAvatarFreeTouchInput.button(info,action)||dev.expertbridge.client.ClientAvatarContactInput.button(info.button(),action)||dev.expertbridge.client.ClientSceneButtons.button(info.button(),action)||ClientBridge.routeKey(-1 - info.button(), action)) ci.cancel();
     }
 
     @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
