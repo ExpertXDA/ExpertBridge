@@ -327,8 +327,24 @@ public final class ClientResourcePacks {
     public static List<PackResources> append(List<PackResources> original) {
         if(packs.isEmpty())return original;
         List<PackResources> out=new ArrayList<>(original);
-        packs.forEach((namespace,assets)->out.add(new MemoryPack(namespace,assets)));
+        packs.forEach((namespace,assets)->{
+            requireIsolatedNamespace(original, namespace, assets.keySet());
+            out.add(new MemoryPack(namespace,assets));
+        });
         return out;
+    }
+    static void requireIsolatedNamespace(List<PackResources> original, String namespace,
+                                         Collection<Identifier> assets) {
+        for (PackResources pack : original) {
+            if (pack.getNamespaces(PackType.CLIENT_RESOURCES).contains(namespace)) {
+                throw new IllegalArgumentException("GUI namespace already owned by client resources");
+            }
+            for (Identifier asset : assets) {
+                if (pack.getResource(PackType.CLIENT_RESOURCES, asset) != null) {
+                    throw new IllegalArgumentException("GUI asset already owned by client resources");
+                }
+            }
+        }
     }
     private record MemoryPack(String namespace,Map<Identifier,byte[]> assets) implements PackResources {
         public IoSupplier<InputStream> getRootResource(String... path) { return null; }
