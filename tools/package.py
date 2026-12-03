@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 import struct
 import subprocess
 import tempfile
@@ -17,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ZIP_TIME = (2026, 12, 2, 0, 0, 0)
 REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples')
 OPTIONAL_ROLES = ('neoforge', 'forge')
+CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
+DISTRIBUTION_DOCS = ('docs/NOTICES.md', CHICORY_LICENSE)
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
 
@@ -49,6 +50,9 @@ def inspect_jar(file, role):
                 raise ValueError(f'Unexpected Java class version in {file.name}: {name}')
             if role == 'api' and not name.startswith('dev/expertbridge/api/'):
                 raise ValueError(f'Platform dependency in SDK: {name}')
+        if role in ('fabric', 'paper'):
+            if jar.read('META-INF/licenses/Chicory-LICENSE.txt') != (ROOT / CHICORY_LICENSE).read_bytes():
+                raise ValueError(f'Unexpected Chicory license in {file.name}')
         if role in ('fabric', 'neoforge', 'forge'):
             languages = [json.loads(jar.read(f'assets/expertbridge/lang/{locale}.json')) for locale in ('ru_ru', 'en_us')]
             if languages[0].keys() != languages[1].keys():
@@ -83,7 +87,7 @@ def main():
     if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT, text=True):
         parser.error('commit production source changes before building a release archive')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    version = re.search(r"version\s*=\s*'([^']+)'", (ROOT / 'build.gradle').read_text(encoding='utf-8'))[1]
+    version = (ROOT / 'gradle/bridge-version.txt').read_text(encoding='utf-8').strip()
     roles = tuple(dict.fromkeys((*REQUIRED_ROLES, *args.loader)))
     inputs = {role: build_artifact(role, version) for role in roles}
     inventory = {role: inspect_jar(path, role) for role, path in inputs.items()}
@@ -97,13 +101,21 @@ def main():
         source_zip = directory / (stem + '-sources.zip')
         write_tracked_source_zip(source_zip, ROOT, source_member, date_time=ZIP_TIME,
                                  executable_names=('gradlew', 'forge/gradlew'),
-                                 required_names=('README.md', 'build.gradle', 'settings.gradle', 'gradlew'))
+                                 required_names=('README.md', 'build.gradle', 'settings.gradle', 'gradlew',
+                                                 'gradle/bridge-version.txt', *DISTRIBUTION_DOCS))
         inventory_path = directory / 'INVENTORY.json'
         inventory_path.write_text(json.dumps(audit, indent=2) + '\n', encoding='utf-8')
         binary = directory / (stem + '-binary.zip')
-        with zipfile.ZipFile(binary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(source_zip) as sources, zipfile.ZipFile(binary, 'w') as archive:
+            if args.erp_standalone is not None:
+                standalone_data = args.erp_standalone.read_bytes()
+                if digest(standalone_data) != audit['embeddedErp']['sha256']:
+                    raise ValueError('Standalone ERP changed while packaging')
+                write_member(archive, f'jars/erp/{args.erp_standalone.name}', standalone_data)
             for role, path in inputs.items():
                 write_member(archive, f'jars/{role}/{path.name}', path.read_bytes())
+            for name in DISTRIBUTION_DOCS:
+                write_member(archive, name, sources.read(name))
             write_member(archive, 'INVENTORY.json', inventory_path.read_bytes())
         with zipfile.ZipFile(binary) as archive:
             if archive.testzip() is not None:

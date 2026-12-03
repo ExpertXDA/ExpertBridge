@@ -16,7 +16,7 @@ if a.package is None:
 if len(a.package)>160 or any(not re.fullmatch(r'[a-z][a-z0-9_]*',part) or part in keywords for part in a.package.split('.')):p.error('Invalid Java package')
 root=Path(__file__).resolve().parents[1];target=a.out.resolve()
 if target.exists() and (not target.is_dir() or any(target.iterdir())):p.error('Destination must be absent or an empty directory; existing work is never overwritten')
-version=re.search(r"version\s*=\s*'([^']+)'",(root/'build.gradle').read_text(encoding='utf-8')).group(1)
+version=(root / 'gradle/bridge-version.txt').read_text(encoding='ascii').strip()
 api=root/'api/build/libs'/('expertbridge-api-'+version+'.jar');bukkit=root/'tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar'
 for source in (api,bukkit,root/'gradlew',root/'gradlew.bat',root/'gradle/wrapper/gradle-wrapper.jar',root/'gradle/wrapper/gradle-wrapper.properties'):
  if not source.is_file():p.error('Missing local build dependency: '+str(source))

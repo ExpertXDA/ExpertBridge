@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0-dev.31
+
+- Separates resource profile validation from viewer lifecycle and GUI asset validation from native reload.
+- Uses one version source for release packaging and the separate Forge project.
+- Includes the Apache 2.0 license text for Chicory in distributions that contain its runtime.
+
+## 3.0.0-dev.30
+
+- Coordinates Bridge GUI resources with ordinary resource packs through the embedded ERP.
+- Shows progress for Bridge resource loading during initial enrollment.
+- Uses the independently built ERP artifact as the Fabric nested mod.
+
 ## 3.0.0-dev.29
 
 - Releases profile-owned bundles when their last profile closes. A late native reload can no longer restore their readiness. Ordinary resource packs keep their own apply result.

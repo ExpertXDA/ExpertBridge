@@ -5,9 +5,11 @@ plugins {
 
 apply from: 'gradle/windows-test-classpath.gradle'
 
+def bridgeVersion = file('gradle/bridge-version.txt').getText('UTF-8').trim()
+
 allprojects {
     group = 'dev.expertbridge'
-    version = '3.0.0-dev.30'
+    version = bridgeVersion
     repositories { mavenCentral() }
 }
 

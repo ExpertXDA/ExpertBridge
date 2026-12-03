@@ -39,6 +39,9 @@ dependencies {
 sourceSets.main.java.srcDir '../minecraft-common/src/main/java'
 sourceSets.main.resources.srcDir '../minecraft-common/src/main/resources'
 loom { runs { client { client(); runDir '../run/fabric' }; server { server(); runDir '../run/fabric-server' } } }
+tasks.named('jar') {
+    from(rootProject.file('docs/licenses/Chicory-LICENSE.txt')) { into 'META-INF/licenses' }
+}
 tasks.named('remapJar') {
     archiveClassifier = 'fabric'
     // ERP already is a remapped Fabric mod, including its own nested core.

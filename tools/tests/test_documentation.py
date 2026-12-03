@@ -13,7 +13,7 @@ class DocumentationTests(unittest.TestCase):
         english = {page.name for page in (ROOT / 'docs/en').glob('*.md')}
         russian = {page.name for page in (ROOT / 'docs/ru').glob('*.md')}
         required = {'README.md', 'INSTALL.md', 'CONFIGURATION.md', 'ARCHITECTURE.md', 'PROTOCOL.md',
-                    'SDK.md', 'RESOURCES.md', 'PHYSICS.md', 'BUILD.md', 'RELEASE.md',
+                    'SDK.md', 'RESOURCES.md', 'PHYSICS.md', 'PHYSICS_ABI_V1.md', 'BUILD.md', 'RELEASE.md',
                     'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md'}
         self.assertEqual(required, english)
         self.assertEqual(english, russian)
