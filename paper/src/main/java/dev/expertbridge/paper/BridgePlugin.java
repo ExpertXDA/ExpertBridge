@@ -227,6 +227,11 @@ public final class BridgePlugin extends JavaPlugin
     }
 
     private boolean runCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && args[0].equalsIgnoreCase("voice-share")) {
+            if (sender instanceof Player player) runtime.voiceSharing(player, args);
+            else sender.sendMessage("Only players can grant microphone consent.");
+            return true;
+        }
         if (args.length == 1 && args[0].equalsIgnoreCase("multimedia") && sender.hasPermission("expertbridge.admin.status")) {
             sender.sendMessage(runtime.multimediaStatus());
             return true;

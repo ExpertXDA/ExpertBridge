@@ -21,7 +21,7 @@ interface ExternalMultimedia extends AutoCloseable {
 
     /** A provider callback never waits for a decode, an encoder, or another provider's transport. */
     abstract class Link implements MultimediaRouter.Endpoint, AutoCloseable {
-        private record Incoming(UUID channel, byte[] encoded, boolean stereo) { }
+        private record Incoming(UUID channel, byte[] encoded, boolean stereo, long consent) { }
         final UUID id;
         final MultimediaRouter router;
         final Provider provider;
@@ -43,7 +43,10 @@ interface ExternalMultimedia extends AutoCloseable {
         final boolean capture(byte[] encoded, boolean stereo) {
             UUID channel = router.selectedAudioChannel(id, this);
             if (channel == null || stopped.get()) return false;
-            if (encoded.length > 0 && encoded.length <= 2048) enqueue(new Incoming(channel, encoded.clone(), stereo));
+            if (encoded.length > 0 && encoded.length <= 2048) {
+                long consent = router.externalVoiceToken(id, this, channel);
+                enqueue(new Incoming(channel, encoded.clone(), stereo, consent));
+            }
             return true;
         }
 
@@ -63,7 +66,8 @@ interface ExternalMultimedia extends AutoCloseable {
                                 short[] decoded = decode(voice.encoded(), voice.stereo());
                                 byte[] pcm = toPcm(decoded, voice.stereo() ? 2 : 1);
                                 if (pcm != null && !stopped.get())
-                                    router.publishPlayer(id, this, voice.channel(), new Frame(Format.PCM_16K_MONO, sequence++, pcm), false);
+                                    router.publishExternalVoice(id, this, voice.channel(),
+                                            new Frame(Format.PCM_16K_MONO, sequence++, pcm), voice.consent());
                             } catch (Exception ignored) { }
                         }
                         case MultimediaRouter.Delivery delivery -> {

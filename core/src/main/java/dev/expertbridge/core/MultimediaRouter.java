@@ -27,6 +27,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     public record Delivery(UUID channel, Publication publication, Category category,
                            float gain, Position position, long revision) { }
 
+    public record ExternalVoiceRoom(UUID channel, String owner, Provider provider, boolean sharing) { }
+
     public interface Endpoint {
         Provider provider();
         default boolean ready() { return true; }
@@ -46,6 +48,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private final Consumer<Medium> demandChanged;
     private final Consumer<RuntimeException> observerError;
     private final LongSupplier now;
+    private long nextConsent;
     private boolean closed;
 
     public MultimediaRouter(Consumer<Medium> demandChanged, Consumer<RuntimeException> observerError) {
@@ -62,6 +65,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final EnumMap<Medium, Endpoint> endpoints = new EnumMap<>(Medium.class);
         final EnumMap<Medium, Rate> inbound = new EnumMap<>(Medium.class);
         final Set<UUID> ignored = new HashSet<>();
+        UUID voiceRoom;
+        long voiceConsent;
         boolean muted;
         boolean deafened;
     }
@@ -119,6 +124,43 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         return fallback;
     }
 
+    public synchronized ExternalVoiceRoom externalVoiceRoom(UUID player) {
+        var state = players.get(player);
+        if (state == null) return null;
+        var endpoint = state.endpoints.get(Medium.AUDIO);
+        if (endpoint == null || endpoint.provider() == Provider.NATIVE || !endpoint.ready()) return null;
+        var channel = channels.get(selectedAudioChannel(player, endpoint));
+        if (channel == null) return null;
+        return new ExternalVoiceRoom(channel.id, channel.owner.name, endpoint.provider(),
+                channel.id.equals(state.voiceRoom) && state.voiceConsent != 0);
+    }
+
+    public synchronized boolean allowExternalVoice(UUID player, UUID channel) {
+        var current = externalVoiceRoom(player);
+        if (current == null || !current.channel().equals(channel)) return false;
+        var state = players.get(player);
+        if (!current.sharing()) {
+            state.voiceRoom = channel;
+            state.voiceConsent = ++nextConsent;
+        }
+        return true;
+    }
+
+    public synchronized void revokeExternalVoice(UUID player) {
+        var state = players.get(player);
+        if (state != null) {
+            state.voiceRoom = null;
+            state.voiceConsent = 0;
+        }
+    }
+
+    public synchronized long externalVoiceToken(UUID player, Endpoint endpoint, UUID channel) {
+        var state = players.get(player);
+        if (state == null || state.endpoints.get(Medium.AUDIO) != endpoint || endpoint.provider() == Provider.NATIVE
+                || !channel.equals(state.voiceRoom) || !channel.equals(selectedAudioChannel(player, endpoint))) return 0;
+        return state.voiceConsent;
+    }
+
     public synchronized void nativeAvailable(UUID player, Set<Medium> media) {
         if (!closed) availableNative.put(player, Set.copyOf(media));
     }
@@ -153,6 +195,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         if (closed) return;
         var state = players.computeIfAbsent(player, ignored -> new PlayerState());
         if (state.endpoints.put(medium, endpoint) == endpoint) return;
+        if (medium == Medium.AUDIO) revokeExternalVoice(player);
         state.inbound.remove(medium);
         for (var channel : channels.values()) {
             if (channel.policy.format().medium() == medium && channel.members.containsKey(player))
@@ -163,6 +206,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     public synchronized void disconnect(UUID player, Medium medium, Endpoint endpoint) {
         var state = players.get(player);
         if (state != null && state.endpoints.remove(medium, endpoint)) {
+            if (medium == Medium.AUDIO) revokeExternalVoice(player);
             state.inbound.remove(medium);
             invalidate(player);
         }
@@ -200,6 +244,16 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     }
 
     public boolean publishPlayer(UUID player, Endpoint endpoint, UUID channelId, Frame frame, boolean shareWithPlugin) {
+        return publishPlayer(player, endpoint, channelId, frame, shareWithPlugin, 0);
+    }
+
+    public boolean publishExternalVoice(UUID player, Endpoint endpoint, UUID channelId, Frame frame, long consent) {
+        if (frame.format().medium() != Medium.AUDIO || endpoint.provider() == Provider.NATIVE) return false;
+        return publishPlayer(player, endpoint, channelId, frame, false, consent);
+    }
+
+    private boolean publishPlayer(UUID player, Endpoint endpoint, UUID channelId, Frame frame,
+                                  boolean shareWithPlugin, long consent) {
         List<Consumer<Publication>> listeners;
         Publication publication;
         synchronized (this) {
@@ -209,11 +263,15 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (channel == null || state == null || channel.policy.format() != frame.format()
                     || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
                     || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
+            if (endpoint.provider() != Provider.NATIVE && !channelId.equals(selectedAudioChannel(player, endpoint)))
+                return false;
             if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
             if (medium == Medium.AUDIO) audioIngress.merge(endpoint.provider(), 1L, Long::sum);
             publication = new Publication(player, player, frame);
             channel.deliver(publication, positions.get(player));
-            listeners = shareWithPlugin ? List.copyOf(channel.listeners) : List.of();
+            boolean shared = endpoint.provider() == Provider.NATIVE ? shareWithPlugin
+                    : consent != 0 && consent == state.voiceConsent && channel.id.equals(state.voiceRoom);
+            listeners = shared ? List.copyOf(channel.listeners) : List.of();
         }
         observe(listeners, publication);
         return true;
@@ -312,6 +370,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
             revision++;
             var state = players.get(player);
+            if (state != null && !access.publish() && id.equals(state.voiceRoom)) revokeExternalVoice(player);
             var endpoint = state == null ? null : state.endpoints.get(policy.format().medium());
             if (endpoint != null) endpoint.grant(id, access, policy.format());
         }

@@ -122,6 +122,43 @@ final class PaperMultimedia implements AutoCloseable {
 
     void playerGone(UUID player) { external.values().forEach(adapter -> adapter.playerGone(player)); }
 
+    void voiceSharing(org.bukkit.entity.Player player, String[] args) {
+        UUID id = player.getUniqueId();
+        if (args.length == 1) {
+            var room = router.externalVoiceRoom(id);
+            if (room == null) {
+                player.sendMessage("Join a Bridge-managed voice room through Simple Voice Chat or Plasmo Voice first.");
+                return;
+            }
+            player.sendMessage("Raw microphone PCM for " + room.owner() + " via " + room.provider()
+                    + " is " + (room.sharing() ? "enabled" : "disabled") + " in this room.");
+            if (room.sharing()) player.sendMessage("Stop sharing with /expertbridge voice-share off");
+            else player.sendMessage("Allow this room's plugin to process your raw microphone with "
+                    + "/expertbridge voice-share allow " + room.channel());
+            return;
+        }
+        if (args.length == 2 && args[1].equalsIgnoreCase("off")) {
+            router.revokeExternalVoice(id);
+            player.sendMessage("Raw microphone sharing with room plugins is off.");
+            return;
+        }
+        if (args.length == 3 && args[1].equalsIgnoreCase("allow")) {
+            UUID channel;
+            try { channel = UUID.fromString(args[2]); }
+            catch (IllegalArgumentException invalid) {
+                player.sendMessage("Run /expertbridge voice-share for the current room ID.");
+                return;
+            }
+            if (router.allowExternalVoice(id, channel)) {
+                player.sendMessage("Raw microphone sharing is on for this room. Stop with /expertbridge voice-share off");
+            } else {
+                player.sendMessage("That voice room is unavailable. Run /expertbridge voice-share to check the current room.");
+            }
+            return;
+        }
+        player.sendMessage("Usage: /expertbridge voice-share [allow <room ID>|off]");
+    }
+
     synchronized void tick() {
         if (closed) return;
         long now = System.nanoTime();

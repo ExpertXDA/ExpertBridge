@@ -7,7 +7,7 @@ softdepend: [voicechat, PlasmoVoice]
 commands:
   expertbridge:
     description: ExpertBridge status and download links
-    usage: /expertbridge <status|download|animation|resources|physics|multimedia|update>
+    usage: /expertbridge <status|download|animation|resources|physics|multimedia|voice-share|update>
 
 
 permissions:

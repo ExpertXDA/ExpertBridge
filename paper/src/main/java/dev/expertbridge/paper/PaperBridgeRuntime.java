@@ -154,6 +154,11 @@ final class PaperBridgeRuntime {
     void closeMultimedia() { if (multimedia != null) multimedia.close(); }
     String multimediaStatus() { return multimedia == null ? "Multimedia unavailable" : multimedia.status(); }
 
+    void voiceSharing(org.bukkit.entity.Player player, String[] args) {
+        if (multimedia == null) player.sendMessage("Multimedia unavailable");
+        else multimedia.voiceSharing(player, args);
+    }
+
     void closeOutboundPreparation(){outboundClosed=true;if(standalone!=null)standalone.closeOutboundPreparation();}
 
     void stopOutboundWorkers() {
