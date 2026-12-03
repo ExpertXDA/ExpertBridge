@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
 import java.util.jar.JarFile;
 
 final class GitHubBridgeReleases {
-    private static final String REPOSITORY = "ExpertXDA/ExpertBridge-3";
+    static final String REPOSITORY = "ExpertXDA/ExpertBridge-3";
     private static final URI API = URI.create("https://api.github.com/repos/" + REPOSITORY + "/releases/");
     private static final String PAGE = "https://github.com/" + REPOSITORY + "/releases/tag/";
     private static final Pattern VERSION = Pattern.compile("(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2}");
@@ -87,7 +87,11 @@ final class GitHubBridgeReleases {
     }
 
     static Optional<URI> installedReleasePage(String version) {
-        return VERSION.matcher(version).matches() ? Optional.of(URI.create(PAGE + "v" + version)) : Optional.empty();
+        return isStableVersion(version) ? Optional.of(URI.create(PAGE + "v" + version)) : Optional.empty();
+    }
+
+    static boolean isStableVersion(String version) {
+        return version != null && VERSION.matcher(version).matches();
     }
 
     void download(Release release, Path destination) throws IOException {

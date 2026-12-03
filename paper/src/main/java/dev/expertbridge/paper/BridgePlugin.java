@@ -43,7 +43,7 @@ public final class BridgePlugin extends JavaPlugin
         var api = runtime.api();
         messages = new PaperClientMessages(this, api.clients());
         api.clients().onSession(messages::sessionChanged);
-        updates = new PaperBridgeUpdates(this);
+        updates = new PaperBridgeUpdates(this, messages);
         commands = new PaperBridgeCommands(this, api.clients(), messages, runtime.animations(), api.visuals(), updates);
 
         var messenger = getServer().getMessenger();

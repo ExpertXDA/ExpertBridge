@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -105,7 +106,9 @@ def main():
         parser.error('commit production source changes before building a release archive')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     version = (ROOT / 'gradle/bridge-version.txt').read_text(encoding='utf-8').strip()
-    roles = tuple(dict.fromkeys((*REQUIRED_ROLES, *args.loader)))
+    stable = re.fullmatch(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)', version)
+    loaders = OPTIONAL_ROLES if stable else args.loader
+    roles = tuple(dict.fromkeys((*REQUIRED_ROLES, *loaders)))
     inputs = {role: build_artifact(role, version) for role in roles}
     inventory = {role: inspect_jar(path, role) for role, path in inputs.items()}
     audit = {'version': version, 'revision': revision, 'jars': inventory,
@@ -141,12 +144,17 @@ def main():
                 if digest(archive.read(f'jars/{role}/{path.name}')) != inventory[role]['sha256']:
                     raise ValueError(f'Artifact changed while packaging: {path.name}')
         manifest = directory / 'SHA256SUMS'
-        standalone_paper = directory / inputs['paper'].name
-        paper_content = inputs['paper'].read_bytes()
-        if digest(paper_content) != inventory['paper']['sha256']:
-            raise ValueError('Paper JAR changed while packaging')
-        standalone_paper.write_bytes(paper_content)
-        artifacts = (source_zip, binary, inventory_path, standalone_paper)
+        standalone_jars = []
+        for role in ('paper', 'fabric', *OPTIONAL_ROLES):
+            if role not in inputs:
+                continue
+            data = inputs[role].read_bytes()
+            if digest(data) != inventory[role]['sha256']:
+                raise ValueError(f'{role} JAR changed while packaging')
+            standalone = directory / inputs[role].name
+            standalone.write_bytes(data)
+            standalone_jars.append(standalone)
+        artifacts = (source_zip, binary, inventory_path, *standalone_jars)
         manifest.write_text(''.join(f'{digest(path.read_bytes())}  {path.name}\n' for path in artifacts), encoding='utf-8')
         for path in (*artifacts, manifest):
             path.replace(out / path.name)

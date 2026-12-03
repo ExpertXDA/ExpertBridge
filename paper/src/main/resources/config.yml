@@ -12,6 +12,7 @@ client:
   notify-updates: true
   missing-client-policy: WARN_AND_FALLBACK
   warning-once-per-network-session: true
+  download-repository: 'ExpertXDA/ExpertBridge-3'
   download-links:
     fabric: ''
     forge: ''

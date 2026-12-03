@@ -6,6 +6,8 @@
 
 `client.minimum-version` и `client.recommended-version` управляют предупреждениями о версии. `client.missing-client-policy` задаёт поведение подключения без Bridge. При `WARN_AND_FALLBACK` обычная игра доступна.
 
+`/expertbridge download` показывает ссылки на клиентский мод. Paper и Leaf выделяют распознанный загрузчик, а `/expertbridge download all` показывает все доступные варианты. Стабильная серверная версия ведёт на соответствующие клиентские JAR из `client.download-repository`. Чтобы любой игрок мог скачать мод, укажи публичный репозиторий GitHub. Любую ссылку можно переопределить своим HTTPS-адресом в `client.download-links.fabric`, `client.download-links.neoforge` или `client.download-links.forge`. Для сборок разработки используются эти адреса.
+
 ## Обновление серверного плагина
 
 Bridge проверяет официальный GitHub Releases при запуске и каждые шесть часов. Он предлагает только опубликованные стабильные версии новее запущенного плагина. Консоль сообщает о доступном обновлении, а операторы при входе получают кликабельную ссылку. Из консоли и с правом `expertbridge.admin.update` доступны `/expertbridge update check` и `/expertbridge update install`. Для ручной установки скачай Paper JAR по ссылке, положи в папку обновления плагинов и перезапусти сервер.

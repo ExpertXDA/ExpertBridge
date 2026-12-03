@@ -28,6 +28,7 @@ final class PaperBridgeUpdates implements AutoCloseable {
     private static final String STAGED_NAME = "ExpertBridge.jar";
 
     private final BridgePlugin plugin;
+    private final PaperClientMessages clientMessages;
     private final GitHubBridgeReleases releases = new GitHubBridgeReleases(System.getenv("EXPERTBRIDGE_GITHUB_TOKEN"));
     private final String installed;
     private final String apiVersion;
@@ -49,8 +50,9 @@ final class PaperBridgeUpdates implements AutoCloseable {
     private boolean running;
     private long lastCheck;
 
-    PaperBridgeUpdates(BridgePlugin plugin) {
+    PaperBridgeUpdates(BridgePlugin plugin, PaperClientMessages clientMessages) {
         this.plugin = plugin;
+        this.clientMessages = clientMessages;
         installed = plugin.getDescription().getVersion();
         apiVersion = plugin.getDescription().getAPIVersion();
         updateFolder = plugin.getServer().getUpdateFolder().isBlank() ? null
@@ -77,8 +79,7 @@ final class PaperBridgeUpdates implements AutoCloseable {
     }
 
     void join(Player player) {
-        if (installedPage != null) link(player, ru(player) ? "Сервер обновил ExpertBridge до " + installed
-                + ". Скачать мод" : "The server updated ExpertBridge to " + installed + ". Download the mod", installedPage);
+        if (installedPage != null) clientMessages.announceInstalled(player);
         if (notifyOperators && player.isOp() && available != null) report(player, available);
     }
 

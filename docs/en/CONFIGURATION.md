@@ -6,6 +6,8 @@ The server creates `plugins/ExpertBridge/config.yml`. Set `identity.network-id` 
 
 `client.minimum-version` and `client.recommended-version` configure compatibility notices. `client.missing-client-policy` controls what happens when the connection has no Bridge client. The default `WARN_AND_FALLBACK` permits ordinary gameplay.
 
+`/expertbridge download` opens the client download choices. Paper and Leaf highlight a recognized client loader, and `/expertbridge download all` shows all available links. Stable server builds link to the matching client JARs in `client.download-repository`. Use a public GitHub repository for downloads accessible to every player. Set `client.download-links.fabric`, `client.download-links.neoforge` or `client.download-links.forge` to override a link with an HTTPS download, including for development builds.
+
 ## Server plugin updates
 
 Bridge checks the official GitHub Releases at startup and every six hours. It offers only published stable versions newer than the running plugin. The console logs an available update and operators get a clickable release link when they join. Operators and the console can also use `/expertbridge update check` and `/expertbridge update install`. To install manually, download the Paper JAR from the link and put it in the server's plugin update folder before restarting.

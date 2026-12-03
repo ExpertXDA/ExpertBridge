@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-dev.42
+
+- Show direct client JAR downloads in Paper/Leaf chat and highlight the loader reported by the player.
+- Include standalone client JARs in release assets for Fabric, NeoForge and Forge.
+
 ## 3.0.0-dev.41
 
 - Check GitHub for stable Paper/Leaf updates, notify operators and optionally stage verified server JARs for the next restart.

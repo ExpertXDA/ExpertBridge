@@ -68,8 +68,11 @@ final class PaperBridgeCommands implements CommandExecutor {
             sender.sendMessage("Usage: expertbridge status <player>");
             return true;
         }
-        if (args.length == 1 && args[0].equalsIgnoreCase("download"))
-            messages.download(p, clients.state(p.getUniqueId()));
+        if (args.length >= 1 && args[0].equalsIgnoreCase("download")) {
+            if (args.length > 2 || args.length == 2 && !args[1].equalsIgnoreCase("all"))
+                sender.sendMessage("Usage: /expertbridge download [all]");
+            else messages.download(p, clients.state(p.getUniqueId()), args.length == 2);
+        }
         else p.sendMessage(messages.status(p));
         return true;
     }
@@ -215,6 +218,8 @@ final class PaperBridgeCommands implements CommandExecutor {
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("update") && sender.hasPermission(PaperBridgeUpdates.PERMISSION))
             return List.of("check", "install").stream().filter(v -> v.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
+        if (args.length == 2 && args[0].equalsIgnoreCase("download") && "all".startsWith(args[1].toLowerCase(Locale.ROOT)))
+            return List.of("all");
         if (args.length == 2 && (args[0].equalsIgnoreCase("resources") || args[0].equalsIgnoreCase("status"))
                 && sender.hasPermission("expertbridge.admin.status")) {
             String prefix = args[1].toLowerCase(Locale.ROOT);

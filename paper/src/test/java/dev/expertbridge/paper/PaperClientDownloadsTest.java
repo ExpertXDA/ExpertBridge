@@ -1,0 +1,45 @@
+package dev.expertbridge.paper;
+
+import net.md_5.bungee.api.chat.ClickEvent;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.util.EnumMap;
+
+import static dev.expertbridge.paper.PaperClientMessages.Loader;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PaperClientDownloadsTest {
+    @Test void linksPinBothVersionAndLoaderAndAllowMirrors() {
+        assertEquals("https://github.com/owner/downloads/releases/download/v3.0.1/expertbridge-3.0.1-neoforge.jar",
+                PaperClientMessages.resolveDownload("owner/downloads", "3.0.1", Loader.NEOFORGE, "").toString());
+        assertEquals("https://downloads.example.net/fabric.jar", PaperClientMessages.resolveDownload("owner/downloads",
+                "3.0.1-dev.1", Loader.FABRIC, "https://downloads.example.net/fabric.jar").toString());
+        assertNull(PaperClientMessages.resolveDownload("owner/downloads", "3.0.1-dev.1", Loader.FABRIC, ""));
+        assertNull(PaperClientMessages.resolveDownload("owner/../bad", "3.0.1", Loader.FORGE, "http://wrong.example/foo"));
+    }
+
+    @Test void knownLoaderIsAnOpenUrlButtonAndAlternatesAreAvailable() {
+        var links = links();
+        var row = PaperClientMessages.downloadRow(links, Loader.forBrand("fabric"), true);
+        assertEquals("[Скачать для Fabric]  [Другие загрузчики]", row.toPlainText());
+        assertEquals(ClickEvent.Action.OPEN_URL, row.getExtra().getFirst().getClickEvent().getAction());
+        assertEquals(links.get(Loader.FABRIC).toString(), row.getExtra().getFirst().getClickEvent().getValue());
+        assertEquals("/expertbridge download all", row.getExtra().getLast().getClickEvent().getValue());
+    }
+
+    @Test void unknownOrUnsupportedLoaderGetsTheAvailableChoices() {
+        var links = links();
+        assertNull(Loader.forBrand("vanilla"));
+        assertEquals("[Fabric]  [NeoForge]  [Forge]", PaperClientMessages.downloadRow(links, null, false).toPlainText());
+        links.remove(Loader.NEOFORGE);
+        assertEquals("[Fabric]  [Forge]", PaperClientMessages.downloadRow(links, Loader.NEOFORGE, false).toPlainText());
+    }
+
+    private static EnumMap<Loader, URI> links() {
+        var result = new EnumMap<Loader, URI>(Loader.class);
+        for (Loader loader : Loader.values())
+            result.put(loader, PaperClientMessages.resolveDownload("owner/downloads", "3.0.1", loader, ""));
+        return result;
+    }
+}

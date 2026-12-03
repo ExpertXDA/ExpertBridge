@@ -7,19 +7,43 @@ import dev.expertbridge.core.ModVersion;
 
 import net.md_5.bungee.api.ChatColor;
 import net.md_5.bungee.api.chat.ClickEvent;
+import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
+import net.md_5.bungee.api.chat.hover.content.Text;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import java.lang.reflect.Method;
 import java.net.URI;
+import java.util.EnumMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 final class PaperClientMessages {
+    private static final Pattern REPOSITORY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}");
+    private static final Method CLIENT_BRAND = clientBrandMethod();
+
+    enum Loader {
+        FABRIC("Fabric"), NEOFORGE("NeoForge"), FORGE("Forge");
+
+        final String label;
+
+        Loader(String label) { this.label = label; }
+        String id() { return name().toLowerCase(Locale.ROOT); }
+
+        static Loader forBrand(String brand) {
+            if (brand != null) {
+                for (Loader loader : values()) if (loader.id().equalsIgnoreCase(brand)) return loader;
+            }
+            return null;
+        }
+    }
+
     private final BridgePlugin plugin;
     private final BridgeClients clients;
     private final Set<UUID> updateNotified = new HashSet<>();
@@ -42,14 +66,6 @@ final class PaperClientMessages {
                 && version.isPresent()
                 && ModVersion.older(version.get(), recommended)
                 && updateNotified.add(event.player())) {
-            player.sendMessage(
-                    ChatColor.AQUA
-                            + (ru(player)
-                                    ? "Доступно обновление ExpertBridge: "
-                                    : "ExpertBridge update available: ")
-                            + version.get().replaceAll("[\\p{Cntrl}]", "?")
-                            + " → "
-                            + recommended);
             download(player, clients.state(event.player()));
         }
     }
@@ -63,73 +79,99 @@ final class PaperClientMessages {
     }
 
     void download(Player p, ClientState state) {
+        download(p, state, false);
+    }
+
+    void announceInstalled(Player player) {
+        showDownloads(player, ru(player) ? "Сервер обновил ExpertBridge" : "The server updated ExpertBridge", false);
+    }
+
+    void download(Player p, ClientState state, boolean allLoaders) {
         boolean ru = ru(p);
-        String recommended =
-                plugin.getConfig()
-                        .getString(
-                                "client.recommended-version", plugin.getDescription().getVersion());
-        boolean update =
-                clients.clientVersion(p.getUniqueId())
-                        .map(actual -> ModVersion.older(actual, recommended))
-                        .orElse(false);
-        String v =
-                update
-                        ? recommended
-                        : plugin.getConfig().getString("client.minimum-version", ModVersion.DEFAULT_CLIENT_MINIMUM);
-        p.sendMessage(
-                ChatColor.AQUA
-                        + (update
-                                ? (ru ? "Обнови ExpertBridge до " : "Update ExpertBridge to ") + v
-                                : state == ClientState.OUTDATED || state == ClientState.INCOMPATIBLE
-                                        ? (ru
-                                                        ? "Твоя версия ExpertBridge несовместима; нужна "
-                                                        : "Your ExpertBridge version is incompatible; required: ")
-                                                + v
-                                        : (ru
-                                                        ? "Для дополнительных возможностей сервера нужен ExpertBridge "
-                                                        : "Additional server features require ExpertBridge ")
-                                                + v));
-        var row =
-                new TextComponent(
-                        ru ? "Скачай мод под свой загрузчик: " : "Download for your loader: ");
-        row.setColor(ChatColor.WHITE);
-        boolean any = false;
-        for (String loader : List.of("fabric", "forge", "neoforge")) {
-            String url = plugin.getConfig().getString("client.download-links." + loader, "").trim();
-            if (url.isEmpty()) continue;
-            try {
-                URI uri = URI.create(url);
-                if (!"https".equalsIgnoreCase(uri.getScheme())
-                        || uri.getHost() == null
-                        || uri.getUserInfo() != null) throw new IllegalArgumentException();
-            } catch (IllegalArgumentException ex) {
-                plugin.getLogger().warning("Invalid HTTPS download URL for " + loader);
-                continue;
-            }
-            var link =
-                    new TextComponent(
-                            (any ? " · " : "")
-                                    + switch (loader) {
-                                        case "fabric" -> "Fabric";
-                                        case "forge" -> "Forge";
-                                        default -> "NeoForge";
-                                    });
-            link.setColor(ChatColor.LIGHT_PURPLE);
-            link.setUnderlined(true);
-            link.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url));
-            row.addExtra(link);
-            any = true;
+        String tip = state == ClientState.OUTDATED || state == ClientState.INCOMPATIBLE
+                ? (ru ? "Обнови ExpertBridge для этого сервера" : "Update ExpertBridge for this server")
+                : (ru ? "Скачать ExpertBridge" : "Download ExpertBridge");
+        showDownloads(p, tip, allLoaders);
+    }
+
+    private void showDownloads(Player player, String title, boolean allLoaders) {
+        boolean russian = ru(player);
+        var config = plugin.getConfig();
+        String version = plugin.getDescription().getVersion();
+        String repository = config.getString("client.download-repository", GitHubBridgeReleases.REPOSITORY).trim();
+        Map<Loader, URI> links = new EnumMap<>(Loader.class);
+        for (Loader loader : Loader.values()) {
+            String override = config.getString("client.download-links." + loader.id(), "").trim();
+            URI url = resolveDownload(repository, version, loader, override);
+            if (url != null) links.put(loader, url);
         }
-        if (any) p.spigot().sendMessage(row);
-        else
-            p.sendMessage(
-                    ru
-                            ? "Администратор ещё не настроил ссылки на мод."
-                            : "The administrator has not configured download links yet.");
-        p.sendMessage(
-                ru
-                        ? "После установки перезапусти Minecraft. Без мода некоторые действия могут быть доступны через запасное управление."
-                        : "Restart Minecraft after installation. Some actions may have fallback controls without the mod.");
+        if (links.isEmpty()) {
+            player.sendMessage(ChatColor.YELLOW + (russian ? "Ссылки на мод для этого сервера пока не настроены."
+                    : "Download links for this server are not available yet."));
+            return;
+        }
+        player.sendMessage(ChatColor.AQUA + title + ChatColor.GRAY + " · Minecraft " + plugin.getDescription().getAPIVersion());
+        player.spigot().sendMessage(downloadRow(links, allLoaders ? null : Loader.forBrand(brand(player)), russian));
+        player.sendMessage(ChatColor.GRAY + (russian ? "Положи JAR в папку mods и перезапусти Minecraft."
+                : "Put the JAR in your mods folder and restart Minecraft."));
+    }
+
+    static URI resolveDownload(String repository, String version, Loader loader, String override) {
+        if (override != null && !override.isBlank()) {
+            try {
+                URI candidate = URI.create(override.trim());
+                if ("https".equalsIgnoreCase(candidate.getScheme()) && candidate.getHost() != null
+                        && candidate.getUserInfo() == null) return candidate;
+            } catch (IllegalArgumentException ignored) {
+                // Fall back to the official asset when a custom URL is invalid.
+            }
+        }
+        if (!REPOSITORY.matcher(repository).matches() || !GitHubBridgeReleases.isStableVersion(version)) return null;
+        return URI.create("https://github.com/" + repository + "/releases/download/v" + version
+                + "/expertbridge-" + version + "-" + loader.id() + ".jar");
+    }
+
+    static TextComponent downloadRow(Map<Loader, URI> links, Loader preferred, boolean russian) {
+        var row = new TextComponent();
+        if (preferred != null && links.containsKey(preferred)) {
+            row.addExtra(downloadButton(preferred, links.get(preferred), russian, true));
+            if (links.size() > 1) {
+                row.addExtra(new TextComponent("  "));
+                var other = new TextComponent(russian ? "[Другие загрузчики]" : "[Other loaders]");
+                other.setColor(ChatColor.GRAY);
+                other.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/expertbridge download all"));
+                row.addExtra(other);
+            }
+        } else {
+            for (Loader loader : Loader.values()) {
+                if (!links.containsKey(loader)) continue;
+                if (row.getExtra() != null) row.addExtra(new TextComponent("  "));
+                row.addExtra(downloadButton(loader, links.get(loader), russian, false));
+            }
+        }
+        return row;
+    }
+
+    private static TextComponent downloadButton(Loader loader, URI url, boolean russian, boolean preferred) {
+        String label = preferred ? (russian ? "Скачать для " : "Download for ") + loader.label : loader.label;
+        var button = new TextComponent("[" + label + "]");
+        button.setColor(preferred ? ChatColor.GREEN : ChatColor.AQUA);
+        button.setUnderlined(true);
+        button.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url.toString()));
+        button.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(
+                (russian ? "Скачать JAR для " : "Download the JAR for ") + loader.label)));
+        return button;
+    }
+
+    private static Method clientBrandMethod() {
+        try { return Player.class.getMethod("getClientBrandName"); }
+        catch (NoSuchMethodException unavailableOnSpigot) { return null; }
+    }
+
+    private static String brand(Player player) {
+        if (CLIENT_BRAND == null) return null;
+        try { return (String) CLIENT_BRAND.invoke(player); }
+        catch (ReflectiveOperationException unavailable) { return null; }
     }
 
     String status(Player p) {
