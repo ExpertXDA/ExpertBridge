@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0-dev.27
+
+- Reserves time for the rest of the client physics step and resumes after the last attempted object when the prediction budget runs out.
+
+## 3.0.0-dev.26
+
+- Spreads visual and audio readiness acknowledgements across client ticks during large resource loads.
+- Builds release candidate archives on Linux with LF line endings in Gradle wrappers.
+
 ## 3.0.0-dev.25
 
 - Resynchronizes scene meshes without invalidating verified bundle references in the same trust scope.
