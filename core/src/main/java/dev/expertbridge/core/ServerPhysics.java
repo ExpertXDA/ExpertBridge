@@ -469,8 +469,11 @@ final class ServerPhysics implements Physics {
             var compactBatch = new ArrayList<PhysicsWire.Checkpoint>();
             long earliest = now;
             int bytes = 10;
+            int spawnSlots = MAX_VIEW_OBJECTS - peer.visible.size();
             for (PendingCheckpoint pending : peer.checkpoints.values()) {
                 PhysicsWire.State state = pending.state();
+                boolean addsVisibleObject = state.spawn() != null && !peer.visible.containsKey(state.id());
+                if (addsVisibleObject && spawnSlots <= 0) continue;
                 var previous = peer.bases.get(state.id());
                 PhysicsWire.Delta delta = peer.compact && previous != null && state.tick() - previous.lastFullTick() < FULL_INTERVAL_TICKS
                         ? PhysicsWire.compact(previous.state(), state) : null;
@@ -482,33 +485,36 @@ final class ServerPhysics implements Physics {
                 earliest = Math.min(earliest, pending.queuedAt());
                 if (peer.compact) compactBatch.add(frame);
                 bytes += next;
+                if (addsVisibleObject) spawnSlots--;
             }
-            long queued = earliest;
-            PhysicsWire.Message packet = peer.compact ? new PhysicsWire.CompactBatch(peer.epoch, compactBatch) : new PhysicsWire.Batch(peer.epoch, batch);
-            if (dispatch(viewer, peer, packet, true, () -> {
-                recordCheckpointWait(time.getAsLong() - queued);
-                for (int i = 0; i < batch.size(); i++) {
-                    PhysicsWire.State state = batch.get(i);
-                    boolean delta = packet instanceof PhysicsWire.CompactBatch && compactBatch.get(i) instanceof PhysicsWire.Delta;
-                    if (delta) sentDeltas++; else sentFull++;
-                    if (state.spawn() != null) {
-                        peer.visible.put(state.id(), state.generation());
-                        Live live = objects.get(state.id());
-                        if (live == null || live.spec.generation() != state.generation() || !live.audience().contains(viewer))
-                            peer.stops.put(state.id(), new PhysicsWire.Stop(peer.epoch, state.id(), state.generation(), tick));
+            if (!batch.isEmpty()) {
+                long queued = earliest;
+                PhysicsWire.Message packet = peer.compact ? new PhysicsWire.CompactBatch(peer.epoch, compactBatch) : new PhysicsWire.Batch(peer.epoch, batch);
+                if (dispatch(viewer, peer, packet, true, () -> {
+                    recordCheckpointWait(time.getAsLong() - queued);
+                    for (int i = 0; i < batch.size(); i++) {
+                        PhysicsWire.State state = batch.get(i);
+                        boolean delta = packet instanceof PhysicsWire.CompactBatch && compactBatch.get(i) instanceof PhysicsWire.Delta;
+                        if (delta) sentDeltas++; else sentFull++;
+                        if (state.spawn() != null) {
+                            peer.visible.put(state.id(), state.generation());
+                            Live live = objects.get(state.id());
+                            if (live == null || live.spec.generation() != state.generation() || !live.audience().contains(viewer))
+                                peer.stops.put(state.id(), new PhysicsWire.Stop(peer.epoch, state.id(), state.generation(), tick));
+                        }
+                        if (packet instanceof PhysicsWire.CompactBatch && !peer.stops.containsKey(state.id())
+                                && Objects.equals(peer.visible.get(state.id()), state.generation())) {
+                            Basis previous = peer.bases.get(state.id());
+                            long lastFull = delta && previous != null
+                                    ? previous.lastFullTick() : state.tick();
+                            peer.bases.put(state.id(), new Basis(state, lastFull));
+                        }
                     }
-                    if (packet instanceof PhysicsWire.CompactBatch && !peer.stops.containsKey(state.id())
-                            && Objects.equals(peer.visible.get(state.id()), state.generation())) {
-                        Basis previous = peer.bases.get(state.id());
-                        long lastFull = delta && previous != null
-                                ? previous.lastFullTick() : state.tick();
-                        peer.bases.put(state.id(), new Basis(state, lastFull));
-                    }
+                })) {
+                    for (var pending : selected) peer.checkpoints.remove(pending.state().id(), pending);
                 }
-            })) {
-                for (var pending : selected) peer.checkpoints.remove(pending.state().id(), pending);
+                if ((tick & 3) != 0 || peer.inFlight) return;
             }
-            if ((tick & 3) != 0 || peer.inFlight) return;
         }
         Transfer transfer = peer.transfer;
         if (transfer == null) return;

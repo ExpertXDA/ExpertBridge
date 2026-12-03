@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.40
+
+- Apply the per-viewer physics object limit when releasing queued spawn checkpoints to the transport.
+
 ## 3.0.0-dev.39
 
 - Reserve time for the next complete server physics step using the step costs already measured in the current tick.

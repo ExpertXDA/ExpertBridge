@@ -6,6 +6,7 @@ import dev.expertbridge.api.Visuals;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -68,6 +69,38 @@ class ServerPhysicsSchedulingTest {
         tick(server, nanos, cost, cost, 2 * cost, 2 * cost, 2 * cost);
         assertEquals(firstBefore + 1, first.accepted);
         assertEquals(nextBefore + 1, next.accepted);
+    }
+
+    @Test void queuedSpawnsRespectViewerCapacityAndFillSlotsReleasedByStops() {
+        var clientObjects = new HashSet<UUID>();
+        var server = new ServerPhysics((viewer, packet, control, dispatched, failed) -> {
+            if (packet instanceof PhysicsWire.Batch batch) {
+                batch.states().stream().filter(state -> state.spawn() != null)
+                        .forEach(state -> clientObjects.add(state.id()));
+            } else if (packet instanceof PhysicsWire.Stop stop) {
+                clientObjects.remove(stop.id());
+            }
+            dispatched.run();
+            return true;
+        }, () -> 0);
+        var viewer = new UUID(0, 1000);
+        var owner = server.owner("fixtures");
+        var kernel = owner.register(MODULE);
+        server.receive(viewer, new PhysicsWire.Features(7, PhysicsAbi.VERSION));
+        for (int id = 1; id <= 128; id++) publish(owner, kernel, spec(id), viewer, 1, false);
+
+        server.tick();
+        server.tick();
+        server.tick();
+        assertEquals(96, clientObjects.size());
+        assertFalse(clientObjects.contains(spec(97).id()));
+
+        owner.stop(spec(1).id());
+        server.tick();
+        server.tick();
+        assertEquals(96, clientObjects.size());
+        assertTrue(clientObjects.contains(spec(97).id()));
+        assertFalse(clientObjects.contains(spec(1).id()));
     }
 
     @Test void predictionStopSurvivesStaggeringAndAQueuedResume() {
