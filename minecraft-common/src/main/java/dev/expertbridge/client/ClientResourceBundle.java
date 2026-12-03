@@ -7,12 +7,16 @@ import dev.expertbridge.core.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipInputStream;
 
 /** Bounded authenticated resource stream. Archives and their entries never touch disk in plaintext. */
 final class ClientResourceBundle {
     private static final int MAX_REFERENCED_INSTALLS = 8;
     private static final int MAX_DOWNLOADED_INSTALLS = 3;
+    private static final int MAX_ARCHIVE_ENTRIES = 2048;
+    private static final int MAX_EXPANDED_BYTES = 32 * 1024 * 1024;
     private static final long MAX_REFERENCED_BYTES_PER_SESSION = MAX_REFERENCED_INSTALLS * 8L * 1024 * 1024;
     private static final long ASSEMBLY_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     private static final class Pending {
@@ -220,39 +224,28 @@ final class ClientResourceBundle {
         var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
         var archiveMeshHashes = new HashMap<String, String>();
         var definitions = new LinkedHashMap<String, byte[]>();
-        byte[] manifest = null;
-        long total = 0;
-        boolean audioManifest = false;
+        byte[][] manifest = {null};
+        boolean[] audioManifest = {false};
         var guiEntries = new LinkedHashMap<String, byte[]>();
         var mediaEntries = new LinkedHashMap<String, byte[]>();
-        var names = new HashSet<String>();
-        try (var zip = new ZipInputStream(new ByteArrayInputStream(data))) {
-            int entries = 0;
-            for (var entry=zip.getNextEntry(); entry!=null; entry=zip.getNextEntry()) {
-                if (!attempt.active()) return;
-                if (++entries > 2048 || !names.add(entry.getName()) || entry.getName().length() > 256 || entry.getName().startsWith("/") || entry.getName().contains("\\") || entry.getName().contains("..")) { failed(attempt); return; }
-                if (entry.isDirectory()) continue;
-                if (entry.getName().equals("audio/manifest.json")) audioManifest = true;
-                int remaining = (int)(32L * 1024 * 1024 - total);
-                byte[] encoded = zip.readNBytes(remaining + 1);
-                total += encoded.length;
-                if (total > 32L * 1024 * 1024) { failed(attempt); return; }
-                if (entry.getName().startsWith("assets/")) guiEntries.put(entry.getName(), encoded);
-                if (entry.getName().startsWith("media/")) mediaEntries.put(entry.getName(), encoded);
-                String path = entry.getName();
-                if (path.equals("manifest.tsv")) manifest = encoded;
+        try {
+            if (!readArchiveEntries(data, attempt::active, (path, encoded) -> {
+                if (path.equals("audio/manifest.json")) audioManifest[0] = true;
+                if (path.startsWith("assets/")) guiEntries.put(path, encoded);
+                if (path.startsWith("media/")) mediaEntries.put(path, encoded);
+                if (path.equals("manifest.tsv")) manifest[0] = encoded;
                 if (path.startsWith("asset/") && path.endsWith(".asset")) definitions.put(path, encoded);
-                if (!path.startsWith("mesh/") || !path.endsWith(".mesh")) continue;
-                if (encoded.length > VisualMesh.MAX_ENCODED_BYTES) { failed(attempt); return; }
+                if (!path.startsWith("mesh/") || !path.endsWith(".mesh")) return;
+                if (encoded.length > VisualMesh.MAX_ENCODED_BYTES)
+                    throw new IllegalArgumentException("Resource archive mesh budget");
                 meshes.put(path, VisualMeshCodec.decode(encoded));
                 archiveMeshHashes.put(path, VisualMeshAssembly.sha256(encoded));
-            }
-            if (entries == 0) { failed(attempt); return; }
+            })) return;
         } catch (IOException | IllegalArgumentException bad) { failed(attempt); return; }
         if (!attempt.active()) return;
         Map<ActionId, Visuals.PreparedMeshAsset> preparedDefinitions = new LinkedHashMap<>();
         try {
-            var checked = VisualCatalogArchive.validate(namespace, manifest, definitions,
+            var checked = VisualCatalogArchive.validate(namespace, manifest[0], definitions,
                     (path, meshHash) -> meshHash.equals(archiveMeshHashes.get(path)) ? meshes.get(path) : null);
             for (var definition : checked) preparedDefinitions.put(definition.definition().id(), definition);
         } catch (IllegalArgumentException invalid) { failed(attempt); return; }
@@ -264,7 +257,7 @@ final class ClientResourceBundle {
         try { mediaPrepared = ClientPcmBank.prepare(namespace, mediaEntries); }
         catch(RuntimeException invalid) { failed(attempt); return; }
         var audioPrepared = ClientAudioBank.prepare(namespace, data);
-        if (audioManifest && audioPrepared == null) { failed(attempt); return; }
+        if (audioManifest[0] && audioPrepared == null) { failed(attempt); return; }
         MeshCacheClient.putBytes(scope, data);
         for (var mesh : preparedMeshes) {
             MeshCacheClient.put(scope, mesh);
@@ -306,6 +299,49 @@ final class ClientResourceBundle {
                 }
             }, net.minecraft.client.Minecraft.getInstance());
         });
+    }
+
+    static boolean readArchiveEntries(byte[] data, BooleanSupplier active,
+                                      BiConsumer<String, byte[]> files) throws IOException {
+        int entries = 0;
+        int total = 0;
+        var names = new HashSet<String>();
+        byte[] buffer = new byte[8192];
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(data))) {
+            while (true) {
+                if (inactive(active)) return false;
+                var entry = zip.getNextEntry();
+                if (entry == null) break;
+                if (inactive(active)) return false;
+                String path = entry.getName();
+                if (++entries > MAX_ARCHIVE_ENTRIES || !names.add(path) || path.length() > 256
+                        || path.startsWith("/") || path.contains("\\") || path.contains(".."))
+                    throw new IllegalArgumentException("Invalid resource archive entry");
+                var encoded = new ByteArrayOutputStream();
+                while (true) {
+                    if (inactive(active)) return false;
+                    int remaining = MAX_EXPANDED_BYTES - total;
+                    int read = zip.read(buffer, 0, Math.min(buffer.length, remaining + 1));
+                    if (read < 0) break;
+                    total += read;
+                    if (total > MAX_EXPANDED_BYTES)
+                        throw new IllegalArgumentException("Resource archive expansion budget");
+                    encoded.write(buffer, 0, read);
+                }
+                if (inactive(active)) return false;
+                byte[] bytes = encoded.toByteArray();
+                if (entry.isDirectory()) {
+                    if (bytes.length != 0)
+                        throw new IllegalArgumentException("Resource archive directory payload");
+                } else files.accept(path, bytes);
+            }
+        }
+        if (entries == 0) throw new IllegalArgumentException("Empty resource archive");
+        return true;
+    }
+
+    private static boolean inactive(BooleanSupplier active) {
+        return Thread.currentThread().isInterrupted() || !active.getAsBoolean();
     }
 
     private static void failed(Attempt attempt) {
