@@ -12,6 +12,10 @@ commands:
     description: Independent declarative rendering examples
     permission: expertbridge.examples.visual
     usage: /bridgevisual <mob player entityUUID|world player x y z|clear player>
+  bridgemedia:
+    description: Run standalone media API examples
+    permission: expertbridge.examples.visual
+    usage: /bridgemedia <clip player|tone player|spatial player|room viewer publisher|stop>
 permissions:
   expertbridge.examples.visual:
     default: op

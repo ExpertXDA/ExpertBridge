@@ -97,6 +97,8 @@
   "expertbridge.media_audio_error": "Audio device unavailable (%s)",
   "expertbridge.media_capture_choose": "Choose video source",
   "expertbridge.media_capture_stop": "Stop sharing video",
+  "expertbridge.media_capture_preview": "Preview locally",
+  "expertbridge.media_capture_preview_failed": "Could not preview the selected source.",
   "expertbridge.media_capture_start": "Start sharing",
   "expertbridge.media_capture_searching": "Finding local sources…",
   "expertbridge.media_capture_room_choose": "Select a video room",

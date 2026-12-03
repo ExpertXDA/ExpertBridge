@@ -6,6 +6,7 @@ import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 
 final class BridgeVideoSourceScreen extends Screen {
@@ -21,6 +22,8 @@ final class BridgeVideoSourceScreen extends Screen {
     private Button previousSource;
     private Button channelButton;
     private Button start;
+    private Button previewButton;
+    private LocalVideoPreview preview;
     private int panelWidth;
 
     BridgeVideoSourceScreen(Screen parent, MultimediaClientLink link) {
@@ -53,10 +56,10 @@ final class BridgeVideoSourceScreen extends Screen {
             quality = quality == VideoCapture.Quality.STANDARD ? VideoCapture.Quality.HIGH : VideoCapture.Quality.STANDARD;
             button.setMessage(qualityLabel());
         }).bounds(left, 98, panelWidth, 20).build());
-        start = addRenderableWidget(Button.builder(ClientBridge.text("media_capture_start"), button -> {
-            if (link != ClientMultimedia.video()) return;
-            if (ClientMultimediaVideo.share(link, channel, sources.get(sourceIndex), quality)) minecraft.setScreen(null);
-        }).bounds(left, height - 28, panelWidth / 2 - 3, 20).build());
+        previewButton = addRenderableWidget(Button.builder(ClientBridge.text("media_capture_preview"), button -> previewSource())
+                .bounds(left, 122, panelWidth, 20).build());
+        start = addRenderableWidget(Button.builder(ClientBridge.text("media_capture_start"), button -> startSharing())
+                .bounds(left, height - 28, panelWidth / 2 - 3, 20).build());
         addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
                 .bounds(left + panelWidth / 2 + 3, height - 28, panelWidth / 2 - 3, 20).build());
         tick();
@@ -67,7 +70,10 @@ final class BridgeVideoSourceScreen extends Screen {
         if (channel != null && !channels.contains(channel)) channel = null;
         previousSource.active = nextSource.active = sourceButton.active = sources.size() > 1;
         channelButton.active = !channels.isEmpty();
-        start.active = channel != null && link == ClientMultimedia.video();
+        if (preview != null) preview.tick(minecraft);
+        boolean preparing = preview != null && preview.running();
+        previewButton.active = sources.get(sourceIndex) != VideoCapture.GAME && !preparing;
+        start.active = channel != null && link == ClientMultimedia.video() && !preparing;
         sourceButton.setMessage(sourceLabel());
         channelButton.setMessage(channelLabel());
     }
@@ -88,7 +94,20 @@ final class BridgeVideoSourceScreen extends Screen {
         return ClientBridge.text("media_capture_quality", quality.height, quality.fps);
     }
 
+    private void previewSource() {
+        var source = sources.get(sourceIndex);
+        if (source == VideoCapture.GAME || preview != null && preview.running()) return;
+        closePreview();
+        preview = new LocalVideoPreview(source);
+    }
+
+    private void startSharing() {
+        if (link != ClientMultimedia.video() || preview != null && preview.running()) return;
+        if (ClientMultimediaVideo.share(link, channel, sources.get(sourceIndex), quality)) minecraft.setScreen(null);
+    }
+
     private void cycleSource(int step) {
+        closePreview();
         sourceIndex = Math.floorMod(sourceIndex + step, sources.size());
         sourceButton.setMessage(sourceLabel());
     }
@@ -107,11 +126,29 @@ final class BridgeVideoSourceScreen extends Screen {
         graphics.drawCenteredString(font, title, width / 2, 14, 0xffffffff);
         if (discovering)
             graphics.drawCenteredString(font, ClientBridge.text("media_capture_searching"), width / 2, 35, 0xffaaaaaa);
-        graphics.drawCenteredString(font, ClientBridge.text("media_capture_audio_off"), width / 2, 127, 0xffcccccc);
+        graphics.drawCenteredString(font, ClientBridge.text("media_capture_audio_off"), width / 2, 149, 0xffcccccc);
         if (link != ClientMultimedia.video() || !ClientMultimediaVideo.canShare(link))
-            graphics.drawCenteredString(font, ClientBridge.text("media_capture_no_access"), width / 2, 143, 0xffffaaaa);
+            graphics.drawCenteredString(font, ClientBridge.text("media_capture_no_access"), width / 2, 163, 0xffffaaaa);
+        if (preview == null) return;
+        if (preview.failed()) {
+            graphics.drawCenteredString(font, ClientBridge.text("media_capture_preview_failed"), width / 2, 163, 0xffffaaaa);
+            return;
+        }
+        int viewHeight = height - 201;
+        if (preview.width() == 0 || viewHeight < 12) return;
+        double scale = Math.min(panelWidth / (double) preview.width(), viewHeight / (double) preview.height());
+        int drawnWidth = Math.max(1, (int) (preview.width() * scale));
+        int drawnHeight = Math.max(1, (int) (preview.height() * scale));
+        graphics.blit(RenderPipelines.GUI_TEXTURED, LocalVideoPreview.TEXTURE, (width - drawnWidth) / 2, 165,
+                0, 0, drawnWidth, drawnHeight, preview.width(), preview.height(), preview.width(), preview.height());
     }
 
+    private void closePreview() {
+        if (preview != null) preview.close();
+        preview = null;
+    }
+
+    @Override public void removed() { closePreview(); }
     @Override public void onClose() { minecraft.setScreen(parent); }
     @Override public boolean isPauseScreen() { return false; }
 }

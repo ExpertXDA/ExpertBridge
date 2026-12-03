@@ -97,6 +97,8 @@
   "expertbridge.media_audio_error": "Аудиоустройство недоступно (%s)",
   "expertbridge.media_capture_choose": "Выбрать источник видео",
   "expertbridge.media_capture_stop": "Остановить демонстрацию",
+  "expertbridge.media_capture_preview": "Локальный предпросмотр",
+  "expertbridge.media_capture_preview_failed": "Не удалось показать выбранный источник.",
   "expertbridge.media_capture_start": "Начать демонстрацию",
   "expertbridge.media_capture_searching": "Поиск локальных источников…",
   "expertbridge.media_capture_room_choose": "Выбрать видеоканал",
