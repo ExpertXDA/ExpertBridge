@@ -14,4 +14,4 @@ Wasm32 modules use one fixed memory of up to 64 pages. The ABI uses little-endia
 | Host queries per call | 64 |
 | Ordered output proposals | 64 |
 
-WASI, a Wasm start section, memory growth and system I/O are unavailable. The [ABI offset and function reference](../PHYSICS_ABI_V1.md) specifies input, output and query layouts. The [example kernel](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) has 48 bytes of state.
+WASI, a Wasm start section, memory growth and system I/O are unavailable. The [ABI offset and function reference](PHYSICS_ABI_V1.md) specifies input, output and query layouts. The [example kernel](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) has 48 bytes of state.

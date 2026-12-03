@@ -9,10 +9,10 @@ Start with [installation](INSTALL.md). Server owners can continue with [configur
 | Platforms and version coverage | [Compatibility](COMPATIBILITY.md) |
 | Module boundaries and ownership | [Architecture](ARCHITECTURE.md) |
 | Catalogs, ERP and native apply | [Resources](RESOURCES.md) |
-| Motion, snapshots and Wasm ABI | [Physics](PHYSICS.md) |
+| Motion, snapshots and Wasm ABI | [Physics](PHYSICS.md), [ABI reference](PHYSICS_ABI_V1.md) |
 | Consent, relay and session lifecycle | [Protocol](PROTOCOL.md) |
 | Build, tests and rollback | [Build](BUILD.md) |
 | Artifact selection and checksums | [Release](RELEASE.md) |
 | Vulnerability reporting and trust boundaries | [Security](SECURITY.md) |
 
-The [reference index](../README.md) links to the detailed component texts and integration examples.
+The [Java SDK](SDK.md) links to integration examples. The [legacy component reference](../README.md) is in Russian.
