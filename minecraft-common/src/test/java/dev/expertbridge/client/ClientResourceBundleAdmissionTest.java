@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -16,6 +17,22 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ClientResourceBundleAdmissionTest {
+    @Test void delayedSecondStreamPreservesFirstWhenAnAssemblySlotIsFree() {
+        byte[] bytes = new byte[16_384];
+        String hash = "a".repeat(64);
+        long delayed = TimeUnit.SECONDS.toNanos(6);
+        try {
+            assertTrue(ClientResourceBundle.accept(
+                    new VisualWire.ResourceChunk("first", hash, 0, 3, 49_152, bytes), 1, "test", 0));
+            assertTrue(ClientResourceBundle.accept(
+                    new VisualWire.ResourceChunk("second", hash, 0, 3, 49_152, bytes), 1, "test", delayed));
+            assertTrue(ClientResourceBundle.accept(
+                    new VisualWire.ResourceChunk("first", hash, 1, 3, 49_152, bytes), 1, "test", delayed));
+        } finally {
+            ClientResourceBundle.clear();
+        }
+    }
+
     @Test void duplicateFirstChunkIsIdempotentButConflictingRestartIsRejected() {
         byte[] bytes = new byte[16_384];
         String hash = "a".repeat(64);

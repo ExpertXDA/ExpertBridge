@@ -13,6 +13,7 @@ import java.util.zip.ZipInputStream;
 
 /** Bounded authenticated resource stream. Archives and their entries never touch disk in plaintext. */
 final class ClientResourceBundle {
+    private static final int MAX_PENDING_ASSEMBLIES = 2;
     private static final int MAX_REFERENCED_INSTALLS = 8;
     private static final int MAX_DOWNLOADED_INSTALLS = 3;
     private static final int MAX_ARCHIVE_ENTRIES = 2048;
@@ -21,7 +22,7 @@ final class ClientResourceBundle {
     private static final long ASSEMBLY_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     private static final class Pending {
         final String hash, scope; final byte[] data; final int count; int next;
-        long lastProgress = System.nanoTime();
+        long lastProgress;
         Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); }
         boolean duplicateFirst(VisualWire.ResourceChunk c, String incomingScope) {
             if (next < 1 || !scope.equals(incomingScope) || !hash.equals(c.sha256())
@@ -79,6 +80,10 @@ final class ClientResourceBundle {
         return catalog == null ? null : catalog.get(id);
     }
     static boolean accept(VisualWire.Operation operation, long epoch, String scope) {
+        return accept(operation, epoch, scope, System.nanoTime());
+    }
+
+    static boolean accept(VisualWire.Operation operation, long epoch, String scope, long now) {
         try {
             if (operation instanceof VisualWire.ResourceRelease release) {
                 release(release.namespace(), release.sha256());
@@ -96,13 +101,18 @@ final class ClientResourceBundle {
             if (operation instanceof VisualWire.ResourceChunk c) {
                 chunksReceived++;
                 if (acknowledgeInstalled(c.namespace(), c.sha256(), epoch, c.index() == 0)) return true;
-                long now = System.nanoTime();
-                if (c.index() == 0)
-                    pending.values().removeIf(assembly -> now - assembly.lastProgress >= ASSEMBLY_IDLE_NANOS);
                 var p = pending.get(c.namespace());
+                if (p != null && c.index() == 0 && now - p.lastProgress >= ASSEMBLY_IDLE_NANOS) {
+                    pending.remove(c.namespace());
+                    p = null;
+                }
                 if (p != null && c.index() == 0) return p.duplicateFirst(c, scope);
                 if (p == null) {
-                    if (c.index() != 0 || pending.size() >= 2) return false;
+                    if (c.index() != 0) return false;
+                    // Starting a second stream must preserve the first stream while a slot is free.
+                    if (pending.size() >= MAX_PENDING_ASSEMBLIES)
+                        pending.values().removeIf(assembly -> now - assembly.lastProgress >= ASSEMBLY_IDLE_NANOS);
+                    if (pending.size() >= MAX_PENDING_ASSEMBLIES) return false;
                     p = new Pending(c, scope); pending.put(c.namespace(), p);
                 }
                 if (!p.scope.equals(scope) || !p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
