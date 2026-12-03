@@ -4,7 +4,6 @@ import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.ResourceProfiles;
 import dev.expertbridge.api.Subscription;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -25,7 +24,6 @@ final class ServerResourceProfiles implements ResourceProfiles {
     private static final int MAX_PENDING = 1024, PROFILES_PER_TICK = 16, REQUESTS_PER_PROFILE = 8;
     private static final int MAX_CATALOG_COMPONENTS = 32;
     private static final long IDLE_MILLIS = 60_000, WATCHDOG_MILLIS = 180_000;
-    private static final long MAX_ESTIMATED_CPU = 256L << 20, MAX_ESTIMATED_GPU = 256L << 20;
     private static final long MAX_REGISTERED_ARCHIVES = 64L << 20;
 
     record Session(long epoch, String backend, boolean active) {
@@ -34,7 +32,6 @@ final class ServerResourceProfiles implements ResourceProfiles {
         }
     }
 
-    private record Compiled(Profile profile, List<Entry> order, Set<ActionId> required, List<Entry> preparation) {}
     private record Key(Registration owner, UUID viewer, ActionId profile) {}
     private record CatalogKey(Registration owner, UUID viewer, ActionId id) {}
     private record Identity(long revision, long generation) {}
@@ -42,7 +39,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
 
     private static final class Work {
         final Key key;
-        final Compiled profile;
+        final ResourceProfilePlan profile;
         final Session session;
         long started, progressedAt;
         int cursor;
@@ -52,7 +49,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
         final Set<ActionId> readyEntries = new HashSet<>();
         final Map<ActionId, Long> transferred = new HashMap<>();
 
-        Work(Key key, Compiled profile, Session session, long started) {
+        Work(Key key, ResourceProfilePlan profile, Session session, long started) {
             this.key = key;
             this.profile = profile;
             this.session = session;
@@ -80,7 +77,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
     private final class Registration implements Provider {
         final String namespace;
         final long generation;
-        final Map<ActionId, Compiled> profiles = new LinkedHashMap<>();
+        final Map<ActionId, ResourceProfilePlan> profiles = new LinkedHashMap<>();
         final Set<ActionId> catalogIds = new HashSet<>();
         final Map<UUID, Map<UUID, PackState>> packs = new HashMap<>();
         boolean closed;
@@ -95,12 +92,12 @@ final class ServerResourceProfiles implements ResourceProfiles {
         @Override public void publish(Profile profile) {
             check();
             if (!owned(profile.id()) || catalogIds.contains(profile.id())) throw new IllegalArgumentException("Profile namespace or catalog ID");
-            Compiled previous = profiles.get(profile.id());
+            ResourceProfilePlan previous = profiles.get(profile.id());
             if (previous != null && profile.revision() <= previous.profile().revision())
                 throw new IllegalArgumentException("Stale resource profile revision");
             if (previous == null && profiles.size() >= MAX_PROFILES)
                 throw new IllegalStateException("Profile limit for provider");
-            Compiled compiled = compile(profile, namespace);
+            ResourceProfilePlan compiled = ResourceProfilePlan.compile(profile, namespace);
             admitArchives(previous, compiled);
             profiles.put(profile.id(), compiled);
             var replacing = work.values().stream()
@@ -155,7 +152,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
             return inspect(preparing);
         }
 
-        private Status inactive(ActionId id, Compiled current, Session session) {
+        private Status inactive(ActionId id, ResourceProfilePlan current, Session session) {
             if (session == null || !session.active())
                 return statusOf(this, id, current, session, Stage.FALLBACK, Map.of());
             return current == null ? statusOf(this, id, null, session, Stage.COLLECTING, Map.of()) : null;
@@ -524,7 +521,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
         };
     }
 
-    private static Status statusOf(Registration owner, ActionId id, Compiled profile, Session session,
+    private static Status statusOf(Registration owner, ActionId id, ResourceProfilePlan profile, Session session,
                                    Stage stage, Map<ActionId, ItemState> entries) {
         return new Status(id, profile == null ? 0 : profile.profile().revision(), owner.generation,
                 session == null ? 0 : session.epoch(), session == null ? "" : session.backend(), stage, entries);
@@ -535,7 +532,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
             if (filter.test(current.key)) retire(current);
     }
 
-    private Work start(Key key, Compiled profile, Session session) {
+    private Work start(Key key, ResourceProfilePlan profile, Session session) {
         var next = new Work(key, profile, session, now.getAsLong());
         work.put(key, next);
         pending.addLast(next);
@@ -544,20 +541,20 @@ final class ServerResourceProfiles implements ResourceProfiles {
     }
 
     private void retainCurrentBundles(Work work) {
-        for (Entry entry : work.profile.preparation())
-            if (entry.artifact() instanceof Bundle bundle)
-                visuals.claimExistingProfileBundle(work.key.viewer(), work.session.epoch(),
-                        bundle.namespace(), bundle.archive().hash(), work);
+        for (Bundle bundle : work.profile.requiredBundles()) {
+            visuals.claimExistingProfileBundle(work.key.viewer(), work.session.epoch(),
+                    bundle.namespace(), bundle.archive().hash(), work);
+        }
     }
 
     private void retire(Work work) {
         this.work.remove(work.key, work);
         pending.remove(work);
         releasePins(work);
-        for (Entry entry : work.profile.preparation())
-            if (entry.artifact() instanceof Bundle bundle)
-                visuals.releaseProfileBundle(work.key.viewer(), work.session.epoch(),
-                        bundle.namespace(), bundle.archive().hash(), work);
+        for (Bundle bundle : work.profile.requiredBundles()) {
+            visuals.releaseProfileBundle(work.key.viewer(), work.session.epoch(),
+                    bundle.namespace(), bundle.archive().hash(), work);
+        }
     }
 
     private void pin(Work work, VisualAsset asset) {
@@ -570,7 +567,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
         work.pinned.clear();
     }
 
-    private void admitArchives(Compiled replaced, Compiled incoming) {
+    private void admitArchives(ResourceProfilePlan replaced, ResourceProfilePlan incoming) {
         var archiveSizes = new HashMap<String, Integer>();
         var identities = new HashMap<String, String>();
         for (var registration : providers.values())
@@ -581,57 +578,14 @@ final class ServerResourceProfiles implements ResourceProfiles {
             throw new IllegalStateException("Resource profile archive budget");
     }
 
-    private static void collectArchives(Compiled profile, Map<String, Integer> sizes, Map<String, String> identities) {
-        for (var entry : profile.order()) {
-            if (!(entry.artifact() instanceof Bundle bundle)) continue;
+    private static void collectArchives(ResourceProfilePlan profile, Map<String, Integer> sizes, Map<String, String> identities) {
+        for (Bundle bundle : profile.declaredBundles()) {
             String hash = bundle.archive().hash();
             String previous = identities.putIfAbsent(bundle.namespace(), hash);
             if (previous != null && !previous.equals(hash))
                 throw new IllegalArgumentException("Conflicting bundle revisions for " + bundle.namespace());
             sizes.putIfAbsent(hash, bundle.archive().size());
         }
-    }
-
-    private static Compiled compile(Profile profile, String namespace) {
-        var entries = new LinkedHashMap<ActionId, Entry>();
-        long cpu = 0, gpu = 0;
-        for (Entry entry : profile.entries()) {
-            if (!entry.id().value().startsWith(namespace + ":") || entries.putIfAbsent(entry.id(), entry) != null)
-                throw new IllegalArgumentException("Resource graph requires unique owned IDs");
-            if (entry.cpuBytes() > MAX_ESTIMATED_CPU - cpu || entry.gpuBytes() > MAX_ESTIMATED_GPU - gpu)
-                throw new IllegalArgumentException("Resource profile estimated residency budget");
-            cpu += entry.cpuBytes();
-            gpu += entry.gpuBytes();
-        }
-
-        var consumers = new HashMap<ActionId, List<ActionId>>();
-        var remaining = new HashMap<ActionId, Integer>();
-        var roots = new ArrayDeque<ActionId>();
-        var required = new HashSet<ActionId>();
-        for (Entry entry : entries.values()) {
-            if (entry.required()) required.add(entry.id());
-            var dependencies = new HashSet<>(entry.dependencies());
-            if (dependencies.size() != entry.dependencies().size() || !entries.keySet().containsAll(dependencies))
-                throw new IllegalArgumentException("Resource graph has absent or repeated dependencies");
-            remaining.put(entry.id(), dependencies.size());
-            if (dependencies.isEmpty()) roots.add(entry.id());
-            for (var dependency : entry.dependencies())
-                consumers.computeIfAbsent(dependency, ignored -> new ArrayList<>()).add(entry.id());
-        }
-        if (required.isEmpty()) throw new IllegalArgumentException("Resource profile has no required path");
-        var order = new ArrayList<Entry>(entries.size());
-        while (!roots.isEmpty()) {
-            ActionId entry = roots.removeFirst();
-            order.add(entries.get(entry));
-            for (ActionId consumer : consumers.getOrDefault(entry, List.of()))
-                if (remaining.merge(consumer, -1, Integer::sum) == 0) roots.addLast(consumer);
-        }
-        if (order.size() != entries.size()) throw new IllegalArgumentException("Cyclic resource graph");
-        for (Entry entry : order.reversed())
-            if (required.contains(entry.id())) required.addAll(entry.dependencies());
-        return new Compiled(profile, List.copyOf(order), Set.copyOf(required),
-                order.stream().filter(entry -> required.contains(entry.id()) && !(entry.artifact() instanceof OrdinaryPack
-                        || entry.artifact() instanceof AudioBank)).toList());
     }
 
     private void thread() {
