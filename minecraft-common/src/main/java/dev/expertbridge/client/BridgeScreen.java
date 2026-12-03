@@ -206,6 +206,8 @@ public final class BridgeScreen extends Screen {
                     0xff79dfff,
                     this::onClose);
             if (advanced) {
+                button(left, height - 61, Math.min(140, contentWidth), 18, t("ui_preferences"), 0xffd1b8ff,
+                        () -> minecraft.setScreen(new BridgeUiPreferencesScreen(this)));
                 button(left + 146, height - 85, Math.min(180, contentWidth - 146), 18,
                         Component.literal("Магические эффекты"), 0xffd1b8ff,
                         () -> minecraft.setScreen(new ArcaneVfxScreen(this)));

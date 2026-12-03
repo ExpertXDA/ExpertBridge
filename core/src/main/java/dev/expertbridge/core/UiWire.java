@@ -11,9 +11,12 @@ public final class UiWire {
     public static final int MAX_BYTES = 512 * 1024;
 
     public record Snapshot(
-            UUID session, long epoch, long revision, UiDocument document, UUID screenContext) {
+            UUID session, long epoch, long revision, UiDocument document, UUID screenContext, int backDepth) {
         public Snapshot(UUID session, long epoch, long revision, UiDocument document) {
             this(session, epoch, revision, document, null);
+        }
+        public Snapshot(UUID session, long epoch, long revision, UiDocument document, UUID screenContext) {
+            this(session, epoch, revision, document, screenContext, 0);
         }
 
         public Snapshot {
@@ -24,6 +27,9 @@ public final class UiWire {
             if ((document.surface() == UiDocument.Surface.PLAYER_INVENTORY)
                     != (screenContext != null))
                 throw new IllegalArgumentException("Inventory screen context mismatch");
+            if (backDepth < 0 || backDepth > 4 || backDepth != 0
+                    && (document.schema() < 33 || document.surface() != UiDocument.Surface.WINDOW))
+                throw new IllegalArgumentException("Window navigation depth");
         }
     }
 
@@ -38,7 +44,7 @@ public final class UiWire {
                         snapshot.epoch(),
                         snapshot.revision(),
                         new UiDocument(doc.template(), schema, doc.root(), doc.surface()),
-                        snapshot.screenContext()));
+                        snapshot.screenContext(), snapshot.backDepth()));
     }
 
     public static byte[] encode(Snapshot snapshot) {
@@ -46,7 +52,7 @@ public final class UiWire {
     }
     /** Exact synchronous admission using the same writer, without encoding text or allocating snapshot buffers. */
     public static int encodedSize(Snapshot snapshot){var bytes=new CountingBytes();write(snapshot,bytes,new SizeOutput(bytes));return bytes.size();}
-    public static Snapshot atSchema(Snapshot snapshot,int schema){if(schema==snapshot.document().schema())return snapshot;var doc=snapshot.document();return new Snapshot(snapshot.session(),snapshot.epoch(),snapshot.revision(),new UiDocument(doc.template(),schema,doc.root(),doc.surface()),snapshot.screenContext());}
+    public static Snapshot atSchema(Snapshot snapshot,int schema){if(schema==snapshot.document().schema())return snapshot;var doc=snapshot.document();return new Snapshot(snapshot.session(),snapshot.epoch(),snapshot.revision(),new UiDocument(doc.template(),schema,doc.root(),doc.surface()),snapshot.screenContext(),snapshot.backDepth());}
     private static void write(Snapshot snapshot,ByteArrayOutputStream bytes,DataOutputStream out){try{
             out.writeByte(1);
             out.writeLong(snapshot.session().getMostSignificantBits());
@@ -62,6 +68,7 @@ public final class UiWire {
                 out.writeLong(snapshot.screenContext().getLeastSignificantBits());
             }
             node(out, snapshot.document().root(), bytes);
+            if (snapshot.backDepth() != 0) out.writeByte(snapshot.backDepth());
             out.flush();
             if (bytes.size() > MAX_BYTES) throw new IllegalArgumentException("UI snapshot budget");
         }catch(IOException e){throw new UncheckedIOException(e);}}
@@ -90,13 +97,18 @@ public final class UiWire {
                 throw new IllegalArgumentException("UI surface");
             UUID screenContext = bool(in) ? new UUID(in.readLong(), in.readLong()) : null;
             var root = node(in, 1, new int[1]);
+            int backDepth = 0;
+            if (in.available() == 1) {
+                backDepth = in.readUnsignedByte();
+                if (backDepth == 0) throw new IllegalArgumentException("Empty window navigation extension");
+            }
             if (in.available() != 0) throw new IllegalArgumentException("Trailing UI bytes");
             return new Snapshot(
                     session,
                     epoch,
                     revision,
                     new UiDocument(template, schema, root, UiDocument.Surface.values()[surface]),
-                    screenContext);
+                    screenContext, backDepth);
         } catch (IOException e) {
             throw new IllegalArgumentException("Truncated UI snapshot", e);
         }
@@ -156,8 +168,9 @@ public final class UiWire {
                 out.writeBoolean(option.enabled());
             }
         } else if (node.control() instanceof UiPresentation p) {
-            out.writeByte(7);
+            out.writeByte(p.extended() ? 39 : 7);
             presentation(out, p);
+            if (p.extended()) windowEffects(out, p);
         } else if (node.control() instanceof UiCanvas.Scene scene) {
             out.writeByte(8);
             scene(out, scene);
@@ -226,6 +239,45 @@ public final class UiWire {
             text(out, portrait.name());
             text(out, portrait.textures());
             text(out, portrait.signature());
+        } else if (node.control() instanceof UiItemGrid grid) {
+            out.writeByte(38);
+            out.writeByte(grid.columns());
+            out.writeByte(grid.slots().size());
+            for (String item : grid.slots()) text(out, item);
+        } else if (node.control() instanceof AttachmentInput input) {
+            out.writeByte(37);
+            text(out, input.origin().toString());
+            text(out, input.path());
+            text(out, input.bearer());
+            out.writeLong(input.expiresAtMillis());
+            out.writeInt(input.maximumBytes());
+            int formats = 0;
+            for (var format : input.formats()) formats |= 1 << format.ordinal();
+            out.writeByte(formats);
+        } else if (node.control() instanceof MediaView view) {
+            out.writeByte(36);
+            media(out, view);
+        } else if (node.control() instanceof MeasuredList list) {
+            out.writeByte(35);
+            measured(out, list);
+        } else if (node.control() instanceof ChatSurface toolbar) {
+            out.writeByte(34);
+            out.writeByte(toolbar.anchor().ordinal());
+            text(out, toolbar.windowButton());
+            out.writeByte(toolbar.entryMedia().size());
+            for (var entry : new TreeMap<>(toolbar.entryMedia()).entrySet()) {
+                text(out, entry.getKey());
+                media(out, entry.getValue());
+            }
+        } else if (node.control() instanceof UiDraft draft) {
+            out.writeByte(33);
+            text(out, draft.scope());
+            out.writeShort(draft.maxUtf8Bytes());
+            out.writeShort(draft.maxCodePoints());
+            out.writeBoolean(draft.enterSubmits());
+            text(out, draft.replyTo());
+            out.writeByte(draft.stagedAttachments().size());
+            for (var attachment : draft.stagedAttachments()) text(out, attachment);
         } else if (node.control() instanceof UiHudProgram hud) {
             out.writeByte(32);UiHudWire.write(out,hud);
         } else if (node.control() instanceof UiSceneOverlay overlay) {
@@ -352,6 +404,13 @@ public final class UiWire {
                     case 28 -> new UiLocalFolder(text(in,192));
                     case 29 -> UiSceneOverlayWire.read(in);
                     case 32 -> UiHudWire.read(in);
+                    case 33 -> draft(in);
+                    case 34 -> chatSurface(in);
+                    case 35 -> measured(in);
+                    case 36 -> media(in);
+                    case 37 -> attachment(in);
+                    case 38 -> itemGrid(in);
+                    case 39 -> windowEffects(in);
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();
@@ -500,6 +559,27 @@ public final class UiWire {
                 fps,
                 equipment,
                 props);
+    }
+
+    private static void windowEffects(DataOutputStream out, UiPresentation p) throws IOException {
+        var glass = p.glass();
+        out.writeBoolean(glass != null);
+        if (glass != null) {
+            out.writeInt(glass.tint()); out.writeInt(glass.rim()); out.writeByte(glass.shadowAlpha());
+            out.writeBoolean(glass.blur()); out.writeBoolean(glass.pointerHighlight());
+            out.writeByte(glass.refractionPixels());
+        }
+        var transition = p.windowTransition();
+        out.writeBoolean(transition != null);
+        if (transition != null) out.writeShort(transition.millis());
+    }
+
+    private static UiPresentation windowEffects(DataInputStream in) throws IOException {
+        var base = presentation(in);
+        GlassMaterial glass = bool(in) ? new GlassMaterial(in.readInt(), in.readInt(), in.readUnsignedByte(), bool(in), bool(in), in.readUnsignedByte()) : null;
+        UiTransition transition = bool(in) ? new UiTransition(UiTransition.Effect.FADE, in.readUnsignedShort()) : null;
+        if (glass == null && transition == null) throw new IllegalArgumentException("Empty window effects");
+        return new UiPresentation(base.theme(), base.reducedMotion(), base.sounds(), base.volume(), base.transitionMillis(), glass, transition);
     }
 
     private static void presentation(DataOutputStream out, UiPresentation p) throws IOException {
@@ -685,6 +765,128 @@ public final class UiWire {
         byte[] b = text.getBytes(StandardCharsets.UTF_8);
         out.writeShort(b.length);
         out.write(b);
+    }
+
+    private static ChatSurface chatSurface(DataInputStream in) throws IOException {
+        var anchor = bool(in) ? ChatSurface.Anchor.RIGHT : ChatSurface.Anchor.LEFT;
+        String windowButton = text(in, 96);
+        int count = in.readUnsignedByte();
+        if (count > 16) throw new IllegalArgumentException("Chat inline media budget");
+        var entries = new LinkedHashMap<String, MediaView>();
+        for (int i = 0; i < count; i++) {
+            if (entries.put(text(in, 96), media(in)) != null) throw new IllegalArgumentException("Duplicate chat media key");
+        }
+        return new ChatSurface(anchor, windowButton, entries);
+    }
+
+    private static UiItemGrid itemGrid(DataInputStream in) throws IOException {
+        int columns = in.readUnsignedByte(), size = in.readUnsignedByte();
+        if (size > 54) throw new IllegalArgumentException("Item snapshot slot limit");
+        var slots = new ArrayList<String>(size);
+        for (int i = 0; i < size; i++) slots.add(text(in, 4096));
+        return new UiItemGrid(columns, slots);
+    }
+
+    private static AttachmentInput attachment(DataInputStream in) throws IOException {
+        var origin = java.net.URI.create(text(in, 255));
+        String path = text(in, 384), bearer = text(in, 512);
+        long expiry = in.readLong();
+        int limit = in.readInt(), mask = in.readUnsignedByte();
+        var formats = EnumSet.noneOf(MediaView.Format.class);
+        for (var format : MediaView.Format.values()) if ((mask & (1 << format.ordinal())) != 0) formats.add(format);
+        if (mask >>> MediaView.Format.values().length != 0) throw new IllegalArgumentException("Attachment format mask");
+        return new AttachmentInput(origin, path, bearer, expiry, formats, limit);
+    }
+
+    private static MediaView media(DataInputStream in) throws IOException {
+        var origin = java.net.URI.create(text(in, 255));
+        String fallback = text(in, 192);
+        boolean animate = bool(in);
+        String id = text(in, 96);
+        int format = in.readUnsignedByte();
+        if (format >= MediaView.Format.values().length) throw new IllegalArgumentException("Media format");
+        return new MediaView(origin, new MediaView.Ref(id, MediaView.Format.values()[format], text(in, 64),
+                in.readUnsignedShort(), in.readUnsignedShort(), in.readInt(), in.readLong(), text(in, 384), text(in, 512)),
+                fallback, animate);
+    }
+
+    private static void media(DataOutputStream out, MediaView view) throws IOException {
+        text(out, view.origin().toString());
+        text(out, view.fallback());
+        out.writeBoolean(view.animate());
+        var ref = view.content();
+        text(out, ref.id());
+        out.writeByte(ref.format().ordinal());
+        text(out, ref.sha256());
+        out.writeShort(ref.width());
+        out.writeShort(ref.height());
+        out.writeInt(ref.bytes());
+        out.writeLong(ref.expiresAtMillis());
+        text(out, ref.path());
+        text(out, ref.bearer());
+    }
+
+    private static void measured(DataOutputStream out, MeasuredList list) throws IOException {
+        out.writeLong(list.generation());
+        text(out, list.before());
+        text(out, list.after());
+        out.writeByte(list.pageLimit());
+        out.writeByte(list.estimatedHeight());
+        out.writeBoolean(list.initiallyFollowTail());
+        out.writeByte(list.rows().size());
+        for (var row : list.rows()) {
+            text(out, row.key());
+            out.writeLong(row.version());
+            text(out, row.text());
+            out.writeByte(row.menu().items().size());
+            for (var item : row.menu().items()) {
+                text(out, item.key());
+                text(out, item.label());
+                out.writeBoolean(item.enabled());
+                out.writeBoolean(!item.localCopy());
+                if (!item.localCopy()) text(out, item.action().value());
+            }
+            out.writeBoolean(row.media() != null);
+            if (row.media() != null) media(out, row.media());
+        }
+    }
+
+    private static MeasuredList measured(DataInputStream in) throws IOException {
+        long generation = in.readLong();
+        String before = text(in, 96), after = text(in, 96);
+        int limit = in.readUnsignedByte(), estimate = in.readUnsignedByte();
+        boolean tail = bool(in);
+        int count = in.readUnsignedByte();
+        if (count > 80) throw new IllegalArgumentException("Measured row limit");
+        var rows = new ArrayList<MeasuredList.Row>(count);
+        for (int i = 0; i < count; i++) {
+            String key = text(in, 96);
+            long version = in.readLong();
+            String label = text(in, 1024);
+            int size = in.readUnsignedByte();
+            if (size > 8) throw new IllegalArgumentException("Row action limit");
+            var items = new ArrayList<ActionMenu.Item>(size);
+            for (int j = 0; j < size; j++) {
+                String item = text(in, 96), name = text(in, 96);
+                boolean enabled = bool(in);
+                items.add(new ActionMenu.Item(item, name, enabled, bool(in) ? new ActionId(text(in, 128)) : null));
+            }
+            rows.add(new MeasuredList.Row(key, version, label, new ActionMenu(items), bool(in) ? media(in) : null));
+        }
+        return new MeasuredList(generation, before, after, limit, estimate, tail, rows);
+    }
+
+    private static UiDraft draft(DataInputStream in) throws IOException {
+        String scope = text(in, 96);
+        int bytes = in.readUnsignedShort();
+        int codePoints = in.readUnsignedShort();
+        boolean enter = bool(in);
+        String reply = text(in, 96);
+        int size = in.readUnsignedByte();
+        if (size > 8) throw new IllegalArgumentException("Draft attachment limit");
+        List<String> attachments = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) attachments.add(text(in, 96));
+        return new UiDraft(scope, bytes, codePoints, enter, reply, attachments);
     }
 
     private static String text(DataInputStream in, int limit) throws IOException {

@@ -562,7 +562,12 @@ public final class BridgeServer implements ExpertBridgeApi {
                     var message = ClientNoticeWire.decode(notice.payload());
                     if (message instanceof ClientNoticeWire.Features f && f.epoch() == s.epoch)
                         clientNoticeService.negotiate(player, s.epoch, f.version());
-                } catch (IllegalArgumentException invalid) { /* No client-origin notices or actions. */ }
+                    else if (message instanceof ClientNoticeWire.EntryFeatures f && f.epoch() == s.epoch)
+                        clientNoticeService.negotiateEntries(player, s.epoch, f.enabled());
+                    else if (message instanceof ClientNoticeWire.ToastGesture gesture && gesture.epoch() == s.epoch)
+                        clientNoticeService.gesture(player, gesture);
+                } catch (IllegalArgumentException invalid) { /* Malformed client notice frames are ignored. */ }
+                catch (RuntimeException error) { errors.accept(error); }
             }
             case Wire.SceneMediaData media when s.state == ClientState.ACTIVE && !backendUiRelay -> {
                 try {final SceneMediaWire.Message message;

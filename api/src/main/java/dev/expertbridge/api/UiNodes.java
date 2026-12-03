@@ -61,6 +61,36 @@ public final class UiNodes {
         public Builder localFolder(UiLocalFolder folder){control=Objects.requireNonNull(folder);return this;}
         public Builder scrollList(UiScrollList list) { control=Objects.requireNonNull(list); return this; }
 
+        public Builder draft(UiDraft draft) {
+            control = Objects.requireNonNull(draft);
+            return this;
+        }
+
+        public Builder chatToolbar(ChatSurface surface) {
+            control = Objects.requireNonNull(surface);
+            return this;
+        }
+
+        public Builder measuredList(MeasuredList list) {
+            control = Objects.requireNonNull(list);
+            return this;
+        }
+
+        public Builder media(MediaView media) {
+            control = Objects.requireNonNull(media);
+            return this;
+        }
+
+        public Builder attachment(AttachmentInput input) {
+            control = Objects.requireNonNull(input);
+            return this;
+        }
+
+        public Builder itemGrid(UiItemGrid grid) {
+            control = Objects.requireNonNull(grid);
+            return this;
+        }
+
         public Builder styledWindow(UiStyledWindow style) { control=Objects.requireNonNull(style); return this; }
 
         public Builder previewEditor(UiPreviewEditor editor) {

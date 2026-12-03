@@ -1,0 +1,57 @@
+package dev.expertbridge.mixin;
+
+import dev.expertbridge.client.ClientChatToolbar;
+import dev.expertbridge.client.ClientChatEntries;
+import dev.expertbridge.client.ClientInteractiveToasts;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.CommandSuggestions;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(ChatScreen.class)
+abstract class ChatScreenMixin extends Screen {
+    @Shadow protected EditBox input;
+    @Shadow private CommandSuggestions commandSuggestions;
+
+    protected ChatScreenMixin(Component title) { super(title); }
+
+    @Inject(method = "init", at = @At("TAIL"))
+    private void expertbridge$expandEntries(CallbackInfo info) { ClientChatEntries.expanded(true); }
+
+    @Inject(method = "render", at = @At("TAIL"))
+    private void expertbridge$renderToolbar(GuiGraphics graphics, int mx, int my, float partialTick, CallbackInfo info) {
+        ClientChatToolbar.render((ChatScreen) (Object) this, graphics, mx, my, expertbridge$commandActive());
+        ClientInteractiveToasts.render(graphics, mx, my, !expertbridge$commandActive());
+    }
+
+    @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
+    private void expertbridge$toolbarClick(MouseButtonEvent event, boolean repeated, CallbackInfoReturnable<Boolean> info) {
+        boolean command = expertbridge$commandActive();
+        if (!command && ClientChatToolbar.clickPreview(event)) { info.setReturnValue(true); return; }
+        if (event.button() != 0) return;
+        if ((!command && ClientInteractiveToasts.click(width, height, event.x(), event.y()))
+                || ClientChatToolbar.click((ChatScreen) (Object) this, width, height, event.x(), event.y(), command))
+            info.setReturnValue(true);
+    }
+
+    @Inject(method = "removed", at = @At("HEAD"))
+    private void expertbridge$closeToolbar(CallbackInfo info) {
+        ClientChatToolbar.removed((ChatScreen) (Object) this);
+    }
+
+    @Inject(method = "removed", at = @At("TAIL"))
+    private void expertbridge$compactEntries(CallbackInfo info) { ClientChatEntries.expanded(false); }
+
+    private boolean expertbridge$commandActive() {
+        return input.getValue().startsWith("/") || commandSuggestions.isVisible();
+    }
+}

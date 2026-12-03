@@ -38,6 +38,11 @@ public final class UiSupport {
                             UiDocument.Kind.SEARCH,
                             UiDocument.Kind.GRAPH,
                             UiDocument.Kind.MULTILINE,
+                            UiDocument.Kind.LOCAL_DRAFT,
+                            UiDocument.Kind.MEASURED_LIST,
+                            UiDocument.Kind.MEDIA_VIEW,
+                            UiDocument.Kind.ATTACHMENT_INPUT,
+                            UiDocument.Kind.ITEM_GRID,
                             UiDocument.Kind.DROPDOWN,
                             UiDocument.Kind.RADIO,
                             UiDocument.Kind.CANVAS,
@@ -59,10 +64,12 @@ public final class UiSupport {
                             UiDocument.Kind.COLUMN,
                             UiDocument.Kind.ITEM_SLOT,
                             UiDocument.Kind.READ_ONLY_SLOT);
+            case CHAT_COMPOSER -> Set.of(UiDocument.Kind.CHAT_TOOLBAR, UiDocument.Kind.BUTTON);
         };
     }
 
     public static Set<UiDocument.Kind> components(UiDocument.Surface surface, int schema) {
+        if (surface == UiDocument.Surface.CHAT_COMPOSER && schema < 33) return Set.of();
         var result = new HashSet<UiDocument.Kind>();
         for (var kind : components(surface))
             if (UiDocument.minimumSchema(kind) <= schema) result.add(kind);
@@ -77,6 +84,8 @@ public final class UiSupport {
                 previews = 0,
                 portraits = 0,
                 meshFaces = 0;
+        int media = 0, inlineMedia = 0, attachments = 0, displayedItems = 0;
+        long mediaPixels = 0;
         var index = document.index();
         if (document.root().control() instanceof UiStyledWindow styled) {
             styled.presentation().widgets().forEach((key,w)->{var node=index.get(key);if(node==null||!(node.kind()==UiDocument.Kind.TEXT||node.kind()==UiDocument.Kind.BUTTON))throw new IllegalArgumentException("Presentation target");});
@@ -100,6 +109,18 @@ public final class UiSupport {
                 throw new IllegalArgumentException("Styled window leaf catalog");
         }
         for (var node : index.values()) {
+            if (node.control() instanceof UiItemGrid grid) {
+                if ((displayedItems += grid.slots().size()) > 108) throw new IllegalArgumentException("Item grid document budget");
+                for (String item : grid.slots()) itemJson(item);
+            }
+            if (node.control() instanceof MeasuredList list
+                    && (inlineMedia += list.rows().stream().filter(row -> row.media() != null).count()) > 40)
+                throw new IllegalArgumentException("Inline media document budget");
+            if (node.control() instanceof MediaView view
+                    && (++media > 4 || (mediaPixels += (long) view.content().width() * view.content().height()) > 8 * 1024 * 1024))
+                throw new IllegalArgumentException("Window media budget");
+            if (node.control() instanceof AttachmentInput && ++attachments > 2)
+                throw new IllegalArgumentException("Window attachment slot budget");
             if(node.control() instanceof UiLocalFolder && !(document.root().control() instanceof UiStyledWindow))throw new IllegalArgumentException("Local folder requires styled root");
             if(node.kind()==UiDocument.Kind.SCROLL_LIST && !(document.root().control() instanceof UiStyledWindow)) throw new IllegalArgumentException("Scroll list requires styled root");
             if (node.control() instanceof UiDocument.Numeric numeric && numeric.step() == 0
@@ -232,6 +253,9 @@ public final class UiSupport {
                         UiDocument.Kind.TOGGLE,
                         UiDocument.Kind.SEARCH,
                         UiDocument.Kind.MULTILINE,
+                        UiDocument.Kind.LOCAL_DRAFT,
+                        UiDocument.Kind.MEASURED_LIST,
+                        UiDocument.Kind.ATTACHMENT_INPUT,
                         UiDocument.Kind.DROPDOWN,
                         UiDocument.Kind.RADIO)
                 .contains(kind);
@@ -284,6 +308,14 @@ public final class UiSupport {
                 }
             }
             case TEXT_FIELD, SEARCH, MULTILINE -> true;
+            case LOCAL_DRAFT -> value.equals("START") || value.equals("STOP")
+                    || value.startsWith("S:") && ((UiDraft) node.control()).accepts(value.substring(2));
+            case CHAT_TOOLBAR -> value.equals("OPEN") || value.equals("CLOSE");
+            case ATTACHMENT_INPUT -> AttachmentInput.validId(value);
+            case MEASURED_LIST -> {
+                try { yield ((MeasuredList) node.control()).accepts(MeasuredList.Request.parse(value)); }
+                catch (IllegalArgumentException invalid) { yield false; }
+            }
             default -> false;
         };
     }

@@ -19,6 +19,8 @@ public class SceneOverlayBackgroundContractTest {
     public static class FakeMinecraft {public FakeGui gui=new FakeGui();}
     public static class FakeScreen {
         public FakeMinecraft minecraft=new FakeMinecraft();public Object sceneOverlay;public int backgrounds;
+        public boolean opaque;
+        public boolean opaqueGlassBackdrop(){return opaque;}
         public void renderBackground(Object graphics,int x,int y,float partial){backgrounds++;minecraft.gui.renderDeferredSubtitles();}
     }
     private static byte[] bytes(String type)throws IOException{
@@ -74,6 +76,10 @@ public class SceneOverlayBackgroundContractTest {
     @Test void normalStyledAndGenericWindowsKeepExactlyOneNativeBackground()throws Throwable{
         var screen=adapter();overlay(screen,false);screen.renderBackground(null,12,34,.5f);
         assertEquals(1,screen.backgrounds);assertEquals(1,screen.minecraft.gui.subtitles);
+    }
+    @Test void opaqueGlassSkipsNativeBlurAndRetainsAccessibilitySubtitles()throws Throwable{
+        var screen=adapter();screen.opaque=true;screen.renderBackground(null,12,34,.5f);
+        assertEquals(0,screen.backgrounds);assertEquals(1,screen.minecraft.gui.subtitles);
     }
     @Test void repeatedUpdatesAndReturnToOrdinaryWindowKeepTheCorrectBoundary()throws Throwable{
         var screen=adapter();overlay(screen,true);

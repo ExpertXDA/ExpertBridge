@@ -4,8 +4,14 @@ import java.util.Objects;
 
 /** Window-local palette and decorative preferences. No gameplay or global client settings. */
 public record UiPresentation(
-        Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis)
+        Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis,
+        GlassMaterial glass, UiTransition windowTransition)
         implements UiDocument.Control {
+    public UiPresentation(Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis) {
+        this(theme, reducedMotion, sounds, volume, transitionMillis, null, null);
+    }
+
+    public boolean extended() { return glass != null || windowTransition != null; }
     public static final Theme DEFAULT =
             new Theme(
                     0xee101018,
@@ -72,6 +78,8 @@ public record UiPresentation(
 
     public UiPresentation {
         Objects.requireNonNull(theme);
+        if (glass != null && Theme.contrast(theme.text(), glass.tint()) < 4.5)
+            throw new IllegalArgumentException("Glass text contrast below 4.5:1");
         if (!Double.isFinite(volume)
                 || volume < 0
                 || volume > 1

@@ -11,18 +11,35 @@ import net.minecraft.network.chat.Component;
 final class ClientNoticeDisplay {
     private static final ClientNoticeReplica REPLICA = new ClientNoticeReplica();
     private ClientNoticeDisplay() {}
-    static void reset() { REPLICA.reset(); }
+    static void reset() { REPLICA.reset(); ClientChatEntries.reset(); ClientInteractiveToasts.clear(); }
     static void announce() {
         if (!ClientBridge.active()) return;
         REPLICA.announce(ClientBridge.epoch());
         ClientBridge.send(new Wire.ClientNoticeData(ClientNoticeWire.encode(
                 new ClientNoticeWire.Features(ClientBridge.epoch(), ClientNotices.VERSION))));
+        ClientBridge.send(new Wire.ClientNoticeData(ClientNoticeWire.encode(
+                new ClientNoticeWire.EntryFeatures(ClientBridge.epoch(), true))));
     }
     static void receive(byte[] payload) {
         final ClientNoticeWire.Message message;
         try { message = ClientNoticeWire.decode(payload); }
         catch (IllegalArgumentException invalid) { return; }
         var minecraft = Minecraft.getInstance();
+        if (message instanceof ClientNoticeWire.ToastFrame toast) {
+            if (REPLICA.accept(toast, ClientBridge.active(), ClientBridge.epoch(), System.nanoTime() / 1_000_000L))
+                ClientInteractiveToasts.offer(toast);
+            return;
+        }
+        if (message instanceof ClientNoticeWire.ToastDismiss dismiss) {
+            if (REPLICA.accept(dismiss, ClientBridge.active(), ClientBridge.epoch(), System.nanoTime() / 1_000_000L))
+                ClientInteractiveToasts.remove(dismiss);
+            return;
+        }
+        if (minecraft.player != null && message instanceof ClientNoticeWire.Entry entry) {
+            if (REPLICA.accept(entry, ClientBridge.active(), ClientBridge.epoch(), System.nanoTime() / 1_000_000L))
+                ClientChatEntries.receive(entry);
+            return;
+        }
         if (minecraft.player == null || !(message instanceof ClientNoticeWire.Show show)
                 || !REPLICA.accept(show, ClientBridge.active(), ClientBridge.epoch(),
                         System.nanoTime() / 1_000_000L)) return;

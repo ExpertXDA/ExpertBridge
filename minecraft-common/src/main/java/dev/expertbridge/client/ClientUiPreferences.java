@@ -1,0 +1,44 @@
+package dev.expertbridge.client;
+
+import net.minecraft.client.Minecraft;
+
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Properties;
+
+/** Local UI settings, shared by every server without exposing account or device information. */
+final class ClientUiPreferences {
+    enum Option { GLASS, REFRACTION, POINTER_HIGHLIGHT, REDUCE_MOTION, ANIMATED_IMAGES }
+    private static Properties values;
+
+    private ClientUiPreferences() {}
+    private static Path file() { return Minecraft.getInstance().gameDirectory.toPath().resolve("config/expertbridge/ui.properties"); }
+
+    static boolean enabled(Option option) {
+        if (values == null) {
+            values = new Properties();
+            if (Files.isRegularFile(file())) {
+                try (var input = Files.newInputStream(file())) { values.load(input); }
+                catch (IOException | IllegalArgumentException invalid) { ClientBridge.recordError("Unable to read Bridge UI preferences"); }
+            }
+        }
+        boolean defaultsOn = option == Option.GLASS || option == Option.REFRACTION || option == Option.POINTER_HIGHLIGHT;
+        return Boolean.parseBoolean(values.getProperty(option.name(), Boolean.toString(defaultsOn)));
+    }
+
+    static void toggle(Option option) {
+        boolean enabled = enabled(option);
+        values.setProperty(option.name(), Boolean.toString(!enabled));
+        Path file = file();
+        try {
+            Files.createDirectories(file.getParent());
+            Path pending = file.resolveSibling("ui.properties.tmp");
+            try (var output = Files.newOutputStream(pending)) { values.store(output, "ExpertBridge UI preferences"); }
+            try { Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
+            catch (AtomicMoveNotSupportedException unsupported) { Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING); }
+        } catch (IOException error) { ClientBridge.recordError("Unable to save Bridge UI preferences"); }
+    }
+}

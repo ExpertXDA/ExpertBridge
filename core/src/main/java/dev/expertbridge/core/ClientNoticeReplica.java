@@ -10,10 +10,21 @@ public final class ClientNoticeReplica {
         if (!announced || this.epoch != epoch) { reset(); this.epoch = epoch; announced = true; }
     }
     public boolean accept(ClientNoticeWire.Show notice, boolean active, long currentEpoch, long now) {
-        if (!active || !announced || epoch != currentEpoch || notice.epoch() != epoch
-                || notice.sequence() <= sequence) return false;
+        return accept(notice.epoch(), notice.sequence(), ClientNoticeWire.encode(notice).length, active, currentEpoch, now);
+    }
+    public boolean accept(ClientNoticeWire.Entry notice, boolean active, long currentEpoch, long now) {
+        return accept(notice.epoch(), notice.sequence(), ClientNoticeWire.encode(notice).length, active, currentEpoch, now);
+    }
+    public boolean accept(ClientNoticeWire.ToastFrame notice, boolean active, long currentEpoch, long now) {
+        return accept(notice.epoch(), notice.sequence(), ClientNoticeWire.encode(notice).length, active, currentEpoch, now);
+    }
+    public boolean accept(ClientNoticeWire.ToastDismiss notice, boolean active, long currentEpoch, long now) {
+        return accept(notice.epoch(), notice.sequence(), ClientNoticeWire.encode(notice).length, active, currentEpoch, now);
+    }
+    private boolean accept(long packetEpoch, long packetSequence, int bytes, boolean active, long currentEpoch, long now) {
+        if (!active || !announced || epoch != currentEpoch || packetEpoch != epoch || packetSequence <= sequence) return false;
         // A rate-limited frame still consumes its sequence: it cannot be replayed later.
-        sequence = notice.sequence();
-        return budget.take(now, ClientNoticeWire.encode(notice).length);
+        sequence = packetSequence;
+        return budget.take(now, bytes);
     }
 }

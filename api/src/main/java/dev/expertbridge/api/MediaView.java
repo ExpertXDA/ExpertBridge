@@ -1,0 +1,56 @@
+package dev.expertbridge.api;
+
+import java.net.URI;
+import java.util.Objects;
+
+/** An immutable, scoped image lease. Byte delivery is outside the Minecraft protocol. */
+public record MediaView(URI origin, Ref content, String fallback, boolean animate)
+        implements UiDocument.Control {
+    public static final int MAX_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_PIXELS = 4 * 1024 * 1024;
+
+    public MediaView {
+        requireOrigin(origin);
+        Objects.requireNonNull(content);
+        Objects.requireNonNull(fallback);
+        if (fallback.isBlank() || fallback.length() > 192) throw new IllegalArgumentException("Invalid media fallback");
+    }
+
+    static void requireOrigin(URI origin) {
+        Objects.requireNonNull(origin);
+        if (!"https".equals(origin.getScheme()) || origin.getHost() == null
+                || origin.getRawUserInfo() != null || origin.getRawQuery() != null || origin.getRawFragment() != null
+                || !origin.getRawPath().isEmpty() || origin.getPort() == 0 || origin.getPort() > 65535
+                || origin.toString().length() > 255)
+            throw new IllegalArgumentException("Expected a canonical HTTPS origin");
+    }
+
+    static void requireLease(String path, String bearer, long expiry) {
+        if (path == null || !path.matches("(?:/[a-zA-Z0-9_~-][a-zA-Z0-9_.~-]{0,95}){1,8}") || path.length() > 384)
+            throw new IllegalArgumentException("Invalid media path");
+        if (bearer == null || !bearer.matches("[a-zA-Z0-9._~-]{16,512}") || expiry < 1)
+            throw new IllegalArgumentException("Invalid media lease");
+    }
+
+    public enum Format {
+        PNG("image/png"), JPEG("image/jpeg"), WEBP("image/webp"), GIF("image/gif");
+        private final String mime;
+        Format(String mime) { this.mime = mime; }
+        public String mime() { return mime; }
+    }
+
+    public record Ref(String id, Format format, String sha256, int width, int height, int bytes,
+                      long expiresAtMillis, String path, String bearer) {
+        public Ref {
+            UiDocument.requireOpaqueKey(id);
+            Objects.requireNonNull(format);
+            if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid media hash");
+            if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long) width * height > MAX_PIXELS
+                    || bytes < 1 || bytes > MAX_BYTES || expiresAtMillis < 1)
+                throw new IllegalArgumentException("Invalid media limits");
+            requireLease(path, bearer, expiresAtMillis);
+        }
+
+        @Override public String toString() { return "MediaRef[id=" + id + ", format=" + format + "]"; }
+    }
+}

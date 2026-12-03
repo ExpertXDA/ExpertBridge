@@ -1,4 +1,4 @@
-plugins { id 'java'; id 'net.minecraftforge.gradle' version '7.0.40' }
+plugins { id 'java'; id 'net.minecraftforge.gradle' version '7.0.40'; id 'com.gradleup.shadow' version '9.4.1' }
 group = 'dev.expertbridge'
 version = file('../gradle/bridge-version.txt').getText('UTF-8').trim()
 base { archivesName='expertbridge' }
@@ -43,3 +43,4 @@ tasks.withType(org.gradle.language.jvm.tasks.ProcessResources).configureEach { i
 
 
 apply from: "../gradle/animation-compat.gradle"
+apply from: "../gradle/ui-image-codecs.gradle"

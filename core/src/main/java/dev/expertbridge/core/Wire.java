@@ -228,8 +228,12 @@ public final class Wire {
     public record UiReady(long epoch, UUID session, long revision) implements Packet {}
 
     public record UiResult(
-            long epoch, UUID session, long revision, long sequence, Uis.Outcome outcome)
-            implements Packet {}
+            long epoch, UUID session, long revision, long sequence, Uis.Outcome outcome,
+            Uis.DraftReply draftReply) implements Packet {
+        public UiResult(long epoch, UUID session, long revision, long sequence, Uis.Outcome outcome) {
+            this(epoch, session, revision, sequence, outcome, null);
+        }
+    }
 
     public record UiFeatures(long epoch, int schema) implements Packet {}
 
@@ -485,6 +489,11 @@ public final class Wire {
                 out.writeLong(p.revision());
                 out.writeLong(p.sequence());
                 out.writeByte(p.outcome().ordinal());
+                if (p.draftReply() != null) {
+                    out.writeBoolean(p.draftReply().accepted());
+                    str(out, p.draftReply().messageId(), 96);
+                    str(out, p.draftReply().reason(), 192);
+                }
             }
             if (packet instanceof UiInventoryOpen p) {
                 out.writeByte(19);
@@ -611,7 +620,9 @@ public final class Wire {
                             int o = in.readUnsignedByte();
                             if (o >= Uis.Outcome.values().length)
                                 throw new IllegalArgumentException("UI outcome");
-                            yield new UiResult(e, id, r, s, Uis.Outcome.values()[o]);
+                            Uis.DraftReply draft = in.available() == 0 ? null
+                                    : new Uis.DraftReply(bool(in), str(in, 96), str(in, 192));
+                            yield new UiResult(e, id, r, s, Uis.Outcome.values()[o], draft);
                         }
                         case 13 -> new UiFeatures(in.readLong(), in.readInt());
                         case 14 -> {

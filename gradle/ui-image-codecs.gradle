@@ -1,0 +1,32 @@
+configurations {
+    bridgeImageCodecs
+}
+
+dependencies {
+    bridgeImageCodecs 'com.twelvemonkeys.imageio:imageio-webp:3.15.3'
+}
+
+def shadowTask = tasks.named('shadowJar')
+def shadowType = Class.forName('com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar', false,
+        shadowTask.get().class.classLoader)
+def bridgeImageBundle = tasks.register('bundleBridgeImageCodecs', shadowType) {
+    configurations = [project.configurations.bridgeImageCodecs]
+    archiveClassifier = 'bridge-image-codecs'
+    destinationDirectory = layout.buildDirectory.dir('intermediates/bridge-image-codecs')
+    relocate 'com.twelvemonkeys', 'dev.expertbridge.internal.imagecodec'
+    exclude 'META-INF/**', '**/module-info.class'
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+shadowTask.configure { enabled = false }
+
+tasks.named('jar') {
+    dependsOn bridgeImageBundle
+    from({ zipTree(bridgeImageBundle.get().archiveFile.get().asFile) }) {
+        include 'dev/expertbridge/internal/imagecodec/**', 'com/twelvemonkeys/**'
+    }
+    from(rootProject.file(project == rootProject ? '../docs/licenses/TwelveMonkeys-LICENSE.txt' : 'docs/licenses/TwelveMonkeys-LICENSE.txt')) {
+        into 'META-INF/licenses'
+    }
+}

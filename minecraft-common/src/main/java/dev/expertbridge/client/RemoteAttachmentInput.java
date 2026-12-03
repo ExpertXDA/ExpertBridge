@@ -1,0 +1,238 @@
+package dev.expertbridge.client;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import dev.expertbridge.api.AttachmentInput;
+import dev.expertbridge.api.MediaView;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+import javax.imageio.ImageIO;
+import java.awt.Toolkit;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+
+import static org.lwjgl.glfw.GLFW.*;
+
+final class RemoteAttachmentInput extends AbstractWidget {
+    private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(2, 2, 20, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(4), task -> Thread.ofPlatform().name("ExpertBridge attachment worker").daemon().unstarted(task));
+    static { WORKERS.allowCoreThreadTimeOut(true); }
+
+    static final class State {
+        private AttachmentInput lease;
+        private final Identifier textureId = Identifier.fromNamespaceAndPath("expertbridge", "ui_attachment/" + UUID.randomUUID());
+        private Future<UiImageTransfer.Selection> choosing;
+        private Future<String> uploading;
+        private UiImageTransfer.Selection selection;
+        private boolean textureInstalled, failed;
+        private int previewWidth, previewHeight;
+        private String receipt;
+        private final AtomicInteger progress = new AtomicInteger();
+
+        void configure(AttachmentInput value) {
+            if (!value.equals(lease)) clear();
+            lease = value;
+        }
+
+        boolean expired() { return lease.expiresAtMillis() <= System.currentTimeMillis(); }
+
+        void pick(Callable<byte[]> userInput) {
+            if (expired() || choosing != null || uploading != null || receipt != null) return;
+            clear();
+            AttachmentInput input = lease;
+            try {
+                choosing = WORKERS.submit(() -> {
+                    byte[] data = userInput.call();
+                    return data == null ? null : UiImageTransfer.inspect(data, input);
+                });
+            } catch (RejectedExecutionException full) { failed = true; }
+        }
+
+        void beginUpload() {
+            if (expired() || selection == null || uploading != null || receipt != null) return;
+            AttachmentInput input = lease;
+            UiImageTransfer.Selection image = selection;
+            progress.set(0);
+            failed = false;
+            try { uploading = WORKERS.submit(() -> UiImageTransfer.upload(input, image, progress)); }
+            catch (RejectedExecutionException full) { failed = true; }
+        }
+
+        void tick(Predicate<String> notify) {
+            if (expired()) { clear(); return; }
+            if (choosing != null && choosing.isDone()) {
+                try {
+                    selection = choosing.get();
+                    if (selection != null) installPreview(selection.preview());
+                } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) { failed = true; }
+                finally { choosing = null; }
+            }
+            if (uploading != null && uploading.isDone()) {
+                try { receipt = uploading.get(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) { failed = true; }
+                finally { uploading = null; }
+            }
+            if (receipt != null && notify.test(receipt)) clear();
+        }
+
+        private void installPreview(BufferedImage source) {
+            previewWidth = source.getWidth();
+            previewHeight = source.getHeight();
+            var image = new NativeImage(previewWidth, previewHeight, false);
+            for (int y = 0; y < previewHeight; y++)
+                for (int x = 0; x < previewWidth; x++) image.setPixel(x, y, source.getRGB(x, y));
+            var texture = new DynamicTexture(() -> "ExpertBridge attachment preview", image);
+            Minecraft.getInstance().getTextureManager().register(textureId, texture);
+            textureInstalled = true;
+        }
+
+        void clear() {
+            if (choosing != null) choosing.cancel(true);
+            if (uploading != null) uploading.cancel(true);
+            if (choosing != null || uploading != null) WORKERS.purge();
+            if (textureInstalled) Minecraft.getInstance().getTextureManager().release(textureId);
+            choosing = null;
+            uploading = null;
+            selection = null;
+            receipt = null;
+            textureInstalled = failed = false;
+        }
+    }
+
+    private final State state;
+    private final Font font;
+    private final Predicate<String> receipt;
+
+    RemoteAttachmentInput(Font font, int x, int y, int width, int height, String title,
+                          AttachmentInput lease, State state, Predicate<String> receipt) {
+        super(x, y, width, height, Component.literal(title));
+        this.font = font;
+        this.state = state;
+        this.receipt = receipt;
+        state.configure(lease);
+    }
+
+    void update(AttachmentInput lease) { state.configure(lease); }
+    void tick() { state.tick(receipt); }
+
+    void drop(Path chosen) {
+        int limit = state.lease.maximumBytes();
+        state.pick(() -> read(chosen, limit));
+    }
+
+    private void choose() {
+        int limit = state.lease.maximumBytes();
+        state.pick(() -> {
+            String path = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
+                    ClientBridge.text("ui_attachment_choose").getString(), "", null, "", false);
+            return path == null ? null : read(Path.of(path), limit);
+        });
+    }
+
+    private static byte[] read(Path path, int limit) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > limit)
+            throw new IOException("Attachment file is unavailable or too large");
+        try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] data = input.readNBytes(limit + 1);
+            if (data.length > limit) throw new IOException("Attachment size limit");
+            return data;
+        }
+    }
+
+    private void paste() {
+        if (!state.lease.formats().contains(MediaView.Format.PNG)) return;
+        state.pick(() -> {
+            var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            if (!clipboard.isDataFlavorAvailable(DataFlavor.imageFlavor)) return null;
+            var source = (java.awt.Image) clipboard.getData(DataFlavor.imageFlavor);
+            int width = source.getWidth(null), height = source.getHeight(null);
+            if (width < 1 || height < 1 || (long) width * height > MediaView.MAX_PIXELS)
+                throw new IOException("Clipboard image dimensions exceed limits");
+            var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            var graphics = image.createGraphics();
+            try { graphics.drawImage(source, 0, 0, null); }
+            finally { graphics.dispose(); }
+            var out = new ByteArrayOutputStream();
+            ImageIO.write(image, "png", out);
+            return out.toByteArray();
+        });
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
+        if (!active || event.button() != 0 || !isMouseOver(event.x(), event.y())) return false;
+        if (state.selection == null) choose();
+        else if (event.y() >= getY() + height - 19) {
+            if (event.x() >= getX() + width / 2) state.clear();
+            else state.beginUpload();
+        }
+        return true;
+    }
+
+    @Override public boolean keyPressed(KeyEvent event) {
+        if (!active || !isFocused()) return false;
+        if (event.key() == GLFW_KEY_V && event.modifiers() == GLFW_MOD_CONTROL) { paste(); return true; }
+        if (event.key() == GLFW_KEY_ENTER) {
+            if (state.selection == null) choose();
+            else state.beginUpload();
+            return true;
+        }
+        if (event.key() == GLFW_KEY_ESCAPE && (state.selection != null || state.choosing != null)) {
+            state.clear();
+            return true;
+        }
+        return false;
+    }
+
+    @Override protected void renderWidget(GuiGraphics graphics, int mx, int my, float delta) {
+        int x = getX(), y = getY();
+        graphics.fill(x, y, x + width, y + height, 0xee151821);
+        if (state.selection == null) {
+            String key = state.expired() ? "ui_media_expired" : state.failed ? "ui_attachment_failed"
+                    : state.choosing != null ? "ui_media_loading" : "ui_attachment_choose";
+            var label = ClientBridge.text(key).getString();
+            graphics.drawCenteredString(font, font.plainSubstrByWidth(label, width - 8), x + width / 2, y + 10, 0xffeeeeff);
+            return;
+        }
+        if (state.textureInstalled) {
+            double scale = Math.min((double) (width - 10) / state.previewWidth, (double) (height - 24) / state.previewHeight);
+            int w = Math.max(1, (int) (state.previewWidth * scale)), h = Math.max(1, (int) (state.previewHeight * scale));
+            graphics.blit(RenderPipelines.GUI_TEXTURED, state.textureId, x + (width - w) / 2, y + 2, 0, 0, w, h,
+                    state.previewWidth, state.previewHeight, state.previewWidth, state.previewHeight);
+        }
+        String upload = state.uploading != null ? state.progress.get() + "%"
+                : state.failed ? ClientBridge.text("ui_attachment_retry").getString()
+                : ClientBridge.text("ui_attachment_upload").getString();
+        graphics.fill(x, y + height - 19, x + width, y + height, 0xff292f3e);
+        graphics.drawCenteredString(font, font.plainSubstrByWidth(upload, width / 2 - 4), x + width / 4, y + height - 14, 0xffeeeeff);
+        graphics.drawCenteredString(font, ClientBridge.text("ui_attachment_cancel"), x + 3 * width / 4, y + height - 14, 0xffeeeeff);
+    }
+
+    @Override protected void updateWidgetNarration(NarrationElementOutput output) {
+        defaultButtonNarrationText(output);
+    }
+}

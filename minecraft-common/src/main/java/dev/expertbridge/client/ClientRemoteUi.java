@@ -12,6 +12,7 @@ import dev.expertbridge.core.UiWire;
 import dev.expertbridge.core.Wire;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
 
 import java.util.UUID;
 
@@ -89,6 +90,7 @@ final class ClientRemoteUi {
         inventoryScreen = null;
         sessions.reset();
         ClientHud.clear();
+        ClientChatToolbar.clear();
         InventoryUiOverlay.clear(false);
         announced = false;
         negotiation.reset();
@@ -144,6 +146,9 @@ final class ClientRemoteUi {
         if (snapshot.document().surface() == UiDocument.Surface.HUD) {
             ClientHud.update(snapshot);
             ready(snapshot);
+        } else if (snapshot.document().surface() == UiDocument.Surface.CHAT_COMPOSER) {
+            ClientChatToolbar.update(snapshot);
+            ready(snapshot);
         } else if (snapshot.document().surface() == UiDocument.Surface.PLAYER_INVENTORY) {
             if (InventoryUiOverlay.update(snapshot)) ready(snapshot);
             else close(snapshot.session());
@@ -164,11 +169,19 @@ final class ClientRemoteUi {
                     screen.closeRemote();
                     close(snapshot.session());
                     return;
+                } else if (!screen.template().equals(snapshot.document().template())) {
+                    if (snapshot.revision() <= screen.revision()) return;
+                    minecraft.setScreen(screen.routed(snapshot));
                 } else screen.update(snapshot);
                 ready(snapshot);
             } else {
                 close(snapshot.session());
             }
+        } else if (minecraft.screen instanceof ChatScreen chat && ClientChatToolbar.allowsWindow(chat, snapshot)) {
+            var screen = new RemoteUiScreen(snapshot);
+            screen.returnTo(chat);
+            minecraft.setScreen(screen);
+            ready(snapshot);
         } else if (minecraft.screen == null) {
             ClientBridge.resetInput();
             minecraft.setScreen(snapshot.document().root().kind() == UiDocument.Kind.RADIAL
@@ -198,6 +211,7 @@ final class ClientRemoteUi {
     }
 
     private void closeSurfaces(UUID session) {
+        ClientChatToolbar.close(session);
         InventoryUiOverlay.close(session);
         ClientHud.close(session);
         if (Minecraft.getInstance().screen instanceof RemoteRadialScreen radial

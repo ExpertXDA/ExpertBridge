@@ -4,13 +4,22 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = 32, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = 33, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
+
+    public static boolean validOpaqueKey(String value) {
+        return value != null && value.matches("[a-zA-Z0-9_.-]{1,96}");
+    }
+
+    static void requireOpaqueKey(String value) {
+        if (!validOpaqueKey(value)) throw new IllegalArgumentException("Invalid UI key");
+    }
 
     public enum Surface {
         WINDOW,
         PLAYER_INVENTORY,
-        HUD
+        HUD,
+        CHAT_COMPOSER
     }
 
     public UiDocument(ActionId template, int schema, Node root) {
@@ -51,7 +60,13 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         RADIAL,
         PREVIEW_EDITOR,
         SCROLL_LIST,
-        SCENE_OVERLAY
+        SCENE_OVERLAY,
+        LOCAL_DRAFT,
+        CHAT_TOOLBAR,
+        MEASURED_LIST,
+        MEDIA_VIEW,
+        ATTACHMENT_INPUT,
+        ITEM_GRID
     }
 
     public sealed interface Control
@@ -78,7 +93,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                     UiEntityAim,
                     UiRadial,
                     UiPreviewEditor,
-                    UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram {}
+                    UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram, UiDraft, ChatSurface, MeasuredList,
+                    MediaView, AttachmentInput, UiItemGrid {}
 
     /** One, two or three semantic panes selected by logical viewport width. */
     public record Adaptive(String primary, String secondary, int twoColumnsAt, int threeColumnsAt)
@@ -272,6 +288,12 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             boolean appropriate =
                     switch (kind) {
                         case SCENE_OVERLAY -> control instanceof UiSceneOverlay;
+                        case LOCAL_DRAFT -> control instanceof UiDraft;
+                        case CHAT_TOOLBAR -> control instanceof ChatSurface;
+                        case MEASURED_LIST -> control instanceof MeasuredList;
+                        case MEDIA_VIEW -> control instanceof MediaView;
+                        case ATTACHMENT_INPUT -> control instanceof AttachmentInput;
+                        case ITEM_GRID -> control instanceof UiItemGrid;
                         case SCROLL_LIST -> control instanceof UiScrollList;
                         case PREVIEW_EDITOR -> control instanceof UiPreviewEditor;
                         case RADIAL -> control instanceof UiRadial;
@@ -305,6 +327,23 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                                         || control instanceof UiInsets);
                     };
             if (!appropriate) throw new IllegalArgumentException("UI control type mismatch");
+            if (kind == Kind.LOCAL_DRAFT && (!children.isEmpty() || action == null))
+                throw new IllegalArgumentException("A local draft requires a submit action and is a leaf");
+            if (kind == Kind.MEASURED_LIST && (!children.isEmpty() || action == null || bounds.width() < 36 || bounds.height() < 20))
+                throw new IllegalArgumentException("A measured list requires a data action and is a leaf");
+            if (kind == Kind.MEDIA_VIEW && (!children.isEmpty() || action != null || bounds.width() < 24 || bounds.height() < 18))
+                throw new IllegalArgumentException("Media view requires a presentation-only rectangle");
+            if (kind == Kind.ATTACHMENT_INPUT && (!children.isEmpty() || action == null || bounds.width() < 84 || bounds.height() < 44))
+                throw new IllegalArgumentException("Attachment input requires an action and a preview rectangle");
+            if (control instanceof UiItemGrid grid && (bounds.width() < grid.columns() * 18 || bounds.height() < grid.rows() * 18))
+                throw new IllegalArgumentException("Item grid does not fit its bounds");
+            if (kind == Kind.CHAT_TOOLBAR && (children.size() > 5 || action == null || children.stream().anyMatch(
+                    child -> child.kind() != Kind.BUTTON || !(child.control() instanceof Plain)
+                            || child.action() == null || !child.children().isEmpty() || child.text().isBlank())))
+                throw new IllegalArgumentException("A chat toolbar requires a lifecycle action and up to five buttons");
+            if (control instanceof ChatSurface toolbar && !toolbar.windowButton().isEmpty()
+                    && children.stream().noneMatch(child -> child.key().equals(toolbar.windowButton())))
+                throw new IllegalArgumentException("Unknown chat window button");
             if (kind == Kind.ACTION_FEEDBACK
                     && (!text.isEmpty()
                             || bounds.width() != 0
@@ -398,6 +437,10 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                     Kind.LIST,
                                     Kind.GRAPH,
                                     Kind.MULTILINE,
+                                    Kind.LOCAL_DRAFT,
+                                    Kind.CHAT_TOOLBAR,
+                                    Kind.MEASURED_LIST,
+                                    Kind.ATTACHMENT_INPUT,
                                     Kind.DROPDOWN,
                                     Kind.RADIO,
                                     Kind.PREVIEW_EDITOR, Kind.SCROLL_LIST, Kind.SCENE_OVERLAY)
@@ -422,7 +465,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         "Canvas children must be bounded point buttons or one-level decorative layers");
             if (!children.isEmpty()
                     && switch (kind) {
-                        case PANEL, ROW, COLUMN, SCROLL, LIST, GRAPH, ADAPTIVE, CANVAS, RADIAL, SCENE_OVERLAY -> false;
+                        case PANEL, ROW, COLUMN, SCROLL, LIST, GRAPH, ADAPTIVE, CANVAS, RADIAL, SCENE_OVERLAY,
+                                CHAT_TOOLBAR -> false;
                         default -> true;
                     }) throw new IllegalArgumentException("Leaf component has children");
         }
@@ -438,6 +482,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         Objects.requireNonNull(surface);
         if (schema < MIN_SCHEMA || schema > SCHEMA)
             throw new IllegalArgumentException("Unsupported UI schema");
+        if ((surface == Surface.CHAT_COMPOSER) != (root.kind() == Kind.CHAT_TOOLBAR))
+            throw new IllegalArgumentException("A chat toolbar requires the chat composer surface");
         if(surface==Surface.HUD&&root.control() instanceof UiStyledWindow&&schema<30)throw new IllegalArgumentException("Styled HUD requires UI30");
         if(root.control() instanceof UiHudProgram&&(surface!=Surface.HUD||!root.children().isEmpty()))throw new IllegalArgumentException("HUD program surface/root");
         validate(root, template.value().split(":", 2)[0], new HashSet<>(), 1, schema);
@@ -448,6 +494,18 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("UI depth, count or duplicate key");
         if (node.action() != null && !node.action().value().split(":", 2)[0].equals(owner))
             throw new IllegalArgumentException("Foreign action namespace");
+        if (node.kind() == Kind.LOCAL_DRAFT && schema < 33)
+            throw new IllegalArgumentException("Local drafts require UI schema 33");
+        if (node.kind() == Kind.CHAT_TOOLBAR && (depth != 1 || schema < 33))
+            throw new IllegalArgumentException("Chat toolbar requires schema 33 and root placement");
+        if (node.control() instanceof MeasuredList list && (schema < 33 || list.rows().stream()
+                .flatMap(row -> row.menu().items().stream()).anyMatch(item -> !item.localCopy()
+                        && !item.action().value().startsWith(owner + ":"))))
+            throw new IllegalArgumentException("Measured list schema or action ownership");
+        if ((node.kind() == Kind.MEDIA_VIEW || node.kind() == Kind.ATTACHMENT_INPUT || node.kind() == Kind.ITEM_GRID) && schema < 33)
+            throw new IllegalArgumentException("Media view requires UI schema 33");
+        if (node.control() instanceof UiPresentation presentation && presentation.extended() && schema < 33)
+            throw new IllegalArgumentException("Window effects require UI schema 33");
         if(node.control() instanceof UiHudProgram p){if(schema<32||depth!=1||p.contact()!=null&&!p.contact().owner().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("HUD program schema/ownership/root");}
         if(node.control() instanceof UiStyledWindow w){var p=w.presentation();if(p.closeBinding()!=null&&!p.closeBinding().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("Foreign presentation key action");}
         if(schema<30&&node.control() instanceof UiStyledWindow&&node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS))throw new IllegalArgumentException("Styled progress requires UI30");
@@ -512,8 +570,22 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         return Math.max(surface==Surface.HUD&&root.control() instanceof UiStyledWindow?30:MIN_SCHEMA,minimumSchema(root));
     }
 
+    UiDocument replaceControl(String key, Control control) {
+        return new UiDocument(template, schema, replaceControl(root, key, control), surface);
+    }
+
+    private static Node replaceControl(Node node, String key, Control control) {
+        if (node.key().equals(key)) return new Node(node.key(), node.kind(), node.bounds(), node.text(), node.action(),
+                node.enabled(), node.children(), control, node.tooltip());
+        if (node.children().isEmpty()) return node;
+        var children = node.children().stream().map(child -> replaceControl(child, key, control)).toList();
+        return children.equals(node.children()) ? node : new Node(node.key(), node.kind(), node.bounds(), node.text(),
+                node.action(), node.enabled(), children, node.control(), node.tooltip());
+    }
+
     public static int minimumSchema(Kind kind) {
         return switch (kind) {
+            case LOCAL_DRAFT, CHAT_TOOLBAR, MEASURED_LIST, MEDIA_VIEW, ATTACHMENT_INPUT, ITEM_GRID -> 33;
             case ACTOR_SCENE, PLAYER_PORTRAIT -> 22;
             case MESH -> 21;
             case ENTITY_PREVIEW -> 20;
@@ -537,6 +609,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         int required =
                 Math.max(
                         minimumSchema(node.kind()),
+                        node.control() instanceof UiPresentation p && p.extended() ? 33 :
                         node.control() instanceof UiHudProgram ? 32 :
                         node.control() instanceof UiStyledWindow && node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS) ? 30 :
                         node.control() instanceof UiStyledWindow window && window.presentation().extended() ? 30 :
