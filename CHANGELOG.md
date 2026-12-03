@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0-dev.38
+
+- Adds private window drafts with explicit submit receipts and expiring activity events.
+- Adds server-owned controls in the reserved area above the standard chat input.
+- Associates chat presentation with an exact signed delivery or an owner-scoped system delivery ID.
+- Adds measured history, cursor requests, row patching, action menus and child window navigation.
+- Adds scoped image leases, inline previews, staged file input, local copy saving and view-only item grids.
+- Adds interactive toasts, native blur-backed window materials and local accessibility controls.
+
 ## 3.0.0-dev.37
 
 - Sends the deferred optional server pack as Bridge opens resource enrollment, before visual providers negotiate.

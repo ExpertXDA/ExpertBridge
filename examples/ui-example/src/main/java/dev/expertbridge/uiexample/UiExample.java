@@ -15,6 +15,7 @@ public final class UiExample extends JavaPlugin implements org.bukkit.event.List
     private LateWindowProbe late;
     private Uis.Owner owner;
     private Uis service;
+    private ChatUiExample chat;
     private final CanvasHitShowcase canvasHits = new CanvasHitShowcase();
     private final ActorAimShowcase actorAim = new ActorAimShowcase();
     private final Map<UUID, UUID> sessions = new HashMap<>();
@@ -82,6 +83,9 @@ public final class UiExample extends JavaPlugin implements org.bukkit.event.List
                         "bridgeradio",
                         "bridgeselect",
                         "bridgenotes",
+                        "bridgedraft",
+                        "bridgecomposer",
+                        "bridgefeed",
                         "bridgegraph",
                         "bridgetable",
                         "bridgeui",
@@ -101,6 +105,7 @@ public final class UiExample extends JavaPlugin implements org.bukkit.event.List
         }
         Bukkit.getPluginManager().registerEvents(this, this);
         service = api.uis();
+        chat = new ChatUiExample(service);
         owner = service.register("showcase");
         inventory =
                 Boolean.getBoolean("expertbridge.lab") ? new InventoryProbe(this, service) : null;
@@ -455,6 +460,10 @@ public final class UiExample extends JavaPlugin implements org.bukkit.event.List
         }
         if (!service.supported(player.getUniqueId())) {
             sender.sendMessage("UI capability not negotiated");
+            return true;
+        }
+        if (Set.of("bridgedraft", "bridgecomposer", "bridgefeed").contains(cmd.getName())) {
+            chat.open(player, cmd.getName());
             return true;
         }
         if (cmd.getName().equals("bridgeuilate")) {
@@ -1435,6 +1444,7 @@ public final class UiExample extends JavaPlugin implements org.bukkit.event.List
         if (late != null) late.close();
         if (inventory != null) inventory.close();
         if (owner != null) owner.close();
+        if (chat != null) chat.close();
         sessions.clear();
         delegated.clear();
         counters.clear();

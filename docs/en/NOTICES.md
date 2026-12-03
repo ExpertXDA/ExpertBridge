@@ -6,4 +6,6 @@ On Fabric, Bridge embeds the same remapped ExpertResourcePacks 1.2.1 artifact av
 
 The Paper and Fabric builds include Chicory 1.7.5 under the Apache License 2.0. See the [license text](../licenses/Chicory-LICENSE.txt) and the [upstream release source](https://github.com/dylibso/chicory/tree/181f6175ec08d3a08de1bbad8db09b8f20ef271c).
 
+The Fabric, NeoForge and Forge clients include the TwelveMonkeys ImageIO WebP reader 3.15.3 and its support libraries under the BSD 3-Clause License. See the [license text](../licenses/TwelveMonkeys-LICENSE.txt) and the [upstream release source](https://github.com/haraldk/TwelveMonkeys/tree/twelvemonkeys-3.15.3).
+
 Minecraft and platform APIs are governed by their respective projects. The build downloads the compile-only Spigot and Velocity API files separately and verifies their hashes. These files are excluded from source and binary distributions.

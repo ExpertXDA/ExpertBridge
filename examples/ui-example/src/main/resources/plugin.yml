@@ -34,6 +34,15 @@ commands:
   bridgenotes:
     description: Open a multiline editor with confirmed server text
     permission: expertbridge.ui-example
+  bridgedraft:
+    description: Open the local draft example
+    permission: expertbridge.ui-example
+  bridgecomposer:
+    description: Grant a toolbar in the standard chat screen
+    permission: expertbridge.ui-example
+  bridgefeed:
+    description: Open measured rows and a read-only item snapshot
+    permission: expertbridge.ui-example
   bridgegraph:
     description: Open a graph with zoom, pan and non-item node dragging
     permission: expertbridge.ui-example
