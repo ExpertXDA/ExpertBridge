@@ -10,6 +10,8 @@ Release a profile preparation or close its provider to drop the profile's claim 
 
 ERP can commit ordinary and Bridge-managed resources together. A late offer may start a later native transaction. A failed apply restores the previous usable stack. An unchanged stack can retain its resources without starting another native reload.
 
+A Bridge session opens a bounded ERP collection window before the client advertises its cached resources. The server seals initial enrollment after the first visual negotiation and its synchronous provider callbacks. Each declared resource keeps its own preparation window until it can join the native commit.
+
 Digests are advertised only to the client trust scope that previously approved them. Assets used by a live instance or a held resource profile retain their leases. Visuals v18 supports skin UV overlays for wide and slim player models. The overlay uses the same native body pose.
 
 See [ResourceProfiles](../RESOURCE_PROFILES.md), the [authored catalog](../AUTHORED_MESH_CATALOG.md) and [GUI bundles](../GUI_RESOURCE_BUNDLES.md).

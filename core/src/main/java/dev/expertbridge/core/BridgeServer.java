@@ -643,6 +643,8 @@ public final class BridgeServer implements ExpertBridgeApi {
                     crypto.establish(offer.publicKey(), s.epoch);
                     s.visualCrypto = crypto;
                     transport.send(player, Wire.encode(new Wire.VisualCryptoAccept(s.epoch, crypto.publicKey())));
+                    if (s.version != null && s.version.startsWith("3."))
+                        sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.INITIAL_OPEN);
                 } catch (java.security.GeneralSecurityException invalid) { s.visualCrypto = null; }
             }
             case Wire.VisualEncrypted encrypted
@@ -687,9 +689,12 @@ public final class BridgeServer implements ExpertBridgeApi {
                             && features.version() <= Visuals.VERSION
                             && features.version() > visualService.version(player)
                             && s.state == ClientState.ACTIVE -> {
-                transport.send(player, Wire.encode(new Wire.ResourceCatalog(s.epoch, "", "", 0)));
+                boolean initial = visualService.version(player) < 13;
+                sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.CAPABILITY);
                 // Session subscribers can offer preloaded bundles synchronously during negotiation.
                 negotiateVisuals(player, s, features);
+                if (initial && s.version != null && s.version.startsWith("3."))
+                    sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.INITIAL_SEALED);
                 if (physicsService != null) transport.send(player, Wire.encode(new Wire.PhysicsData(
                         PhysicsWire.encode(new PhysicsWire.Features(s.epoch, PhysicsAbi.VERSION)))));
             }
@@ -716,6 +721,10 @@ public final class BridgeServer implements ExpertBridgeApi {
                 // Packets for the other direction or a stale connection are ignored.
             }
         }
+    }
+
+    private void sendCatalogControl(UUID player, long epoch, int status) {
+        transport.send(player, Wire.encode(new Wire.ResourceCatalog(epoch, "", "", status)));
     }
 
     private void sendUiPayload(UUID player, byte[] payload) {

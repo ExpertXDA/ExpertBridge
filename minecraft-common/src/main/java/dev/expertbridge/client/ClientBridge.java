@@ -166,8 +166,15 @@ public final class ClientBridge {
             }
             case Wire.ResourceCatalog catalog -> {
                 if (active() && catalog.epoch() == epoch && visualCrypto != null) {
-                    if (catalog.status() == 0) catalogNegotiated = true;
-                    if (catalog.status() == 3 && catalogNegotiated) ClientResourcePacks.plan(catalog.namespace(), catalog.hash());
+                    switch (catalog.status()) {
+                        case Wire.ResourceCatalog.CAPABILITY -> catalogNegotiated = true;
+                        case Wire.ResourceCatalog.INITIAL_OPEN -> ClientResourcePacks.openInitialEnrollment();
+                        case Wire.ResourceCatalog.INITIAL_SEALED -> ClientResourcePacks.sealInitialEnrollment();
+                        case Wire.ResourceCatalog.PREPARE -> {
+                            if (catalogNegotiated) ClientResourcePacks.plan(catalog.namespace(), catalog.hash());
+                        }
+                        default -> { }
+                    }
                 }
             }
             case Wire.PhysicsData physics -> {

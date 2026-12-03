@@ -52,12 +52,19 @@ public final class Wire {
     }
 
     public record ResourceCatalog(long epoch, String namespace, String hash, int status) implements Packet {
+        public static final int CAPABILITY = 0;
+        public static final int READY = 1;
+        public static final int REJECTED = 2;
+        public static final int PREPARE = 3;
+        public static final int INITIAL_OPEN = 4;
+        public static final int INITIAL_SEALED = 5;
+
         public ResourceCatalog {
-            if (status == 0) {
+            if (status == CAPABILITY || status == INITIAL_OPEN || status == INITIAL_SEALED) {
                 if (!namespace.isEmpty() || !hash.isEmpty()) throw new IllegalArgumentException("Catalog capability frame");
             } else {
-                if (status != 1 && status != 2 && status != 3) throw new IllegalArgumentException("Catalog state");
-                new ResourceReady(epoch, namespace, hash, status == 1);
+                if (status != READY && status != REJECTED && status != PREPARE) throw new IllegalArgumentException("Catalog state");
+                new ResourceReady(epoch, namespace, hash, status == READY);
             }
         }
     }

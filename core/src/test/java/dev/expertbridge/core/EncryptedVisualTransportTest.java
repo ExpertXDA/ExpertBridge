@@ -20,13 +20,13 @@ class EncryptedVisualTransportTest {
     @Test void protectedNegotiationAndEpochRotation() throws Exception {
         var packets = new ArrayList<Wire.Packet>();
         var player = UUID.randomUUID();
-        var bridge = new BridgeServer("net", "backend", "1.0.0", 128, 40, 5000,
+        var bridge = new BridgeServer("net", "backend", ModVersion.DEFAULT_CLIENT_MINIMUM, 128, 40, 5000,
                 new BridgeServer.Transport() {
                     public void send(UUID id, byte[] payload) { packets.add(Wire.decode(payload)); }
                     public void warn(UUID id, ClientState state) { }
                 }, () -> 1000L, error -> { throw error; });
         bridge.connect(player);
-        bridge.receive(player, Wire.encode(new Wire.Hello(1, "1.0.0")));
+        bridge.receive(player, Wire.encode(new Wire.Hello(Wire.PROTOCOL, ModVersion.clientHelloVersion("3.0.0-dev.30"))));
         long epoch = ((Wire.Welcome) packets.getFirst()).epoch();
         bridge.receive(player, Wire.encode(new Wire.Consent(epoch, true)));
         var manifest = (Wire.Manifest) packets.getLast();
@@ -35,14 +35,27 @@ class EncryptedVisualTransportTest {
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
         assertEquals(0, bridge.visuals().version(player));
         var client = new VisualSessionCrypto();
+        int cryptoStart = packets.size();
         bridge.receive(player, Wire.encode(new Wire.VisualCryptoOffer(epoch, client.publicKey())));
-        var accepted = (Wire.VisualCryptoAccept) packets.getLast();
+        var accepted = assertInstanceOf(Wire.VisualCryptoAccept.class, packets.get(cryptoStart));
+        var opened = new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.INITIAL_OPEN);
+        assertEquals(opened, packets.get(cryptoStart + 1));
         client.establish(accepted.publicKey(), epoch);
+        UUID pack = UUID.randomUUID();
+        var subscription = bridge.onSession(event -> {
+            if (bridge.visuals().version(player) == 13) assertTrue(bridge.visuals().expectVanillaPack(player, pack));
+        });
         bridge.receive(player, Wire.encode(new Wire.VisualEncrypted(epoch, client.seal(MeshCacheWire.encode(List.of())))));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
+        subscription.close();
         assertEquals(13, bridge.visuals().version(player));
+        var identified = new Wire.PackExpectation(epoch, pack);
+        var sealed = new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.INITIAL_SEALED);
+        assertTrue(packets.indexOf(identified) > packets.indexOf(opened));
+        assertTrue(packets.indexOf(sealed) > packets.indexOf(identified));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, dev.expertbridge.api.Visuals.VERSION)));
         assertEquals(dev.expertbridge.api.Visuals.VERSION, bridge.visuals().version(player));
+        assertEquals(1, Collections.frequency(packets, sealed));
         int negotiated = packets.size();
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 16)));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));

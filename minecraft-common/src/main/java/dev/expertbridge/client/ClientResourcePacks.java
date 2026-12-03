@@ -43,6 +43,7 @@ public final class ClientResourcePacks {
     private static boolean releaseRefreshQueued;
     private static int queued;
     private static Coordination coordinator;
+    private static CollectionWindow initialEnrollment;
     private record Plan(String hash, CollectionWindow window) {}
     private record Loading(String hash, String stage, long completed, long total) {}
     private static final Map<String, Plan> initialPlans = new HashMap<>();
@@ -54,6 +55,16 @@ public final class ClientResourcePacks {
     }
     static void expectVanilla(UUID pack) {
         if (coordinator != null) coordinator.expectVanilla(pack);
+    }
+    static void openInitialEnrollment() {
+        if (coordinator == null || initialEnrollment != null) return;
+        try { initialEnrollment = coordinator.open(); }
+        catch (IllegalStateException unavailable) { /* ERP continues to apply ordinary packs. */ }
+    }
+    static void sealInitialEnrollment() {
+        if (initialEnrollment == null) return;
+        initialEnrollment.close();
+        initialEnrollment = null;
     }
     static void plan(String namespace, String hash) {
         if (coordinator == null) return;
@@ -349,6 +360,7 @@ public final class ClientResourcePacks {
     }
     private static long fontCount(Map<Identifier,byte[]> assets) { return assets.keySet().stream().filter(id->id.getPath().endsWith(".ttf")).count(); }
     static void clear() {
+        sealInitialEnrollment();
         if (coordinator != null)
             for (String namespace : visibleLoading.keySet()) coordinator.hideProgress("expertbridge:" + namespace);
         visibleLoading.clear();
