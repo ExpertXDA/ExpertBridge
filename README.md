@@ -23,4 +23,4 @@ Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertB
 - [Security](docs/en/SECURITY.md)
 - [License](LICENSE.md)
 
-The current candidate is `3.0.0-dev.34`. See the [changelog](CHANGELOG.md) for changes and [notices](docs/en/NOTICES.md) for distribution information.
+The current candidate is `3.0.0-dev.35`. See the [changelog](CHANGELOG.md) for changes and [notices](docs/en/NOTICES.md) for distribution information.

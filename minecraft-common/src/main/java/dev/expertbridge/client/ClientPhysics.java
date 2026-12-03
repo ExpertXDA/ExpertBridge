@@ -84,6 +84,13 @@ final class ClientPhysics {
             displayed = output;
             changedAt = now;
         }
+
+        void failPrediction(long now) {
+            predictionFault = true;
+            predictedTick = checkpoint.tick();
+            history.clear();
+            target(checkpoint.output(), now, false);
+        }
     }
 
     static void offer(PhysicsWire.Features features) {
@@ -280,9 +287,9 @@ final class ClientPhysics {
                     predictionOffset = index + 1;
                     break;
                 }
-                live.predictionFault = true;
+                live.failPrediction(now);
             } catch (RuntimeException trap) {
-                live.predictionFault = true;
+                live.failPrediction(now);
             }
         }
     }

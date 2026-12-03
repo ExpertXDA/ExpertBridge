@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.35
+
+- Immediately restores the confirmed client state when the prediction guest traps. The rendered pose retains its normal correction smoothing.
+
 ## 3.0.0-dev.34
 
 - Lets Paper and Leaf send an optional startup pack during Bridge enrollment, with a standard Minecraft offer for other clients.
