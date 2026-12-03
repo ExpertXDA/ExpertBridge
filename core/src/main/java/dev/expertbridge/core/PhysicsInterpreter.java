@@ -70,6 +70,25 @@ public final class PhysicsInterpreter {
         }
     }
 
+    /** Opaque bounded validation result used to reserve resident capacity before VM construction. */
+    public static final class PreparedModule {
+        private final Budget budget;
+        private final byte[] module;
+        private final String hash;
+        private final int memoryBytes;
+        private final long contextBytes;
+
+        private PreparedModule(Budget budget, byte[] module, String hash, int memoryBytes, long contextBytes) {
+            this.budget = budget;
+            this.module = module;
+            this.hash = hash;
+            this.memoryBytes = memoryBytes;
+            this.contextBytes = contextBytes;
+        }
+
+        public long contextBytes() { return contextBytes; }
+    }
+
     private final String hash;
     private final WasmModule module;
     private final int memoryBytes;
@@ -82,17 +101,29 @@ public final class PhysicsInterpreter {
     private ExportFunction init, step;
 
     public PhysicsInterpreter(byte[] artifact, Budget preparationBudget) {
+        this(prepare(artifact, preparationBudget), preparationBudget);
+    }
+
+    public static PreparedModule prepare(byte[] artifact, Budget preparationBudget) {
         if (artifact.length > PhysicsAbi.MAX_MODULE_BYTES) throw new IllegalArgumentException("Wasm artifact size");
         byte[] source = artifact.clone();
         preparationBudget.deadline();
         preparationBudget.charge(1 + (source.length + 15) / 16);
         PhysicsModuleLimits.Validated validated = PhysicsModuleLimits.validate(source);
         preparationBudget.charge(validated.instructionCount());
-        hash = VisualMeshAssembly.sha256(source);
-        module = Parser.parse(validated.module());
+        int memoryBytes = validated.pages() * PAGE_BYTES;
+        long contextBytes = 2L * memoryBytes + 176L * validated.instructionCount() + 2L * source.length;
+        return new PreparedModule(preparationBudget, validated.module(), VisualMeshAssembly.sha256(source), memoryBytes, contextBytes);
+    }
+
+    public PhysicsInterpreter(PreparedModule prepared, Budget preparationBudget) {
+        Objects.requireNonNull(prepared);
+        if (prepared.budget != preparationBudget) throw new IllegalArgumentException("Physics preparation budget");
+        hash = prepared.hash;
+        module = Parser.parse(prepared.module);
         preparationBudget.deadline();
-        memoryBytes = validated.pages() * PAGE_BYTES;
-        contextBytes = 2L * memoryBytes + 176L * validated.instructionCount() + 2L * source.length;
+        memoryBytes = prepared.memoryBytes;
+        contextBytes = prepared.contextBytes;
         build(preparationBudget);
     }
 

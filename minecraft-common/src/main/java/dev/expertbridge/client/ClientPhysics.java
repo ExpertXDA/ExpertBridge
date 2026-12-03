@@ -20,15 +20,14 @@ import org.joml.Quaternionf;
 final class ClientPhysics {
     private static final long PRESENTATION_NANOS = 100_000_000L;
     private static final long LEASE_NANOS = 600_000_000L;
-    private static final long CONTEXT_BUDGET = 80L * 1024 * 1024;
     // Leave room inside the 2 ms client-step target for expiry, input and presentation work.
     private static final long PREDICTION_SLICE_NANOS = 1_500_000L;
-    private static final int MAX_MODULES = 64;
     private static final Physics.Scene UNKNOWN = (kind, from, to) -> Physics.QueryResult.unknown();
     private static final Map<String, PhysicsInterpreter> kernels = new LinkedHashMap<>();
     private static final Map<UUID, Live> objects = new LinkedHashMap<>();
     private static final LinkedHashMap<UUID, PhysicsWire.Stop> retired = new LinkedHashMap<>();
     private static final LinkedHashMap<UUID, Long> fullRequests = new LinkedHashMap<>();
+    private static final ClientPhysicsAdmission admission = new ClientPhysicsAdmission();
     private static final Executor prepare = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(1), runnable -> {
                 Thread thread = new Thread(runnable, "ExpertBridge physics module");
@@ -37,18 +36,28 @@ final class ClientPhysics {
             });
     private static Transfer transfer;
     private static ClientLevel level;
-    private static long session, contextBytes;
+    private static volatile long session;
+    private static long contextBytes;
     private static int predictionOffset;
     private static final boolean available = hasRuntime();
 
     private ClientPhysics() {}
 
     private static final class Transfer {
+        final long epoch;
+        final long admissionGeneration;
         final String hash;
         final byte[] data;
         final long expires = System.nanoTime() + 30_000_000_000L;
         int next;
-        Transfer(PhysicsWire.ModuleChunk initial) { hash = initial.hash(); data = new byte[initial.total()]; }
+        long reservedContextBytes;
+        boolean complete, preparing;
+        Transfer(PhysicsWire.ModuleChunk initial) {
+            epoch = initial.epoch();
+            admissionGeneration = admission.generation();
+            hash = initial.hash();
+            data = new byte[initial.total()];
+        }
     }
 
     private record Pose(Vec3 position, Quaternionf rotation) { }
@@ -108,6 +117,7 @@ final class ClientPhysics {
         kernels.clear();
         contextBytes = 0;
         transfer = null;
+        admission.reset();
         level = null;
         predictionOffset = 0;
     }
@@ -136,43 +146,80 @@ final class ClientPhysics {
 
     private static void receiveModule(PhysicsWire.ModuleChunk chunk) {
         if (kernels.containsKey(chunk.hash())) {
-            if ((chunk.index() + 1L) * PhysicsWire.CHUNK_BYTES >= chunk.total()) ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), true));
+            if (last(chunk)) ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), true));
+            return;
+        }
+        if (admission.rejected(chunk.hash())) {
+            if (last(chunk)) ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), false));
             return;
         }
         if (chunk.index() == 0) {
             if (transfer != null) return;
+            if (!admission.admit(chunk.hash(), chunk.total())) {
+                if (last(chunk)) ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), false));
+                return;
+            }
             transfer = new Transfer(chunk);
         }
         Transfer data = transfer;
-        if (data == null || !data.hash.equals(chunk.hash()) || data.next != chunk.index() || data.data.length != chunk.total()) return;
+        if (data == null || !data.hash.equals(chunk.hash()) || data.next != chunk.index() || data.data.length != chunk.total()) {
+            if (data == null && last(chunk) && !admission.canAdmit(chunk.total()))
+                ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), false));
+            return;
+        }
         System.arraycopy(chunk.payload(), 0, data.data, data.next * PhysicsWire.CHUNK_BYTES, chunk.payload().length);
         if (++data.next * PhysicsWire.CHUNK_BYTES < data.data.length) return;
+        data.complete = true;
+        startPreparation(data);
+    }
+
+    private static boolean last(PhysicsWire.ModuleChunk chunk) {
+        return (chunk.index() + 1L) * PhysicsWire.CHUNK_BYTES >= chunk.total();
+    }
+
+    private static void startPreparation(Transfer data) {
+        long now = System.nanoTime();
+        if (transfer != data || !data.complete || data.preparing || !admission.preparationReady(now)) return;
+        data.preparing = true;
+        admission.preparationStarted(now);
         long expectedSession = session;
         try {
             prepare.execute(() -> {
-                PhysicsInterpreter kernel = null;
+                var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, 500_000_000);
+                PhysicsInterpreter candidate = null;
                 try {
-                    if (VisualMeshAssembly.sha256(data.data).equals(data.hash)) kernel = new PhysicsInterpreter(data.data,
-                            new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, 500_000_000));
+                    if (VisualMeshAssembly.sha256(data.data).equals(data.hash)) {
+                        var prepared = PhysicsInterpreter.prepare(data.data, budget);
+                        if (expectedSession == session && admission.reserveContext(data.admissionGeneration, prepared.contextBytes())) {
+                            data.reservedContextBytes = prepared.contextBytes();
+                            candidate = new PhysicsInterpreter(prepared, budget);
+                        }
+                    }
                 } catch (RuntimeException invalid) {
                     // Report exact module failure without replacing any resident kernel.
                 }
-                PhysicsInterpreter candidate = kernel;
-                Minecraft.getInstance().execute(() -> {
-                    if (expectedSession != session || transfer != data) return;
-                    transfer = null;
-                    boolean accept = candidate != null && kernels.size() < MAX_MODULES && contextBytes + candidate.contextBytes() <= CONTEXT_BUDGET;
-                    if (accept) {
-                        kernels.put(data.hash, candidate);
-                        contextBytes += candidate.contextBytes();
-                    }
-                    ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), accept));
-                });
+                PhysicsInterpreter completed = candidate;
+                Minecraft.getInstance().execute(() -> finishPreparation(expectedSession, data, completed));
             });
         } catch (RejectedExecutionException full) {
-            transfer = null;
-            ClientBridge.sendPhysics(new PhysicsWire.Prepared(chunk.epoch(), chunk.hash(), false));
+            finishPreparation(expectedSession, data, null);
         }
+    }
+
+    private static void finishPreparation(long expectedSession, Transfer data, PhysicsInterpreter candidate) {
+        if (expectedSession != session || transfer != data) return;
+        if (data.reservedContextBytes != 0) {
+            if (candidate == null) admission.releaseContext(data.reservedContextBytes);
+            else admission.commitContext(data.reservedContextBytes);
+            data.reservedContextBytes = 0;
+        }
+        transfer = null;
+        boolean accept = candidate != null;
+        if (accept) {
+            kernels.put(data.hash, candidate);
+            contextBytes += candidate.contextBytes();
+        } else admission.reject(data.hash);
+        ClientBridge.sendPhysics(new PhysicsWire.Prepared(data.epoch, data.hash, accept));
     }
 
     private static void receiveState(PhysicsWire.State state) {
@@ -248,7 +295,10 @@ final class ClientPhysics {
             level = minecraft.level;
             predictionOffset = 0;
         }
-        if (transfer != null && now - transfer.expires >= 0) transfer = null;
+        if (transfer != null && !transfer.preparing && now - transfer.expires >= 0) {
+            admission.reject(transfer.hash);
+            transfer = null;
+        } else if (transfer != null && transfer.complete) startPreparation(transfer);
         if (level == null || minecraft.player == null || objects.isEmpty()) return;
         String dimension = level.dimension().identifier().toString();
         objects.values().removeIf(live -> !dimension.equals(live.spec.dimension()) || now - live.confirmedAt > LEASE_NANOS);
