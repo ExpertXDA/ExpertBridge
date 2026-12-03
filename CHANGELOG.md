@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.36
+
+- Includes the optional server.properties resource pack in Bridge startup on compatible Paper and Fabric builds.
+
 ## 3.0.0-dev.35
 
 - Immediately restores the confirmed client state when the prediction guest traps. The rendered pose retains its normal correction smoothing.

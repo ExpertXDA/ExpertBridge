@@ -10,10 +10,13 @@ The server creates `plugins/ExpertBridge/config.yml`. Set `identity.network-id` 
 | --- | --- | --- |
 | `resources.startup-idle-ms` | `60000` | Ends an initial wait after progress stops |
 | `resources.startup-watchdog-ms` | `180000` | Bounds the total initial preparation |
+| `resources.coordinate-optional-server-pack` | `true` | Combines the optional pack in `server.properties` with Bridge startup on compatible Paper and Fabric builds |
 | `transport.async-preparation` | `true` | Prepares eligible resources away from the owner thread |
 | `transport.async-protected-dispatch` | `true` | Uses bounded scheduling for protected dispatch |
 
-To apply an optional server pack together with plugin packs, move its settings from `server.properties` to `resources.optional-startup-pack` and restart the server. Copy the URL, UUID, SHA-1 and prompt into `url`, `id`, `sha1` and `prompt`. Clear the old `resource-pack` setting to avoid sending it twice. Keep required packs in `server.properties` so Paper can enforce them during login. Bridge offers the optional pack through Minecraft's standard resource-pack exchange. Clients without Bridge receive that offer after five seconds.
+A compatible Fabric client advertises support for moving the optional `server.properties` offer to Bridge enrollment. The offer retains its UUID, URL, hash and prompt. Required packs and connections without that capability use the normal Minecraft configuration exchange. Set `resources.coordinate-optional-server-pack` to `false` to use that exchange for the optional pack as well.
+
+Use `resources.optional-startup-pack` to configure a separate optional play-phase offer. Set `url`, `id`, `sha1` and `prompt`. If you are migrating a pack to this setting, clear the old `resource-pack` value to avoid duplicate offers on older clients. When using this setting, a client without Bridge receives its offer after five seconds.
 
 ## Velocity
 

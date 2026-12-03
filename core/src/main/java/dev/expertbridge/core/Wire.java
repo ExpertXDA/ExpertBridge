@@ -9,6 +9,7 @@ import java.util.*;
 /** Bounded binary v1. One frame per plugin/custom payload; no commands or key/text stream. */
 public final class Wire {
     public static final String CHANNEL = "expertbridge:main";
+    public static final String CONFIGURED_PACK_CHANNEL = "expertbridge:optional_pack_v1";
     public static final int PROTOCOL = 1, MAX_BYTES = 32700, MAX_ACTIONS = 128;
 
     public sealed interface Packet

@@ -3,14 +3,26 @@ package dev.expertbridge.fabric;
 import dev.expertbridge.client.BridgeKeyControls;
 import dev.expertbridge.client.ClientBridge;
 import dev.expertbridge.client.ClientResourcePacks;
+import dev.expertbridge.core.Wire;
 import dev.expertbridge.minecraft.BridgePayload;
 import dev.expertresourcepacks.api.PackCoordination;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.*;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.Identifier;
 
 public final class FabricClient implements ClientModInitializer {
+    private record ConfiguredPackCapability() implements CustomPacketPayload {
+        private static final Type<ConfiguredPackCapability> TYPE =
+                new Type<>(Identifier.parse(Wire.CONFIGURED_PACK_CHANNEL));
+
+        @Override public Type<ConfiguredPackCapability> type() { return TYPE; }
+    }
+
     public void onInitializeClient() {
         FabricLoader loader = FabricLoader.getInstance();
         BridgeKeyControls.modNames(id -> loader.getModContainer(id)
@@ -53,6 +65,9 @@ public final class FabricClient implements ClientModInitializer {
             }
         });
         ClientBridge.animationCompatibility(loader::isModLoaded);
+        PayloadTypeRegistry.configurationS2C().register(ConfiguredPackCapability.TYPE,
+                StreamCodec.unit(new ConfiguredPackCapability()));
+        ClientConfigurationNetworking.registerGlobalReceiver(ConfiguredPackCapability.TYPE, (payload, context) -> {});
         ClientBridge.sender(bytes -> ClientPlayNetworking.send(new BridgePayload(bytes)));
         ClientPlayNetworking.registerGlobalReceiver(
                 BridgePayload.TYPE,
