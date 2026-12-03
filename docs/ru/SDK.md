@@ -21,4 +21,4 @@ if (bridge != null && bridge.hasPhysics()) {
 
 Проверяй наличие сервиса и возможности зрителя. Регистрируй объекты на потоке владельца. Перед обработкой ввода перепроверяй владельца и игровые права. При отключении плагина закрывай владельцев и подписки.
 
-Установи [пример Spring-chain](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) и выполни `bridgephysics <игрок>`. Пример регистрирует собственный Wasm-модуль. Его [исходник на WAT](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) находится в репозитории. Другие интеграции описаны в [примерах Java API](../API.md) и [быстром старте GUI](../PLUGIN_QUICKSTART.md).
+Установи [пример Spring-chain](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) и выполни `bridgephysics <игрок>`. Пример регистрирует собственный Wasm-модуль. Его [исходник на WAT](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) находится в репозитории. Другие интеграции описаны в [примерах Java API](reference/API.md) и [быстром старте GUI](reference/PLUGIN_QUICKSTART.md).

@@ -17,7 +17,7 @@ ZIP_TIME = (2026, 12, 2, 0, 0, 0)
 REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples')
 OPTIONAL_ROLES = ('neoforge', 'forge')
 CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
-DISTRIBUTION_DOCS = ('docs/NOTICES.md', CHICORY_LICENSE)
+DISTRIBUTION_DOCS = ('docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE)
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
 
@@ -26,7 +26,9 @@ def digest(content):
 
 
 def source_member(path):
-    return not IGNORED.intersection(path.parts) and path.parts[:2] != ('tools', 'lib')
+    return (path.parts[0] not in {'labs', 'lab-forge', 'camera-probe', 'verification'}
+            and not IGNORED.intersection(path.parts)
+            and path.parts[:2] != ('tools', 'lib'))
 
 
 def write_member(archive, name, data):

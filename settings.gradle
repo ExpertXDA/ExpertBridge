@@ -22,7 +22,6 @@ if (!erpArtifact.isPresent()) {
 
 def groups = [
     examples: ['example', 'animation-example', 'docs-example', 'status-example', 'ui-example', 'visual-examples']
-
 ]
 groups.each { directory, modules ->
     modules.each { module ->

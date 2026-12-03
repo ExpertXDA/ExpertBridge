@@ -14,4 +14,4 @@ ERP может применить обычные паки и ресурсы Brid
 
 Клиент публикует хэши только в той области доверия, где ресурсы были подтверждены. Активный объект и выбранный профиль удерживают свои lease. Visuals v18 поддерживает UV-слой скина для широкой и узкой модели. Слой использует те же позы тела, что и скин.
 
-См. [ResourceProfiles](../RESOURCE_PROFILES.md), [каталог моделей](../AUTHORED_MESH_CATALOG.md) и [GUI bundles](../GUI_RESOURCE_BUNDLES.md).
+См. [ResourceProfiles](reference/RESOURCE_PROFILES.md), [каталог моделей](reference/AUTHORED_MESH_CATALOG.md) и [GUI bundles](../en/reference/GUI_RESOURCE_BUNDLES.md).

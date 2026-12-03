@@ -8,4 +8,4 @@ WorldVisuals can use server ticks or elapsed real time. Server-clock visuals adv
 
 The client negotiates the features both peers support. Older clients can continue with a compatible renderer or a plugin-provided fallback. The server remains the source of authority for physics, damage and permissions.
 
-See [resource profile readiness](RESOURCES.md) and the [protocol reference](../PROTOCOL.md).
+See [resource profile readiness](RESOURCES.md) and the [protocol reference](reference/PROTOCOL.md).

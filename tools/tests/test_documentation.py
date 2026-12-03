@@ -14,7 +14,7 @@ class DocumentationTests(unittest.TestCase):
         russian = {page.name for page in (ROOT / 'docs/ru').glob('*.md')}
         required = {'README.md', 'INSTALL.md', 'CONFIGURATION.md', 'ARCHITECTURE.md', 'PROTOCOL.md',
                     'SDK.md', 'RESOURCES.md', 'PHYSICS.md', 'PHYSICS_ABI_V1.md', 'BUILD.md', 'RELEASE.md',
-                    'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md'}
+                    'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md', 'NOTICES.md'}
         self.assertEqual(required, english)
         self.assertEqual(english, russian)
 
@@ -22,6 +22,12 @@ class DocumentationTests(unittest.TestCase):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8-sig')
         self.assertLess(readme.index('docs/en/README.md'), readme.index('README.ru.md'))
         self.assertIn('## Install', readme)
+
+    def test_docs_index_lists_english_first(self):
+        docs = ROOT / 'docs'
+        self.assertEqual({'README.md'}, {page.name for page in docs.glob('*.md')})
+        text = (docs / 'README.md').read_text(encoding='utf-8')
+        self.assertLess(text.index('en/README.md'), text.index('ru/README.md'))
 
     def test_relative_documentation_links_resolve(self):
         documents = sorted((ROOT / 'docs').rglob('*.md')) + sorted(ROOT.glob('*.md'))

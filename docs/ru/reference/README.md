@@ -1,0 +1,30 @@
+# Документация ExpertBridge
+
+| Задача | Документ |
+| --- | --- |
+| Установка, конфигурация и прокси | [Конфигурация](CONFIGURATION.md) |
+| Сборка, проверка и откат | [Сборка](BUILD_UPDATE.md) |
+| Выбор платформы и проверенной комбинации | [Совместимость](COMPATIBILITY.md) |
+| Границы модулей и владельцы состояния | [Архитектура](ARCHITECTURE.md) |
+| Java API и рабочий пример | [Java SDK](API.md), [Spring-chain](../../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) |
+| Готовность ресурсов до запуска эффекта | [ResourceProfiles](RESOURCE_PROFILES.md), [каталог моделей](AUTHORED_MESH_CATALOG.md), [GUI-ресурсы](../../en/reference/GUI_RESOURCE_BUNDLES.md) |
+| Переносимый модуль движения | [Physics ABI v1](PHYSICS_ABI_V1.md) |
+| Анимации, камера и аватары | [Animations](ANIMATION_API.md), [Camera](../../en/reference/CAMERA_API.md), [Actor Control](../../en/reference/ACTOR_CONTROL_API.md), [Avatar Contacts](../../en/reference/AVATAR_CONTACTS_API.md) |
+| Интерфейсы и действия | [UI](UI_API.md), [HUD](../../en/reference/HUD_PROGRAM_API.md), [UI quickstart](PLUGIN_QUICKSTART.md) |
+| Звуки и локальные сцены | [Scene Media](../../en/reference/SCENE_MEDIA_API.md), [Casting Visuals](CAST_VISUALS_API.md) |
+| Версии транспорта | [Протокол](../../en/reference/PROTOCOL.md) |
+
+О прежних версиях отключённых загрузчиков и старых игровых прогонов сверяйся с [совместимостью](COMPATIBILITY.md).
+
+## Дополнительные разделы
+
+- [Сторонние аниматоры и кастомизация](ANIMATION_COMPATIBILITY.md)
+- [Подготовка клипов пробуждения](AWAKENING_PROFILES.md)
+- [Предметные данные: реализованный код и границы](ITEM_STORAGE.md)
+- [Mesh lighting — ExpertBridge 1.3.0-dev.13](MESH_MATERIALS_API.md)
+- [Области клика в canvas — UI23](UI_CANVAS_HIT_AREAS.md)
+- [Собственная 3D-геометрия в UI (schema 21)](UI_MESH.md)
+- [Интерфейс ExpertBridge: как открыть и использовать](UI_USAGE.md)
+- [Illustrated window sizing — dev.28, schema unchanged](UI_WINDOW_SIZING.md)
+
+[Справочник на английском](../../en/reference/README.md)

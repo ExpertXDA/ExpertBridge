@@ -14,4 +14,4 @@ A Bridge session opens a bounded ERP collection window before the client adverti
 
 Digests are advertised only to the client trust scope that previously approved them. Assets used by a live instance or a held resource profile retain their leases. Visuals v18 supports skin UV overlays for wide and slim player models. The overlay uses the same native body pose.
 
-See [ResourceProfiles](../RESOURCE_PROFILES.md), the [authored catalog](../AUTHORED_MESH_CATALOG.md) and [GUI bundles](../GUI_RESOURCE_BUNDLES.md).
+See [ResourceProfiles](../ru/reference/RESOURCE_PROFILES.md), the [authored catalog](../ru/reference/AUTHORED_MESH_CATALOG.md) and [GUI bundles](reference/GUI_RESOURCE_BUNDLES.md).

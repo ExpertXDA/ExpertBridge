@@ -15,4 +15,4 @@ Start with [installation](INSTALL.md). Server owners can continue with [configur
 | Artifact selection and checksums | [Release](RELEASE.md) |
 | Vulnerability reporting and trust boundaries | [Security](SECURITY.md) |
 
-The [Java SDK](SDK.md) links to integration examples. The [legacy component reference](../README.md) is in Russian.
+The [Java SDK](SDK.md) links to integration examples. The [legacy component reference](reference/README.md) is in Russian.

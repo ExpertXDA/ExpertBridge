@@ -1,6 +1,6 @@
 # Contributing
 
-Use Java 21 and the checked-in Gradle wrapper. [Build and verification](docs/BUILD_UPDATE.md) lists the dependencies and commands.
+Use Java 21 and the checked-in Gradle wrapper. [Build and verification](docs/ru/reference/BUILD_UPDATE.md) lists the dependencies and commands.
 
 Keep protocol and gameplay changes separate from mechanical refactors. Cover reset, cancellation and reconnection when changing owner state or a cache. Changes that affect what players see or hear need a native client run with automatically recorded evidence.
 
