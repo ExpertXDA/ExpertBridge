@@ -39,6 +39,8 @@ Use `resources.optional-startup-pack` to configure a separate optional play-phas
 
 Install the Velocity build on the proxy and the Paper build on each backend. Set `proxy.enabled` and the relay secret on the backends. Configure the same secret in the Velocity plugin's `config.properties`. Keep that file and the backend secret readable by the service owner. Give every backend a unique server ID. Restart the affected processes after a coordinated update and check that switching backends retires the previous session.
 
+Bridge protects every secret-bearing configuration before loading it. On POSIX filesystems it enforces `0700` on dedicated Paper and Velocity data directories and `0600` on their configuration files and the native backend properties file; on other supported filesystems it requires an exact owner-only ACL. Existing files owned by the service account are tightened in place. Before upgrading, replace symlinked configurations with regular files and make the service account their owner. Startup refuses a linked or non-regular configuration, another owner's file, or a filesystem where owner-only access cannot be verified.
+
 ## Client
 
 The address and network ID identify the consent scope. In the ERP settings, `ui.showHud` controls download and preparation progress. A rejected or required vanilla pack keeps the Minecraft server's existing policy.

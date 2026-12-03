@@ -1,10 +1,12 @@
 package dev.expertbridge.minecraft;
 
 import dev.expertbridge.core.ModVersion;
+import dev.expertbridge.core.OwnerOnlyFile;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
@@ -12,6 +14,7 @@ import java.util.Properties;
 /** Native-server configuration and the defaults shared by the three loader adapters. */
 final class NativeServerConfig {
     static final List<String> LOADERS = List.of("fabric", "forge", "neoforge");
+    private static final String SECRET_PURPOSE = "backend relay configuration";
 
     private NativeServerConfig() {}
 
@@ -32,15 +35,15 @@ final class NativeServerConfig {
         for (var l : LOADERS) config.setProperty("client.download-links." + l, "");
 
         try {
-            if (Files.exists(path))
-                try (var in = Files.newInputStream(path)) {
-                    config.load(in);
-                }
+            path = path.toAbsolutePath().normalize();
+            Files.createDirectories(path.getParent());
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS))
+                OwnerOnlyFile.read(path, SECRET_PURPOSE, config::load);
             else {
-                Files.createDirectories(path.getParent());
-                try (var out = Files.newOutputStream(path)) {
-                    config.store(out, "ExpertBridge server configuration");
-                }
+                OwnerOnlyFile.create(
+                        path,
+                        SECRET_PURPOSE,
+                        out -> config.store(out, "ExpertBridge server configuration"));
             }
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);

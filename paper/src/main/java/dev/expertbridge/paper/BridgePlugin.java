@@ -3,6 +3,7 @@ package dev.expertbridge.paper;
 import dev.expertbridge.api.ExpertBridgeApi;
 import dev.expertbridge.api.Subscription;
 import dev.expertbridge.core.InternalWire;
+import dev.expertbridge.core.OwnerOnlyFile;
 import dev.expertbridge.core.Wire;
 
 import org.bukkit.Bukkit;
@@ -24,12 +25,16 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
 public final class BridgePlugin extends JavaPlugin
         implements Listener, PluginMessageListener, CommandExecutor, TabCompleter {
+    private static final String SECRET_PURPOSE = "backend relay configuration";
+
     private PaperBridgeRuntime runtime;
     private PaperClientMessages messages;
     private PaperBridgeCommands commands;
@@ -38,7 +43,7 @@ public final class BridgePlugin extends JavaPlugin
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        prepareConfig();
         runtime = new PaperBridgeRuntime(this, (player, state) -> messages.download(player, state));
         var api = runtime.api();
         messages = new PaperClientMessages(this, api.clients());
@@ -63,6 +68,17 @@ public final class BridgePlugin extends JavaPlugin
         getServer().getScheduler().runTaskTimer(this, runtime::tick, 1, 1);
         for (var player : Bukkit.getOnlinePlayers()) runtime.connect(player.getUniqueId());
         updates.start();
+    }
+
+    private void prepareConfig() {
+        try {
+            var directory =
+                    OwnerOnlyFile.prepareDirectory(getDataFolder().toPath(), SECRET_PURPOSE);
+            saveDefaultConfig();
+            OwnerOnlyFile.secure(directory.resolve("config.yml"), SECRET_PURPOSE);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
