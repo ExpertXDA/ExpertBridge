@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.34
+
+- Lets Paper and Leaf send an optional startup pack during Bridge enrollment, with a standard Minecraft offer for other clients.
+
 ## 3.0.0-dev.33
 
 - Includes the ExpertBridge use and distribution terms in English and Russian.

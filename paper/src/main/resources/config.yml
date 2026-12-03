@@ -24,6 +24,11 @@ limits:
 resources:
   startup-idle-ms: 60000
   startup-watchdog-ms: 180000
+  optional-startup-pack:
+    url: ''
+    id: ''
+    sha1: ''
+    prompt: ''
 
 animation:
   debug-commands: false

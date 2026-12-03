@@ -1,6 +1,7 @@
 package dev.expertbridge.paper;
 
 import dev.expertbridge.api.ExpertBridgeApi;
+import dev.expertbridge.api.Subscription;
 import dev.expertbridge.core.InternalWire;
 import dev.expertbridge.core.Wire;
 
@@ -32,6 +33,7 @@ public final class BridgePlugin extends JavaPlugin
     private PaperBridgeRuntime runtime;
     private PaperClientMessages messages;
     private PaperBridgeCommands commands;
+    private Subscription startupPack;
 
     @Override
     public void onEnable() {
@@ -52,6 +54,7 @@ public final class BridgePlugin extends JavaPlugin
         getServer()
                 .getServicesManager()
                 .register(ExpertBridgeApi.class, api, this, ServicePriority.Normal);
+        startupPack = PaperStartupPack.register(this, api);
         var command = Objects.requireNonNull(getCommand("expertbridge"));
         command.setExecutor(this);
         command.setTabCompleter(this);
@@ -148,6 +151,7 @@ public final class BridgePlugin extends JavaPlugin
             return;
         }
         var cleanup = new java.util.ArrayList<Runnable>();
+        if (startupPack != null) cleanup.add(startupPack::close);
         if (runtime != null) {
             var animations = runtime.animations();
             if (animations != null) cleanup.add(animations::shutdown);
