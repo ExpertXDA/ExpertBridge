@@ -15,38 +15,42 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.valueproviders.ConstantFloat;
 /** Source-clock media only. No second animation clock; PCM data is immutable and bounded. */
 public final class ClientSceneMedia {
- private static final class Live{SceneMediaWire.Set packet;String timeline;long expires;boolean ack;Live(SceneMediaWire.Set p,String hash){packet=p;timeline=hash;expires=ClientBridge.now()+p.lease();}}
+ private static final class Live{SceneMediaWire.Set packet;String timeline;SceneMediaCueIndex index;long expires;boolean ack,audioComplete;Live(SceneMediaWire.Set p,String hash,SceneMediaCueIndex i){packet=p;timeline=hash;index=i;expires=ClientBridge.now()+p.lease();audioComplete=i.audioPaths().isEmpty();}}
  private record Caption(SceneMedia.Cue cue){}
  private static final Map<UUID,Live> live=new LinkedHashMap<>();
  private static final SceneMediaVoiceTracker<PcmSound> voices=new SceneMediaVoiceTracker<>(s->!s.retired&&Minecraft.getInstance().getSoundManager().isActive(s),ClientSceneMedia::stop);
  private static final Map<Identifier,PcmSound> streams=new ConcurrentHashMap<>();
  private static final List<Caption> captions=new ArrayList<>();
  private static final SceneMediaTimelineCache timelines=new SceneMediaTimelineCache();
+ private static final SceneMediaWorkBudget work=new SceneMediaWorkBudget();
  private static long sequence;
  private ClientSceneMedia(){}
- public static void reset(){voices.reset();streams.clear();captions.clear();live.clear();timelines.clear();sequence=0;}
+ public static void reset(){voices.reset();streams.clear();captions.clear();live.clear();timelines.clear();work.clear();sequence=0;}
  public static void receive(byte[] bytes){if(!ClientBridge.active())return;try{var m=SceneMediaWire.decode(bytes);
   if(m instanceof SceneMediaWire.Chunk c&&c.epoch()==ClientBridge.epoch()){Boolean result=timelines.accept(c,ClientBridge.now());if(result!=null)prepared(c.hash(),result);}
-  else if(m instanceof SceneMediaWire.Forget f&&f.epoch()==ClientBridge.epoch()){timelines.forget(f.hash());live.entrySet().removeIf(e->{if(!f.hash().equals(e.getValue().timeline))return false;stopToken(e.getKey());return true;});}
-  else if(m instanceof SceneMediaWire.Use u&&u.epoch()==ClientBridge.epoch()){if(u.sequence()<=sequence)return;var cues=timelines.get(u.hash());if(cues!=null)accept(u.resolve(cues),u.hash());else{sequence=u.sequence();live.remove(u.token());stopToken(u.token());prepared(u.hash(),false);}}
-  else if(m instanceof SceneMediaWire.Set s&&s.epoch()==ClientBridge.epoch())accept(s,null);
-  else if(m instanceof SceneMediaWire.Stop s&&s.epoch()==ClientBridge.epoch()){if(s.sequence()<=sequence)return;sequence=s.sequence();live.remove(s.token());stopToken(s.token());}
+  else if(m instanceof SceneMediaWire.Forget f&&f.epoch()==ClientBridge.epoch()){timelines.forget(f.hash());for(var i=live.entrySet().iterator();i.hasNext();){var e=i.next();if(f.hash().equals(e.getValue().timeline)){stopToken(e.getKey());work.remove(e.getKey());i.remove();}}}
+  else if(m instanceof SceneMediaWire.Use u&&u.epoch()==ClientBridge.epoch()){if(u.sequence()<=sequence)return;var cues=timelines.get(u.hash());var index=timelines.index(u.hash());if(cues!=null&&index!=null)accept(u.resolve(cues),u.hash(),index);else{sequence=u.sequence();removeLive(u.token());stopToken(u.token());prepared(u.hash(),false);}}
+  else if(m instanceof SceneMediaWire.Set s&&s.epoch()==ClientBridge.epoch())accept(s,null,null);
+  else if(m instanceof SceneMediaWire.Stop s&&s.epoch()==ClientBridge.epoch()){if(s.sequence()<=sequence)return;sequence=s.sequence();removeLive(s.token());stopToken(s.token());}
  }catch(IllegalArgumentException invalid){}}
  private static void prepared(String hash,boolean success){ClientBridge.send(new Wire.SceneMediaData(SceneMediaWire.encode(new SceneMediaWire.Prepared(ClientBridge.epoch(),hash,success))));}
- private static void accept(SceneMediaWire.Set s,String hash){if(s.sequence()<=sequence)return;sequence=s.sequence();Live old=live.get(s.token());if(old==null&&live.size()>=16)return;if(old!=null&&(!old.packet.owner().equals(s.owner())||!old.packet.program().scene().equals(s.program().scene())||!old.packet.program().actor().equals(s.program().actor())))return;if(old!=null&&(!old.packet.program().reference().equals(s.program().reference())||!Objects.equals(old.packet.program().resource(),s.program().resource())||!old.packet.program().cues().equals(s.program().cues())))stopToken(s.token());live.put(s.token(),new Live(s,hash));}
+ private static void accept(SceneMediaWire.Set s,String hash,SceneMediaCueIndex index){if(s.sequence()<=sequence)return;if(index==null)index=SceneMediaCueIndex.create(s.program().cues());if(index.size()!=s.program().cues().size())throw new IllegalArgumentException("Media cue index mismatch");sequence=s.sequence();Live old=live.get(s.token());if(old==null&&live.size()>=16)return;if(old!=null&&(!old.packet.owner().equals(s.owner())||!old.packet.program().scene().equals(s.program().scene())||!old.packet.program().actor().equals(s.program().actor())))return;if(!work.replace(s.token(),index))return;if(old!=null&&(!old.packet.program().reference().equals(s.program().reference())||!Objects.equals(old.packet.program().resource(),s.program().resource())||!old.packet.program().cues().equals(s.program().cues())))stopToken(s.token());live.put(s.token(),new Live(s,hash,index));}
+ private static Live removeLive(UUID token){Live removed=live.remove(token);if(removed!=null)work.remove(token);return removed;}
  private static void stopToken(UUID token){voices.stopToken(token);}
  private static void stop(PcmSound s){s.retire();Minecraft.getInstance().getSoundManager().stop(s);}
  public static void tick(){var mc=Minecraft.getInstance();if(!ClientBridge.active()||mc.level==null||mc.player==null){reset();return;}captions.clear();voices.beginTick();long now=ClientBridge.now();int limited=0;for(String hash:timelines.expire(now))prepared(hash,false);
-  live.entrySet().removeIf(e->{if(now<e.getValue().expires)return false;stopToken(e.getKey());return true;});
-  for(var e:live.entrySet()){Live l=e.getValue();var p=l.packet.program();var sample=ClientAnimations.mediaSample(p.actor(),p.reference());
+  for(var i=live.entrySet().iterator();i.hasNext();){var e=i.next();if(now>=e.getValue().expires){stopToken(e.getKey());work.remove(e.getKey());i.remove();}}
+  int remaining=SceneMediaWorkBudget.MAX_TICK_CUES;
+  for(var iterator=live.entrySet().iterator();iterator.hasNext();){var e=iterator.next();Live l=e.getValue();var p=l.packet.program();var sample=ClientAnimations.mediaSample(p.actor(),p.reference());
    if(sample==null||!ClientPcmBank.ready(p.resource()))continue;
-   boolean complete=true;for(var c:p.cues())if(c.kind()==SceneMedia.Kind.AUDIO&&ClientPcmBank.get(p.resource(),c.value())==null){complete=false;break;}if(!complete)continue;
+   if(!l.audioComplete){if(!ClientPcmBank.complete(p.resource(),l.index.audioPaths()))continue;l.audioComplete=true;}
    if(!l.ack){l.ack=true;ClientBridge.send(new Wire.SceneMediaData(SceneMediaWire.encode(new SceneMediaWire.Ready(l.packet.epoch(),l.packet.sequence(),e.getKey()))));}
    if(sample.distanceSquared()>1024)continue;double time=sample.ticks()+p.offsetTicks();
-   for(int i=0;i<p.cues().size();i++){var c=p.cues().get(i);if(!c.active(time))continue;
+   int[] active=l.index.active(time);if(active.length>remaining){stopToken(e.getKey());work.remove(e.getKey());iterator.remove();ClientBridge.recordError("Scene media tick budget exceeded");continue;}remaining-=active.length;
+   for(int cue:active){var c=p.cues().get(cue);
     if(c.kind()==SceneMedia.Kind.TEXT){if(captions.size()<4)captions.add(new Caption(c));}
     else if(p.audioEnabled()&&!sample.paused()&&!mc.isPaused()){
-     var attempt=voices.cue(e.getKey(),p.pass(),i,c.volume(),()->{
+     var attempt=voices.cue(e.getKey(),p.pass(),cue,c.volume(),()->{
       var pcm=ClientPcmBank.get(p.resource(),c.value());PcmSound sound=new PcmSound(pcm,c.volume(),c.offset()+time-c.start());
       streams.put(sound.getSound().getPath(),sound);
       try{mc.getSoundManager().play(sound);return sound;}catch(RuntimeException failure){stop(sound);ClientBridge.recordError("Scene audio start failed: "+failure.getClass().getSimpleName());return null;}

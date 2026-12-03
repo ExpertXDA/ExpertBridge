@@ -11,6 +11,7 @@ public final class ClientPcmBank {
  static void install(String namespace,String hash,Map<String,PcmAudio> clips){if(clips.isEmpty()){banks.remove(namespace);return;}long total=clips.values().stream().mapToLong(PcmAudio::bytes).sum();for(var e:banks.entrySet())if(!e.getKey().equals(namespace))total+=e.getValue().clips.values().stream().mapToLong(PcmAudio::bytes).sum();if(total>32*1024*1024||!banks.containsKey(namespace)&&banks.size()>=8)throw new IllegalArgumentException("Session PCM budget");banks.put(namespace,new Bank(hash,clips));}
  public static PcmAudio get(SceneMedia.Resource resource,String name){if(resource==null)return null;Bank b=banks.get(resource.namespace());return b!=null&&b.hash.equals(resource.hash())?b.clips.get(name):null;}
  public static boolean ready(SceneMedia.Resource resource){return resource==null||banks.containsKey(resource.namespace())&&banks.get(resource.namespace()).hash.equals(resource.hash());}
+ static boolean complete(SceneMedia.Resource resource,Collection<String> paths){if(paths.isEmpty())return true;if(resource==null)return false;Bank b=banks.get(resource.namespace());return b!=null&&b.hash.equals(resource.hash())&&paths.size()<=b.clips.size()&&b.clips.keySet().containsAll(paths);}
  static void release(String namespace,String hash){var bank=banks.get(namespace);if(bank!=null&&bank.hash().equals(hash))banks.remove(namespace);}
  static void clear(){banks.clear();}
 }

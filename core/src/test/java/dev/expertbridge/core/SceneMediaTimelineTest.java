@@ -43,6 +43,11 @@ class SceneMediaTimelineTest {
   assertThrows(IllegalArgumentException.class,()->new SceneMediaWire.Chunk(1,hash,bytes.length,Integer.MAX_VALUE,new byte[1]));
   assertThrows(IllegalArgumentException.class,()->SceneMediaWire.encode(new SceneMediaWire.Set(1,1,UUID.randomUUID(),owner,program(cues(65,"")),1000)));
  }
+ @Test void excessiveConcurrentCuesNeverPublishToTheTickPath(){
+  var crowded=cues(SceneMediaCueIndex.MAX_ACTIVE_CUES+1,"");byte[] bytes=SceneMediaTimeline.encode(crowded);String hash=SceneMediaTimeline.hash(bytes);Boolean outcome=null;
+  for(int i=0;i<(bytes.length+SceneMediaTimeline.CHUNK_BYTES-1)/SceneMediaTimeline.CHUNK_BYTES;i++)outcome=cache.accept(new SceneMediaWire.Chunk(1,hash,bytes.length,i,Arrays.copyOfRange(bytes,i*SceneMediaTimeline.CHUNK_BYTES,Math.min(bytes.length,(i+1)*SceneMediaTimeline.CHUNK_BYTES))),0);
+  assertEquals(false,outcome);assertNull(cache.get(hash));assertNull(cache.index(hash));
+ }
  @Test void activeResourcesArePinnedAndOldUnboundDefinitionsCanBeEvicted(){
   server.negotiate(viewer,1,SceneMedia.VERSION);var first=cues(65,"first");server.prepare(viewer,first);transfer();assertTrue(server.prepare(viewer,first));UUID token=server.start(viewer,owner,program(first),30000,()->true);String pinned=SceneMediaTimeline.hash(SceneMediaTimeline.encode(first));
   for(int i=0;i<33;i++){var next=cues(65,"resource"+i);assertFalse(server.prepare(viewer,next));transfer();assertTrue(server.prepare(viewer,next));}
