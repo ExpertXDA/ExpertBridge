@@ -189,6 +189,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         idleSince = 0;
         if (now - maintenanceAt < 1_000_000_000L) return;
         maintenanceAt = now;
+        var ping = new ArrayList<NativeLink>();
         for (var link : new ArrayList<>(links.values())) {
             var player = Bukkit.getPlayer(link.id);
             if (player == null) {
@@ -197,10 +198,16 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
             }
             link.canSpeak = permitted(player, "pv.activation.proximity");
             if (link.address != null && now - link.lastSeen >= 10_000_000_000L) {
-                link.active = false;
-                link.address = null;
+                playerGone(link.id);
+                payloads.send(player, PlasmoWire.CHANNEL, new byte[] { PlasmoWire.REQUEST });
+            } else if (link.address != null) {
+                ping.add(link);
             }
         }
+        if (!ping.isEmpty()) Thread.startVirtualThread(() -> ping.forEach(link -> {
+            try { link.sendDatagram(PlasmoWire.PING, out -> out.writeLong(System.currentTimeMillis())); }
+            catch (IOException ignored) { }
+        }));
     }
 
     @Override public void playerGone(UUID id) {
@@ -263,11 +270,10 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
 
         void receive(int kind, SocketAddress from, DataInputStream in) throws IOException {
             if (kind == PlasmoWire.PING) {
-                long timestamp = in.readLong();
+                in.readLong();
                 boolean opening = address == null;
                 address = from;
                 lastSeen = System.nanoTime();
-                sendDatagram(PlasmoWire.PING, out -> out.writeLong(timestamp));
                 if (opening) plugin.getServer().getScheduler().runTask(plugin, () -> {
                     if (links.get(id) != this || address == null) return;
                     var player = Bukkit.getPlayer(id);

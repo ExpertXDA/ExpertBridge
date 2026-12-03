@@ -89,14 +89,16 @@ final class PlasmoWire {
             MultimediaData.writeId(out, stream);
             out.writeBoolean(false);
             out.writeByte(0);
-            out.writeBoolean(false);
+            out.writeBoolean(true);
+            out.writeUTF("opus");
+            out.writeInt(0);
             out.writeBoolean(false);
             MultimediaData.writeId(out, LINE);
             out.writeBoolean(false);
             out.writeInt(0);
             out.writeBoolean(false);
             out.writeBoolean(false);
-            out.writeBoolean(false);
+            out.writeBoolean(true); // Direct, camera-relative source. Bridge has already computed distance gain.
         });
     }
 }
