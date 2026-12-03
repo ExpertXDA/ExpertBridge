@@ -141,8 +141,14 @@ def main():
                 if digest(archive.read(f'jars/{role}/{path.name}')) != inventory[role]['sha256']:
                     raise ValueError(f'Artifact changed while packaging: {path.name}')
         manifest = directory / 'SHA256SUMS'
-        manifest.write_text(''.join(f'{digest(path.read_bytes())}  {path.name}\n' for path in (source_zip, binary, inventory_path)), encoding='utf-8')
-        for path in (source_zip, binary, inventory_path, manifest):
+        standalone_paper = directory / inputs['paper'].name
+        paper_content = inputs['paper'].read_bytes()
+        if digest(paper_content) != inventory['paper']['sha256']:
+            raise ValueError('Paper JAR changed while packaging')
+        standalone_paper.write_bytes(paper_content)
+        artifacts = (source_zip, binary, inventory_path, standalone_paper)
+        manifest.write_text(''.join(f'{digest(path.read_bytes())}  {path.name}\n' for path in artifacts), encoding='utf-8')
+        for path in (*artifacts, manifest):
             path.replace(out / path.name)
     print(f'{version} {revision} {len(inputs)} verified JARs in {out}')
     return 0

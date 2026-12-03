@@ -6,6 +6,21 @@ The server creates `plugins/ExpertBridge/config.yml`. Set `identity.network-id` 
 
 `client.minimum-version` and `client.recommended-version` configure compatibility notices. `client.missing-client-policy` controls what happens when the connection has no Bridge client. The default `WARN_AND_FALLBACK` permits ordinary gameplay.
 
+## Server plugin updates
+
+Bridge checks the official GitHub Releases at startup and every six hours. It offers only published stable versions newer than the running plugin. The console logs an available update and operators get a clickable release link when they join. Operators and the console can also use `/expertbridge update check` and `/expertbridge update install`. To install manually, download the Paper JAR from the link and put it in the server's plugin update folder before restarting.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `updates.enabled` | `true` | Check GitHub for server updates |
+| `updates.auto-install` | `false` | Download and stage the verified server JAR for a normal restart |
+| `updates.notify-operators` | `true` | Send availability and restart notices to operators on join |
+| `updates.announce-installed` | `true` | Send players the matching client release after a server upgrade |
+
+The updater needs a standalone Paper JAR with GitHub's SHA-256 digest and a compatible plugin API version. If staging is unavailable, the release page is still available for manual installation. A private release repository requires `EXPERTBRIDGE_GITHUB_TOKEN` in the server process environment with read access to repository contents. Players need their own GitHub access to open private release links.
+
+## Resources and transport
+
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `resources.startup-idle-ms` | `60000` | Ends an initial wait after progress stops |

@@ -10,4 +10,6 @@ The packager writes a source ZIP from committed Git data and a binary ZIP with p
 
 Before announcing a version, verify the checksums and installation or rollback in a new profile. Record the version and hashes for each game run. Keep workspace state and lab recordings out of distribution archives.
 
+For a stable release, use the tag `v<X.Y.Z>` and upload the standalone `expertbridge-paper-<X.Y.Z>.jar` alongside the binary archive, source archive, inventory and checksums. The updater uses the standalone asset from the published release and checks the SHA-256 reported by GitHub.
+
 The current candidate is a development build. See [compatibility](COMPATIBILITY.md) and [third-party notices](NOTICES.md).

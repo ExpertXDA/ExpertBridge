@@ -1,5 +1,6 @@
 repositories { maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' } }
 dependencies { implementation project(':core'); compileOnly files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
+dependencies { testImplementation files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
 configurations { physicsRuntime }
 dependencies { physicsRuntime 'com.dylibso.chicory:runtime:1.7.5' }
 base { archivesName='expertbridge-paper' }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-dev.41
+
+- Check GitHub for stable Paper/Leaf updates, notify operators and optionally stage verified server JARs for the next restart.
+- Include a standalone Paper JAR with the release assets and show the matching client release after a server upgrade.
+
 ## 3.0.0-dev.40
 
 - Apply the per-viewer physics object limit when releasing queued spawn checkpoints to the transport.

@@ -33,6 +33,7 @@ public final class BridgePlugin extends JavaPlugin
     private PaperBridgeRuntime runtime;
     private PaperClientMessages messages;
     private PaperBridgeCommands commands;
+    private PaperBridgeUpdates updates;
     private Subscription startupPack;
 
     @Override
@@ -42,7 +43,8 @@ public final class BridgePlugin extends JavaPlugin
         var api = runtime.api();
         messages = new PaperClientMessages(this, api.clients());
         api.clients().onSession(messages::sessionChanged);
-        commands = new PaperBridgeCommands(this, api.clients(), messages, runtime.animations(), api.visuals());
+        updates = new PaperBridgeUpdates(this);
+        commands = new PaperBridgeCommands(this, api.clients(), messages, runtime.animations(), api.visuals(), updates);
 
         var messenger = getServer().getMessenger();
         messenger.registerIncomingPluginChannel(this, InternalWire.CHANNEL, this);
@@ -60,15 +62,22 @@ public final class BridgePlugin extends JavaPlugin
         command.setTabCompleter(this);
         getServer().getScheduler().runTaskTimer(this, runtime::tick, 1, 1);
         for (var player : Bukkit.getOnlinePlayers()) runtime.connect(player.getUniqueId());
+        updates.start();
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void join(PlayerJoinEvent e) {
         var player = e.getPlayer();
         var id = player.getUniqueId();
-        if (runtime.isOwnerThread()) runtime.connect(id);
+        if (runtime.isOwnerThread()) {
+            runtime.connect(id);
+            updates.join(player);
+        }
         else getServer().getScheduler().runTask(this, () -> {
-            if (Bukkit.getPlayer(id) == player) runtime.connect(id);
+            if (Bukkit.getPlayer(id) == player) {
+                runtime.connect(id);
+                updates.join(player);
+            }
         });
     }
 
@@ -139,6 +148,7 @@ public final class BridgePlugin extends JavaPlugin
 
     @Override
     public void onDisable() {
+        if (updates != null) updates.close();
         // Paper/Leaf invokes plugin shutdown from ServerShutdownThread. Do not call Bridge or
         // Animation APIs there: both own mutable state on the primary server thread, which has
         // already stopped. Regular plugin disables still run the complete cleanup below.

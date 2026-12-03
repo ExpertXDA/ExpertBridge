@@ -25,22 +25,26 @@ final class PaperBridgeCommands implements CommandExecutor {
     private final PaperClientMessages messages;
     private final ServerAnimations animations;
     private final Visuals visuals;
+    private final PaperBridgeUpdates updates;
 
     PaperBridgeCommands(
             BridgePlugin plugin,
             BridgeClients clients,
             PaperClientMessages messages,
             ServerAnimations animations,
-            Visuals visuals) {
+            Visuals visuals,
+            PaperBridgeUpdates updates) {
         this.plugin = plugin;
         this.clients = clients;
         this.messages = messages;
         this.animations = animations;
         this.visuals = visuals;
+        this.updates = updates;
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length >= 1 && args[0].equalsIgnoreCase("update")) return updates.command(sender, args);
         if (args.length >= 1 && args[0].equalsIgnoreCase("resources"))
             return resourceCommand(sender, args);
         if (args.length == 1 && args[0].equalsIgnoreCase("physics")) {
@@ -201,11 +205,16 @@ final class PaperBridgeCommands implements CommandExecutor {
     static List<String> suggestions(CommandSender sender, String[] args,
                                     java.util.Collection<? extends Player> online) {
         if (args.length == 1) {
+            var prefix = args[0].toLowerCase(Locale.ROOT);
             var choices = sender.hasPermission("expertbridge.admin.status")
                     ? List.of("status", "download", "animation", "resources", "physics")
                     : List.of("status", "download");
-            return choices.stream().filter(v -> v.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
+            var result = new java.util.ArrayList<>(choices.stream().filter(v -> v.startsWith(prefix)).toList());
+            if (sender.hasPermission(PaperBridgeUpdates.PERMISSION) && "update".startsWith(prefix)) result.add("update");
+            return result;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("update") && sender.hasPermission(PaperBridgeUpdates.PERMISSION))
+            return List.of("check", "install").stream().filter(v -> v.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
         if (args.length == 2 && (args[0].equalsIgnoreCase("resources") || args[0].equalsIgnoreCase("status"))
                 && sender.hasPermission("expertbridge.admin.status")) {
             String prefix = args[1].toLowerCase(Locale.ROOT);

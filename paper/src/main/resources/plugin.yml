@@ -6,10 +6,13 @@ author: ExpertX_DA
 commands:
   expertbridge:
     description: ExpertBridge status and download links
-    usage: /expertbridge <status|download|animation|resources>
+    usage: /expertbridge <status|download|animation|resources|physics|update>
 
 
 permissions:
   expertbridge.admin.status:
     description: View client status, animation diagnostics and resource delivery diagnostics
+    default: op
+  expertbridge.admin.update:
+    description: Check for stable releases and stage an ExpertBridge server update
     default: op
