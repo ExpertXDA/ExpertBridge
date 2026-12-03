@@ -97,6 +97,15 @@ final class ClientMultimedia {
 
     private record Heard(Lane lane, MultimediaClientLink.Output output) { }
     private record Listener(double x, double z, double rightX, double rightZ) { }
+    private record Volumes(float speech, float music, float effects) {
+        float forCategory(dev.expertbridge.api.Multimedia.Category category) {
+            return switch (category) {
+                case SPEECH -> speech;
+                case MUSIC -> music;
+                case EFFECT, PRESENTATION -> effects;
+            };
+        }
+    }
     private static final AtomicReference<Listener> LISTENER = new AtomicReference<>(new Listener(0, 0, 1, 0));
 
     private static final class Ear {
@@ -104,11 +113,11 @@ final class ClientMultimedia {
         final Thread worker;
         final String device;
         volatile boolean running = true;
-        volatile float volume;
+        volatile Volumes volumes;
 
-        Ear(String device, float volume) {
+        Ear(String device, Volumes volumes) {
             this.device = device;
-            this.volume = volume;
+            this.volumes = volumes;
             worker = Thread.ofPlatform().daemon().name("ExpertBridge audio playback").unstarted(this::play);
         }
 
@@ -129,16 +138,17 @@ final class ClientMultimedia {
                         if (first == null) continue;
                         var mix = new int[640];
                         var sources = new java.util.HashSet<UUID>();
-                        add(first, mix, sources);
+                        var currentVolumes = volumes;
+                        add(first, mix, sources, currentVolumes);
                         Heard next;
                         while ((next = queue.peekFirst()) != null && !sources.contains(next.output().source())) {
                             var heard = queue.pollFirst();
-                            if (heard != null) add(heard, mix, sources);
+                            if (heard != null) add(heard, mix, sources, currentVolumes);
                         }
                         var samples = new short[640];
                         for (int i = 0; i < mix.length; i++)
                             samples[i] = (short) Math.clamp(mix[i], Short.MIN_VALUE, Short.MAX_VALUE);
-                        if (running && listen) line.submit(samples, volume);
+                        if (running && listen) line.submit(samples);
                         first = null;
                     }
                 }
@@ -151,11 +161,11 @@ final class ClientMultimedia {
             }
         }
 
-        private static void add(Heard heard, int[] mix, java.util.Set<UUID> sources) {
+        private static void add(Heard heard, int[] mix, java.util.Set<UUID> sources, Volumes volumes) {
             if (!heard.lane().alive || !heard.lane().link.access(heard.output().channel()).receive()) return;
             var output = heard.output();
             sources.add(output.source());
-            float left = output.gain(), right = left;
+            float left = output.gain() * volumes.forCategory(output.category()), right = left;
             var position = output.position();
             if (position != null) {
                 var listener = LISTENER.get();
@@ -246,6 +256,12 @@ final class ClientMultimedia {
 
     static void tick(Minecraft client) {
         if (epoch == 0) return;
+        if (LANES.isEmpty()) {
+            if (ears != null) stopPlayback();
+            if (ClientMultimediaVideo.sharing() || ClientMultimediaVideo.videoWidth() != 0)
+                ClientMultimediaVideo.tick(client, null);
+            return;
+        }
         if (client.player != null) {
             double yaw = Math.toRadians(client.player.getYRot());
             LISTENER.set(new Listener(client.player.getX(), client.player.getZ(), -Math.cos(yaw), -Math.sin(yaw)));
@@ -263,18 +279,20 @@ final class ClientMultimedia {
         }
         keyDown = pressed;
         String device = client.options.soundDevice().get();
-        float volume = client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.PLAYERS);
+        var volumes = new Volumes(client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.VOICE),
+                client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.RECORDS),
+                client.options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.BLOCKS));
         var playback = ears;
         if (playback != null && (!playback.device.equals(device) || audio == null || !listen)) stopPlayback();
         if (listen && audio != null && audio.link.connected() && !audio.link.channels().isEmpty()
                 && ears == null && audioError == null) {
-            var started = new Ear(device, volume);
+            var started = new Ear(device, volumes);
             ears = started;
             started.worker.start();
         }
         playback = ears;
         if (playback != null) {
-            playback.volume = volume;
+            playback.volumes = volumes;
             if (!playback.running) ears = null;
         }
         ClientMultimediaVideo.tick(client, LANES.get(Medium.VIDEO) == null ? null : LANES.get(Medium.VIDEO).link);

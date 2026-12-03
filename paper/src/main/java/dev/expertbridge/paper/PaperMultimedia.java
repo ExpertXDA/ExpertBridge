@@ -260,6 +260,7 @@ final class PaperMultimedia implements AutoCloseable {
         }
         for (var error : attachmentErrors.entrySet()) status.add(error.getKey() + "=" + error.getValue());
         for (var adapter : external.values()) status.add(adapter.provider() + " (" + adapter.transportStatus() + ")");
+        status.add(router.audioDiagnostics());
         return status.toString();
     }
 

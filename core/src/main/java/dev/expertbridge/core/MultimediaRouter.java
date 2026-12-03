@@ -41,6 +41,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private final Map<UUID, Set<Medium>> availableNative = new HashMap<>();
     private java.util.function.Function<UUID, Set<Provider>> externalAvailable = ignored -> Set.of();
     private final EnumMap<Medium, Integer> demand = new EnumMap<>(Medium.class);
+    private final EnumMap<Provider, Long> audioIngress = new EnumMap<>(Provider.class);
+    private final EnumMap<Provider, Long> audioEgress = new EnumMap<>(Provider.class);
     private final Consumer<Medium> demandChanged;
     private final Consumer<RuntimeException> observerError;
     private final LongSupplier now;
@@ -136,6 +138,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     }
 
     public synchronized int demand(Medium medium) { return demand.getOrDefault(medium, 0); }
+    public synchronized String audioDiagnostics() { return "audio publisher frames=" + audioIngress + ", queued audio frames=" + audioEgress; }
 
     public synchronized Set<UUID> viewers(Medium medium) {
         var result = new HashSet<UUID>();
@@ -207,6 +210,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                     || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
                     || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
             if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
+            if (medium == Medium.AUDIO) audioIngress.merge(endpoint.provider(), 1L, Long::sum);
             publication = new Publication(player, player, frame);
             channel.deliver(publication, positions.get(player));
             listeners = shareWithPlugin ? List.copyOf(channel.listeners) : List.of();
@@ -357,8 +361,11 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 var endpoint = state.endpoints.get(policy.format().medium());
                 if (endpoint == null) continue;
                 float gain = gain(position, positions.get(id));
-                if (gain > 0) endpoint.offer(new Delivery(this.id, publication, policy.category(), gain,
-                        policy.routing() == Routing.SPATIAL ? position : null, revision));
+                if (gain > 0) {
+                    if (policy.format().medium() == Medium.AUDIO) audioEgress.merge(endpoint.provider(), 1L, Long::sum);
+                    endpoint.offer(new Delivery(this.id, publication, policy.category(), gain,
+                            policy.routing() == Routing.SPATIAL ? position : null, revision));
+                }
             }
         }
 

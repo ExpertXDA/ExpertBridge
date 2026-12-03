@@ -39,14 +39,13 @@ final class MultimediaPlayback implements AutoCloseable {
         }
     }
 
-    void submit(short[] audio, float volume) throws InterruptedException {
+    void submit(short[] audio) throws InterruptedException {
         while (free.isEmpty()) {
             reap();
             if (free.isEmpty()) Thread.sleep(2);
         }
         int buffer = free.removeFirst();
         alBufferData(buffer, AL_FORMAT_STEREO16, audio, 16_000);
-        alSourcef(source, AL_GAIN, volume);
         alSourceQueueBuffers(source, buffer);
         if (alGetSourcei(source, AL_SOURCE_STATE) != AL_PLAYING) alSourcePlay(source);
         if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL media buffer failed");

@@ -47,7 +47,11 @@ final class PlasmoWire {
             out.writeInt(1_200);
             out.writeBoolean(true);
             out.writeUTF("opus");
-            out.writeInt(0);
+            out.writeInt(2);
+            out.writeUTF("mode");
+            out.writeUTF("VOIP");
+            out.writeUTF("bitrate");
+            out.writeUTF("32000");
             out.writeBoolean(true);
             out.writeUTF(CIPHER);
             out.writeInt(key.length);
