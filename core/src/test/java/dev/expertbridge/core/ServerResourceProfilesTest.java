@@ -89,7 +89,6 @@ class ServerResourceProfilesTest {
         visuals.catalogReady(viewer, new Wire.ResourceCatalog(13, "test", archive.hash(), 1));
 
         owner.prepare(viewer, second);
-        profiles.tick();
         owner.release(viewer, PROFILE);
         assertTrue(visuals.resourceReady(viewer, "test", archive.hash()));
         assertTrue(visuals.installPreparedResourceBundle(viewer, "test", archive));
@@ -97,6 +96,25 @@ class ServerResourceProfilesTest {
         visuals.tick();
         assertTrue(visuals.resourceReady(viewer, "test", archive.hash()));
         assertFalse(operations.stream().anyMatch(VisualWire.ResourceRelease.class::isInstance));
+    }
+
+    @Test void replacingAProfileKeepsTheSameReadyArchiveWithoutAnotherTransfer() {
+        var archive = PreparedResourceBundle.prepare(new byte[]{1, 2, 3});
+        var entries = List.of(entry(BUNDLE, new Bundle("test", archive), true));
+        owner.publish(new Profile(PROFILE, 1, entries));
+        visuals.negotiate(viewer, 13, Visuals.VERSION);
+        owner.prepare(viewer, PROFILE);
+        profiles.tick();
+        visuals.tick();
+        operations.clear();
+        visuals.resourceReady(viewer, 13, "test", archive.hash(), true);
+        visuals.catalogReady(viewer, new Wire.ResourceCatalog(13, "test", archive.hash(), 1));
+        owner.publish(new Profile(PROFILE, 2, entries));
+        profiles.tick();
+        visuals.tick();
+        assertEquals(Stage.READY, owner.status(viewer, PROFILE).stage());
+        assertTrue(operations.stream().noneMatch(operation -> operation instanceof VisualWire.ResourceRelease
+                || operation instanceof VisualWire.ResourceChunk || operation instanceof VisualWire.ResourceReference));
     }
 
     @Test void revisionEpochAndOwnerAreValidatedIndependently() {

@@ -103,10 +103,15 @@ final class ServerResourceProfiles implements ResourceProfiles {
             Compiled compiled = compile(profile, namespace);
             admitArchives(previous, compiled);
             profiles.put(profile.id(), compiled);
-            var viewers = work.keySet().stream().filter(key -> key.owner() == this && key.profile().equals(profile.id()))
-                    .map(Key::viewer).toList();
-            discard(key -> key.owner() == this && key.profile().equals(profile.id()));
-            for (UUID viewer : viewers) prepare(viewer, profile.id());
+            var replacing = work.values().stream()
+                    .filter(current -> current.key.owner() == this && current.key.profile().equals(profile.id()))
+                    .toList();
+            for (var current : replacing) {
+                UUID viewer = current.key.viewer();
+                var session = sessions.apply(viewer);
+                if (session != null && session.active()) start(current.key, compiled, session);
+                retire(current);
+            }
         }
 
         @Override public Status prepare(UUID viewer, ActionId profile) {
@@ -121,9 +126,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
                 if (preparing == null && work.size() >= MAX_PENDING)
                     return statusOf(this, profile, current, session, Stage.FALLBACK, Map.of());
                 if (preparing != null) retire(preparing);
-                preparing = new Work(key, current, session, now.getAsLong());
-                work.put(key, preparing);
-                pending.addLast(preparing);
+                preparing = start(key, current, session);
             }
             return inspect(preparing);
         }
@@ -334,10 +337,8 @@ final class ServerResourceProfiles implements ResourceProfiles {
                 if (state.stage() == Stage.READY && !current.announced) {
                     for (Entry entry : current.profile.preparation()) {
                         if (entry.artifact() instanceof VisualAsset asset) pin(current, asset);
-                        if (entry.artifact() instanceof Bundle bundle)
-                            visuals.claimExistingProfileBundle(current.key.viewer(), current.session.epoch(),
-                                    bundle.namespace(), bundle.archive().hash(), current);
                     }
+                    retainCurrentBundles(current);
                     current.announced = true;
                     var event = new CatalogReady(current.key.viewer(), state.profile(), state.revision(),
                             state.ownerGeneration(), state.epoch(), state.backend());
@@ -532,6 +533,21 @@ final class ServerResourceProfiles implements ResourceProfiles {
     private void discard(java.util.function.Predicate<Key> filter) {
         for (var current : List.copyOf(work.values()))
             if (filter.test(current.key)) retire(current);
+    }
+
+    private Work start(Key key, Compiled profile, Session session) {
+        var next = new Work(key, profile, session, now.getAsLong());
+        work.put(key, next);
+        pending.addLast(next);
+        retainCurrentBundles(next);
+        return next;
+    }
+
+    private void retainCurrentBundles(Work work) {
+        for (Entry entry : work.profile.preparation())
+            if (entry.artifact() instanceof Bundle bundle)
+                visuals.claimExistingProfileBundle(work.key.viewer(), work.session.epoch(),
+                        bundle.namespace(), bundle.archive().hash(), work);
     }
 
     private void retire(Work work) {
