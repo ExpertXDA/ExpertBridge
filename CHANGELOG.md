@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0
+
+- Coordinates server resource catalogs and game reloads with the bundled standalone ERP 1.2.1 runtime on Fabric.
+- Adds a metered physics ABI, server authority, client prediction and reconciliation, and extension SDK examples.
+- Includes chat presentation, local drafts, media and attachments, configurable controls, and loader-specific JAR downloads.
+- Checks GitHub for stable Paper/Leaf updates and can stage verified updates for the next restart.
+- Integrates Daybreak fixes for client resource isolation, input and media budgets, Wasm admission, relay accounting and secret file protection.
+
 ## 3.0.0-dev.42
 
 - Show direct client JAR downloads in Paper/Leaf chat and highlight the loader reported by the player.

@@ -12,4 +12,4 @@ Before announcing a version, verify the checksums and installation or rollback i
 
 For a stable release, use the tag `v<X.Y.Z>` and upload all standalone JARs written by the packager alongside the archives, inventory and checksums. This includes `expertbridge-paper-<X.Y.Z>.jar` and `expertbridge-<X.Y.Z>-<loader>.jar` for Fabric, NeoForge and Forge. The updater checks the server asset SHA-256 reported by GitHub. Client chat links use the standalone loader JARs. If you publish client downloads in a separate public repository, use the same tag and asset names there.
 
-The current candidate is a development build. See [compatibility](COMPATIBILITY.md) and [third-party notices](NOTICES.md).
+See [compatibility](COMPATIBILITY.md) and [third-party notices](NOTICES.md) before publishing.
