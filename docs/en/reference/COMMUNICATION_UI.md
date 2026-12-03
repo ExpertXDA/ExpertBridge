@@ -26,3 +26,9 @@ Use `ClientNotices.Owner.entry` when `ClientNotices.supportsChatEntries` is true
 `UiPresentation` can add `GlassMaterial` and a local `UiTransition`. The glass presentation can use Minecraft's existing background blur. Client preferences control glass, reduced motion and automatic image animation. All these capabilities require UI schema 33. Check the negotiated document catalog and the notice service capability before surfacing controls.
 
 The [Paper SDK example](../../../examples/ui-example/src/main/java/dev/expertbridge/uiexample/ChatUiExample.java) demonstrates `/bridgedraft` and `/bridgecomposer`.
+
+## Borderless windows and conversation bubbles
+
+A window can opt into a compact title bar and flat actions with `bridge.window/flat/1` in its root tooltip. A measured list can opt into message bubbles with `bridge.measured/bubbles/1:` followed by one digit per row in its tooltip. Use `0` for left-aligned incoming messages and `1` for right-aligned outgoing messages. The row text can contain a caption on the first line and the message below it. An incorrect row map uses the standard measured-list layout.
+
+These are optional presentation hints on schema 33. The server continues to send the same measured list, media leases and actions. Earlier clients use their standard window and list layout. Set the digits from the viewer and message author recorded on the server.

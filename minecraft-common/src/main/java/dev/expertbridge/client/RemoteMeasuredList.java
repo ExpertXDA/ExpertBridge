@@ -1,6 +1,7 @@
 package dev.expertbridge.client;
 
 import dev.expertbridge.api.MeasuredList;
+import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -20,7 +21,10 @@ import java.util.function.Predicate;
 import static org.lwjgl.glfw.GLFW.*;
 
 final class RemoteMeasuredList extends AbstractWidget {
-    private static final int MENU_ROW = 17;
+    private static final int MENU_ROW = 15;
+    private static final String BUBBLE_PREFIX = "bridge.measured/bubbles/1:";
+    private static final int GUTTER = 6;
+    private static final int BUBBLE_PADDING = 7;
 
     static final class State {
         long generation = -1;
@@ -31,30 +35,41 @@ final class RemoteMeasuredList extends AbstractWidget {
         long lastSent = -1000;
     }
 
-    private record Row(MeasuredList.Row value, int top, int height, List<FormattedCharSequence> lines) {}
+    private record Row(MeasuredList.Row value, int top, int height, List<FormattedCharSequence> lines,
+                       String caption, int bubbleWidth, boolean outgoing) {}
     private record InlineMedia(RemoteMediaView.Resource resource, RemoteMediaView widget) {}
 
     private final Font font;
     private final State state;
     private final Predicate<String> send;
     private MeasuredList list;
+    private String bubbleSides = "";
+    private boolean bubbles;
+    private UiPresentation.Theme theme = UiPresentation.DEFAULT;
     private List<Row> rows = List.of();
     private final java.util.Map<String, InlineMedia> media = new HashMap<>();
     private int scroll, totalHeight;
     private Row menu;
-    private int menuX, menuY, menuWidth, menuIndex;
+    private int menuX, menuY, menuWidth, menuIndex, menuRows, menuStart;
 
     RemoteMeasuredList(Font font, int x, int y, int width, int height, String title,
-                       MeasuredList list, State state, Predicate<String> send) {
+                       MeasuredList list, String presentation, State state, Predicate<String> send) {
         super(x, y, width, height, Component.literal(title));
         this.font = font;
         this.state = state;
         this.send = send;
-        update(list);
+        update(list, presentation);
     }
 
-    void update(MeasuredList value) {
-        if (value.equals(list)) return;
+    void theme(UiPresentation.Theme theme) { this.theme = theme; }
+
+    void update(MeasuredList value, String presentation) {
+        String sides = presentation.startsWith(BUBBLE_PREFIX) ? presentation.substring(BUBBLE_PREFIX.length()) : "";
+        boolean nextBubbles = presentation.startsWith(BUBBLE_PREFIX)
+                && sides.length() == value.rows().size() && sides.chars().allMatch(c -> c == '0' || c == '1');
+        if (value.equals(list) && nextBubbles == bubbles && sides.equals(bubbleSides)) return;
+        bubbles = nextBubbles;
+        bubbleSides = sides;
         if (state.generation != value.generation()) {
             state.generation = value.generation();
             state.anchor = state.lastRange = state.lastPage = "";
@@ -65,16 +80,12 @@ final class RemoteMeasuredList extends AbstractWidget {
         list = value;
         menu = null;
         totalHeight = 0;
-        var oldRows = new HashMap<String, Row>();
-        for (var old : rows) oldRows.put(old.value().key(), old);
         var measured = new ArrayList<Row>(value.rows().size());
-        for (var row : value.rows()) {
-            var old = oldRows.get(row.key());
-            var lines = old != null && old.value().text().equals(row.text()) ? old.lines()
-                    : font.split(Component.literal(row.text()), Math.max(12, width - 18));
-            int height = Math.max(value.estimatedHeight(), lines.size() * font.lineHeight + 10 + mediaHeight(row));
-            measured.add(new Row(row, totalHeight, height, lines));
-            totalHeight += height;
+        for (int i = 0; i < value.rows().size(); i++) {
+            var row = value.rows().get(i);
+            Row placed = bubbles ? measureBubble(row, bubbleSides.charAt(i) == '1') : measurePlain(row, value.estimatedHeight());
+            measured.add(placed);
+            totalHeight += placed.height();
         }
         rows = List.copyOf(measured);
         var anchor = rows.stream().filter(row -> row.value().key().equals(state.anchor)).findFirst();
@@ -94,11 +105,38 @@ final class RemoteMeasuredList extends AbstractWidget {
         retainMedia(allowed);
     }
 
-    private int mediaHeight(MeasuredList.Row row) {
+    private Row measurePlain(MeasuredList.Row row, int estimatedHeight) {
+        var lines = font.split(Component.literal(row.text()), Math.max(12, width - 18));
+        int height = Math.max(estimatedHeight, lines.size() * font.lineHeight + 10 + mediaHeight(row, mediaWidth()));
+        return new Row(row, totalHeight, height, lines, "", width, false);
+    }
+
+    private Row measureBubble(MeasuredList.Row row, boolean outgoing) {
+        int lineLimit = Math.max(1, maxBubbleWidth() - 2 * BUBBLE_PADDING);
+        int newline = row.text().indexOf('\n');
+        String caption = newline < 0 ? "" : font.plainSubstrByWidth(row.text().substring(0, newline), lineLimit);
+        String body = newline < 0 ? row.text() : row.text().substring(newline + 1);
+        var lines = font.split(Component.literal(body), lineLimit);
+        int textWidth = lines.stream().mapToInt(font::width).max().orElse(0);
+        int contents = Math.max(textWidth, font.width(caption));
+        if (row.media() != null) contents = Math.max(contents, mediaWidth());
+        int bubbleWidth = Math.clamp(contents + 2 * BUBBLE_PADDING, Math.min(42, maxBubbleWidth()), maxBubbleWidth());
+        int height = 13 + lines.size() * font.lineHeight + (caption.isEmpty() ? 0 : font.lineHeight + 1)
+                + mediaHeight(row, mediaWidth());
+        return new Row(row, totalHeight, height, lines, caption, bubbleWidth, outgoing);
+    }
+
+    private int maxBubbleWidth() { return Math.min(width - 2 * GUTTER, Math.max(26, width * 68 / 100)); }
+
+    private int mediaWidth() { return Math.min(120, bubbles ? maxBubbleWidth() - 2 * BUBBLE_PADDING : width - 14); }
+
+    private static int mediaHeight(MeasuredList.Row row, int previewWidth) {
         if (row.media() == null) return 0;
         var ref = row.media().content();
-        return Math.clamp((int) ((long) Math.min(120, width - 14) * ref.height() / ref.width()), 30, 76) + 4;
+        return Math.clamp((int) ((long) previewWidth * ref.height() / ref.width()), 30, 76) + 4;
     }
+
+    private int topPadding() { return bubbles ? Math.max(0, height - totalHeight) : 0; }
 
     private void retainMedia(java.util.Set<String> visible) {
         media.entrySet().removeIf(entry -> {
@@ -125,6 +163,10 @@ final class RemoteMeasuredList extends AbstractWidget {
 
     boolean scroll(double x, double y, double delta) {
         if (!active || delta == 0 || !isMouseOver(x, y)) return false;
+        if (menu != null && x >= menuX && x < menuX + menuWidth && y >= menuY && y < menuY + menuRows * MENU_ROW) {
+            menuStart = Math.clamp(menuStart + (delta > 0 ? -1 : 1), 0, menu.value().menu().items().size() - menuRows);
+            return true;
+        }
         move(delta > 0 ? -30 : 30);
         return true;
     }
@@ -170,7 +212,7 @@ final class RemoteMeasuredList extends AbstractWidget {
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
         if (!active || !isMouseOver(event.x(), event.y())) return false;
         if (event.button() == 1) {
-            openMenu(rowAt(scroll + (int) event.y() - getY()), (int) event.x(), (int) event.y());
+            openMenu(rowAt(scroll + (int) event.y() - getY() - topPadding()), (int) event.x(), (int) event.y());
             return true;
         }
         if (event.button() != 0) return false;
@@ -179,21 +221,22 @@ final class RemoteMeasuredList extends AbstractWidget {
         }
         if (menu != null && event.x() >= menuX && event.x() < menuX + menuWidth && event.y() >= menuY) {
             int index = ((int) event.y() - menuY) / MENU_ROW;
-            if (index < menu.value().menu().items().size()) return select(index);
+            if (index < menuRows) return select(menuStart + index);
         }
         menu = null;
         return true;
     }
 
     private void openMenu(Row row, int x, int y) {
-        if (row == null || row.value().menu().items().isEmpty() || width < 24
-                || height < row.value().menu().items().size() * MENU_ROW) return;
+        if (row == null || row.value().menu().items().isEmpty() || width < 24 || height < MENU_ROW) return;
         menu = row;
         menuWidth = Math.min(width, Math.max(24, row.value().menu().items().stream()
                 .mapToInt(item -> font.width(item.label()) + 10).max().orElse(24)));
         menuX = Math.clamp(x, getX(), getX() + width - menuWidth);
-        menuY = Math.clamp(y, getY(), getY() + height - row.value().menu().items().size() * MENU_ROW);
+        menuRows = Math.min(row.value().menu().items().size(), height / MENU_ROW);
+        menuY = Math.clamp(y, getY(), getY() + height - menuRows * MENU_ROW);
         menuIndex = 0;
+        menuStart = 0;
     }
 
     private boolean select(int index) {
@@ -214,8 +257,8 @@ final class RemoteMeasuredList extends AbstractWidget {
         if (menu != null) {
             switch (key) {
                 case GLFW_KEY_ESCAPE -> menu = null;
-                case GLFW_KEY_UP -> menuIndex = Math.floorMod(menuIndex - 1, menu.value().menu().items().size());
-                case GLFW_KEY_DOWN -> menuIndex = (menuIndex + 1) % menu.value().menu().items().size();
+                case GLFW_KEY_UP -> moveMenu(-1);
+                case GLFW_KEY_DOWN -> moveMenu(1);
                 case GLFW_KEY_ENTER, GLFW_KEY_SPACE -> { return select(menuIndex); }
                 default -> { return false; }
             }
@@ -234,48 +277,87 @@ final class RemoteMeasuredList extends AbstractWidget {
         return true;
     }
 
+    private void moveMenu(int direction) {
+        menuIndex = Math.floorMod(menuIndex + direction, menu.value().menu().items().size());
+        menuStart = Math.clamp(menuStart, Math.max(0, menuIndex - menuRows + 1), menuIndex);
+    }
+
     @Override protected void renderWidget(GuiGraphics graphics, int mx, int my, float delta) {
         int x = getX(), y = getY();
         graphics.enableScissor(x, y, x + width, y + height);
-        graphics.fill(x, y, x + width, y + height, 0xdd151821);
+        boolean light = (theme.text() & 255) < 128;
+        int textColor = bubbles ? theme.text() : 0xffeeeeff;
+        graphics.fill(x, y, x + width, y + height, bubbles ? (light ? 0xffe6edf5 : 0xff121e2d) : 0xdd151821);
         var visibleMedia = new HashSet<String>();
         for (var row : rows) {
-            int top = y + row.top() - scroll;
+            int top = y + topPadding() + row.top() - scroll;
             if (top + row.height() <= y) continue;
             if (top >= y + height) break;
-            graphics.fill(x + 2, top + row.height() - 1, x + width - 2, top + row.height(), 0xff353947);
+            int textX = x + 7;
             int lineY = top + 5;
+            if (bubbles) {
+                int bubbleX = row.outgoing() ? x + width - GUTTER - row.bubbleWidth() : x + GUTTER;
+                int bubbleColor = row.outgoing() ? (light ? 0xffc9e6f4 : 0xff294c64) : (light ? 0xfff6f9fd : 0xff23364b);
+                fillBubble(graphics, bubbleX, top + 1, row.bubbleWidth(), row.height() - 4, bubbleColor);
+                textX = bubbleX + BUBBLE_PADDING;
+                if (!row.caption().isEmpty()) {
+                    graphics.drawString(font, row.caption(), textX, lineY, theme.muted(), false);
+                    lineY += font.lineHeight + 1;
+                }
+            } else {
+                graphics.fill(x + 2, top + row.height() - 1, x + width - 2, top + row.height(), 0xff353947);
+            }
             for (var line : row.lines()) {
                 if (lineY + font.lineHeight > y && lineY < y + height)
-                    graphics.drawString(font, line, x + 7, lineY, 0xffeeeeff, false);
+                    graphics.drawString(font, line, textX, lineY, textColor, false);
                 lineY += font.lineHeight;
             }
-            int mediaHeight = mediaHeight(row.value()) - 4;
-            if (mediaHeight > 0 && lineY + mediaHeight > y && lineY < y + height && visibleMedia.size() < 3) {
-                String key = row.value().key();
-                visibleMedia.add(key);
-                int mediaY = lineY;
-                var inline = media.computeIfAbsent(key, ignored -> {
-                    var resource = new RemoteMediaView.Resource();
-                    return new InlineMedia(resource, new RemoteMediaView(font, x + 7, mediaY,
-                            Math.min(120, width - 14), mediaHeight, row.value().media(), resource));
-                });
-                inline.widget().setY(mediaY);
-                inline.widget().render(graphics, mx, my, delta);
-            }
+            renderInline(graphics, row, textX, lineY, y, mx, my, delta, visibleMedia);
         }
         retainMedia(visibleMedia);
-        if (menu != null) {
-            var items = menu.value().menu().items();
-            for (int i = 0; i < items.size(); i++) {
-                int top = menuY + i * MENU_ROW;
-                boolean hot = i == menuIndex || mx >= menuX && mx < menuX + menuWidth && my >= top && my < top + MENU_ROW;
-                graphics.fill(menuX, top, menuX + menuWidth, top + MENU_ROW, hot ? 0xff404759 : 0xff252936);
-                graphics.drawString(font, font.plainSubstrByWidth(items.get(i).label(), menuWidth - 10),
-                        menuX + 5, top + 4, items.get(i).enabled() ? 0xffeeeeff : 0xffbbbbbb, false);
-            }
-        }
+        if (menu != null) renderMenu(graphics, mx, my);
         graphics.disableScissor();
+    }
+
+    private static void fillBubble(GuiGraphics g, int x, int y, int width, int height, int color) {
+        g.fill(x + 4, y, x + width - 4, y + 1, color);
+        g.fill(x + 2, y + 1, x + width - 2, y + 3, color);
+        g.fill(x, y + 3, x + width, y + height - 3, color);
+        g.fill(x + 2, y + height - 3, x + width - 2, y + height - 1, color);
+        g.fill(x + 4, y + height - 1, x + width - 4, y + height, color);
+    }
+
+    private void renderInline(GuiGraphics graphics, Row row, int x, int y, int viewTop, int mx, int my, float delta,
+                              java.util.Set<String> visible) {
+        int previewWidth = mediaWidth();
+        int previewHeight = mediaHeight(row.value(), previewWidth) - 4;
+        if (previewHeight <= 0 || y + previewHeight <= viewTop || y >= viewTop + height || visible.size() >= 3) return;
+        String key = row.value().key();
+        visible.add(key);
+        var inline = media.computeIfAbsent(key, ignored -> {
+            var resource = new RemoteMediaView.Resource();
+            return new InlineMedia(resource, new RemoteMediaView(font, x, y, previewWidth, previewHeight, row.value().media(), resource));
+        });
+        inline.widget().setX(x);
+        inline.widget().setY(y);
+        inline.widget().render(graphics, mx, my, delta);
+    }
+
+    private void renderMenu(GuiGraphics graphics, int mx, int my) {
+        var items = menu.value().menu().items();
+        for (int offset = 0; offset < menuRows; offset++) {
+            int i = menuStart + offset;
+            int top = menuY + offset * MENU_ROW;
+            boolean hot = i == menuIndex || mx >= menuX && mx < menuX + menuWidth && my >= top && my < top + MENU_ROW;
+            graphics.fill(menuX, top, menuX + menuWidth, top + MENU_ROW, hot ? theme.elevated() : theme.panel());
+            graphics.drawString(font, font.plainSubstrByWidth(items.get(i).label(), menuWidth - 10),
+                    menuX + 5, top + 3, items.get(i).enabled() ? theme.text() : theme.muted(), false);
+        }
+        if (items.size() > menuRows) {
+            int barTop = menuY + menuStart * menuRows * MENU_ROW / items.size();
+            int barHeight = Math.max(2, menuRows * menuRows * MENU_ROW / items.size());
+            graphics.fill(menuX + menuWidth - 2, barTop, menuX + menuWidth, barTop + barHeight, theme.interactive());
+        }
     }
 
     @Override protected void updateWidgetNarration(NarrationElementOutput output) {

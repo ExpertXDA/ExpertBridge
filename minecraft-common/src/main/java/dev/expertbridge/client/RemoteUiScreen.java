@@ -153,6 +153,10 @@ public final class RemoteUiScreen extends Screen {
     private final UiTransitions transitions = new UiTransitions();
     private final Map<String, Integer> viewHeights = new HashMap<>();
 
+    private boolean flatWindow() {
+        return snapshot.document().root().tooltip().equals("bridge.window/flat/1");
+    }
+
     private UiPresentation presentation() {
         var style = snapshot.document().root().control() instanceof UiPresentation p
                 ? p
@@ -634,7 +638,7 @@ public final class RemoteUiScreen extends Screen {
             } else if (widget instanceof RemoteDropdown dropdown) {
                 dropdown.document(node.text(), (UiDocument.Choice) node.control());
             } else if (widget instanceof RemoteMeasuredList list) {
-                list.update((MeasuredList) node.control());
+                list.update((MeasuredList) node.control(), node.tooltip());
             } else if (widget instanceof RemoteMediaView media) {
                 media.update((MediaView) node.control());
             } else if (widget instanceof RemoteAttachmentInput attachment) {
@@ -824,22 +828,33 @@ public final class RemoteUiScreen extends Screen {
                                         font.split(Component.literal(text), available).size()
                                                 * font.lineHeight));
         int left = Math.max(8, (width - (int) root.bounds().width()) / 2);
-        int top =
-                illustrated() ? Math.max(36, (height - (int) root.bounds().height()) / 2 + 6) : 30;
-        surfaceX = left - 10;
-        surfaceY = top - 26;
-        surfaceWidth = (int) root.bounds().width() + 20;
-        surfaceHeight = (int) root.bounds().height() + 38;
-        place(root, left, top, new Rect(left, top, width - left, height - 24));
-        var close =
-                new BridgeButton(
-                        illustrated() ? surfaceX + surfaceWidth - 21 : width - 74,
-                        illustrated() ? surfaceY + 5 : height - 26,
-                        illustrated() ? 15 : 66,
-                        illustrated() ? 15 : 18,
-                        illustrated() ? Component.literal("×") : Component.translatable("gui.done"),
-                        0xff79dfff,
-                        b -> onClose());
+        boolean flat = flatWindow();
+        int top = illustrated() ? Math.max(36, (height - (int) root.bounds().height()) / 2 + 6) : 30;
+        if (flat) {
+            int content = (int) snapshot.document().root().bounds().height();
+            // Responsive flow may grow for wrapped labels. Use its actual child extent when taller.
+            if (root.kind() == UiDocument.Kind.COLUMN) {
+                int flow = root.children().stream().mapToInt(child -> (int) child.bounds().height() + 4).sum() - 4;
+                content = Math.max(content, flow);
+            }
+            top = Math.max(32, (height - content - 10) / 2 + 7);
+            surfaceX = Math.max(3, left - 5);
+            surfaceY = top - 23;
+            surfaceWidth = Math.min(width - 3 - surfaceX, (int) root.bounds().width() + 10);
+            surfaceHeight = Math.min(height - 6 - surfaceY, content + 44);
+        } else {
+            surfaceX = left - 10;
+            surfaceY = top - 26;
+            surfaceWidth = (int) root.bounds().width() + 20;
+            surfaceHeight = (int) root.bounds().height() + 38;
+        }
+        int bottom = flat ? Math.min(height - 5, surfaceY + surfaceHeight - 3) : height - 24;
+        place(root, left, top, new Rect(left, top, width - left, bottom));
+        boolean topClose = flat || illustrated();
+        var close = new BridgeButton(topClose ? surfaceX + surfaceWidth - 21 : width - 74,
+                topClose ? surfaceY + 4 : height - 26, topClose ? 15 : 66, topClose ? 15 : 18,
+                topClose ? Component.literal("×") : Component.translatable("gui.done"), 0xff79dfff, b -> onClose());
+        if (flat) close.setTooltip(Tooltip.create(Component.translatable("gui.done")));
         controls.put("$close", close);
         clips.put("$close", new Rect(0, 0, width, height));
         addRenderableWidget(close);
@@ -1071,7 +1086,7 @@ public final class RemoteUiScreen extends Screen {
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
             } else if (node.control() instanceof MeasuredList list) {
-                var widget = new RemoteMeasuredList(font, x, y, w, h, node.text(), list,
+                var widget = new RemoteMeasuredList(font, x, y, w, h, node.text(), list, node.tooltip(),
                         measuredStates.computeIfAbsent(node.key(), key -> new RemoteMeasuredList.State()),
                         value -> action(nodes.get(node.key()), value));
                 widget.active = enabled.contains(node.key());
@@ -1198,7 +1213,8 @@ public final class RemoteUiScreen extends Screen {
                                         y + 1,
                                         x + dx + (int) child.bounds().width() - 4,
                                         y + h - 1));
-                place(child, x + dx + 4, y + dy, cellClip);
+                int center = flatWindow() && child.bounds().y() == 0 ? Math.max(1, (h - font.lineHeight) / 2) : 0;
+                place(child, x + dx + 4, y + dy + center, cellClip);
             } else place(child, x + dx, y + dy, childClip);
             if (node.kind() == UiDocument.Kind.ROW) flow += (int) child.bounds().width() + 4;
             else if (scroll
@@ -1657,7 +1673,18 @@ public final class RemoteUiScreen extends Screen {
         var style = presentation();
         var theme = style.theme();
         long now = localNow();
-        if (style.glass() != null) {
+        if (flatWindow()) {
+            var glass = style.glass();
+            boolean blur = glass != null && glass.refractionPixels() != 0 && ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS)
+                    && ClientUiPreferences.enabled(ClientUiPreferences.Option.REFRACTION);
+            if (blur) glassRefraction.submit(g, width, height, glass.refractionPixels());
+            else glassRefraction.clear();
+            g.fill(0, 0, width, height, 0x66070e16);
+            g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + surfaceHeight, theme.background() | 0xff000000);
+            g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + 19, theme.panel());
+            g.fill(surfaceX, surfaceY + 19, surfaceX + surfaceWidth, surfaceY + 20, theme.border());
+            g.drawString(font, windowTitle(), surfaceX + 6, surfaceY + 6, theme.text(), false);
+        } else if (style.glass() != null) {
             var glass = style.glass();
             boolean enabled = ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS);
             if (enabled && glass.refractionPixels() != 0 && ClientUiPreferences.enabled(ClientUiPreferences.Option.REFRACTION))
@@ -1833,7 +1860,8 @@ public final class RemoteUiScreen extends Screen {
                 widget.setX((int) Math.round(position.x()));
                 widget.setY((int) Math.round(position.y()));
             }
-            if (widget instanceof BridgeButton button)
+            if (widget instanceof BridgeButton button) {
+                button.flat(flatWindow());
                 button.presentation(
                         style,
                         node != null
@@ -1844,6 +1872,9 @@ public final class RemoteUiScreen extends Screen {
                                         || node.control() instanceof UiDocument.Toggle toggle
                                                 && toggle.checked()),
                         pending.containsKey(entry.getKey()));
+            }
+            if (widget instanceof RemoteTableRow row) row.flat(flatWindow() ? theme : null);
+            if (widget instanceof RemoteMeasuredList list) list.theme(theme);
             var clip = clips.get(entry.getKey());
             g.enableScissor(clip.x, clip.y, clip.right, clip.bottom);
             entry.getValue()

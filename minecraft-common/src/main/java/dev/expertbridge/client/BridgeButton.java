@@ -9,7 +9,9 @@ public class BridgeButton extends Button {
     private final int accent;
     private dev.expertbridge.api.UiPresentation presentation =
             dev.expertbridge.api.UiPresentation.DEFAULTS;
-    private boolean selected, pending;
+    private boolean selected, pending, flat;
+
+    public void flat(boolean value) { flat = value; }
 
     public void presentation(
             dev.expertbridge.api.UiPresentation value, boolean selected, boolean pending) {
@@ -31,6 +33,15 @@ public class BridgeButton extends Button {
         }
         var theme = presentation.theme();
         boolean focus = isHoveredOrFocused();
+        if (flat) {
+            int x = getX(), y = getY();
+            if (focus || selected || pending) g.fill(x, y, x + width, y + height, theme.elevated());
+            if (isFocused()) g.fill(x + 2, y + height - 1, x + width - 2, y + height, theme.interactive());
+            var font = net.minecraft.client.Minecraft.getInstance().font;
+            g.drawCenteredString(font, font.plainSubstrByWidth(getMessage().getString(), Math.max(1, width - 4)),
+                    x + width / 2, y + (height - 8) / 2, active ? theme.text() : theme.muted());
+            return;
+        }
         int border =
                 pending
                         ? theme.interactive()
