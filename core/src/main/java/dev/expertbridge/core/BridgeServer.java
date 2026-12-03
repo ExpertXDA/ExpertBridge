@@ -887,9 +887,9 @@ public final class BridgeServer implements ExpertBridgeApi {
             session.inputTimes.removeFirst();
         }
 
-        boolean release = input.type() == EventType.RELEASE || input.type() == EventType.HOLD_END;
-        if (!release && session.inputTimes.size() >= rateLimit) return;
-        if (!release) session.inputTimes.addLast(now);
+        boolean holdCleanup = input.type() == EventType.HOLD_END;
+        if (!holdCleanup && session.inputTimes.size() >= rateLimit) return;
+        if (!holdCleanup) session.inputTimes.addLast(now);
 
         var action = actions.definition(input.action());
         if (action == null
