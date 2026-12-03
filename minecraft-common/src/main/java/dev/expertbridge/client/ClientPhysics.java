@@ -248,9 +248,9 @@ final class ClientPhysics {
         long remaining = PREDICTION_SLICE_NANOS - (System.nanoTime() - now);
         if (candidates.length == 0 || remaining <= 0) return;
         var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, remaining);
-        int start = predictionOffset % candidates.length;
+        int startIndex = predictionOffset % candidates.length;
         for (int i = 0; i < candidates.length; i++) {
-            int index = (start + i) % candidates.length;
+            int index = (startIndex + i) % candidates.length;
             var live = candidates[index];
             var checkpoint = live.checkpoint;
             var control = checkpoint.control();
