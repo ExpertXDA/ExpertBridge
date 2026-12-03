@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.28
+
+- Sends exact prediction-stop checkpoints without the regular per-object cadence. Keeps a queued stop ahead of subsequent motion and snaps the client to the confirmed boundary.
+
 ## 3.0.0-dev.27
 
 - Reserves time for the rest of the client physics step and resumes after the last attempted object when the prediction budget runs out.
