@@ -13,10 +13,12 @@ import su.plo.voice.api.audio.codec.AudioDecoder;
 import su.plo.voice.api.audio.codec.AudioEncoder;
 import su.plo.voice.api.event.EventPriority;
 import su.plo.voice.api.server.PlasmoVoiceServer;
+import su.plo.voice.api.server.audio.capture.ServerActivation;
 import su.plo.voice.api.server.audio.line.ServerSourceLine;
 import su.plo.voice.api.server.audio.source.ServerDirectSource;
-import su.plo.voice.api.server.event.audio.source.PlayerSpeakEvent;
+import su.plo.voice.api.server.event.audio.capture.PlayerServerActivationEvent;
 import su.plo.voice.api.server.player.VoicePlayer;
+import su.plo.voice.proto.data.audio.line.VoiceSourceLine;
 
 @Addon(id = "expertbridge", name = "ExpertBridge", version = "4.0", authors = {"ExpertX_DA"})
 final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
@@ -24,7 +26,6 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
     private final Map<UUID, PlasmoLink> links = new ConcurrentHashMap<>();
     @InjectPlasmoVoice private PlasmoVoiceServer injected;
     private volatile PlasmoVoiceServer server;
-    private ServerSourceLine line;
 
     static ExternalMultimedia register(MultimediaRouter router) {
         var integration = new PlasmoMultimedia(router);
@@ -37,16 +38,17 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
 
     @Override public void onAddonInitialize() {
         server = injected;
-        server.getEventBus().register(this, PlayerSpeakEvent.class, EventPriority.HIGHEST, this::microphone);
+        server.getEventBus().register(this, PlayerServerActivationEvent.class, EventPriority.LOWEST, this::microphone);
     }
 
-    private void microphone(PlayerSpeakEvent event) {
+    private void microphone(PlayerServerActivationEvent event) {
         var player = event.getPlayer();
-        if (event.isCancelled() || player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
+        if (event.getResult() == ServerActivation.Result.HANDLED || player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
         var id = player.getInstance().getUuid();
         var link = links.get(id);
         if (link != null && link.service.getMuteManager().getMute(id).isEmpty()
-                && link.capture(event.getPacket().getData(), event.getPacket().isStereo())) event.setCancelled(true);
+                && link.capture(event.getPacket().getData(), event.getPacket().isStereo()))
+            event.setResult(ServerActivation.Result.HANDLED);
     }
 
     private static boolean active(PlasmoVoiceServer api, UUID id) {
@@ -63,9 +65,8 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
         var current = server;
         if (current == null || !active(current, id)) return null;
         var receiver = current.getPlayerManager().getPlayerById(id).orElse(null);
-        if (receiver == null) return null;
-        if (line == null)
-            line = current.getSourceLineManager().createBuilder(this, "expertbridge", "ExpertBridge", "plasmovoice:textures/icons/speaker.png", 50).build();
+        var line = current.getSourceLineManager().getLineByName(VoiceSourceLine.PROXIMITY_NAME).orElse(null);
+        if (receiver == null || line == null) return null;
         var link = new PlasmoLink(id, current, line, receiver);
         links.put(id, link);
         link.start();
@@ -76,11 +77,7 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
         var current = server;
         server = null;
         links.values().forEach(Link::close);
-        if (current != null) {
-            current.getEventBus().unregister(this);
-            if (line != null) current.getSourceLineManager().unregister(line);
-        }
-        line = null;
+        if (current != null) current.getEventBus().unregister(this);
     }
 
     @Override public void close() {
