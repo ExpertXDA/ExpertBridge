@@ -16,4 +16,4 @@ Start with [installation](INSTALL.md). Server owners can continue with [configur
 | Vulnerability reporting and trust boundaries | [Security](SECURITY.md) |
 | Use, distribution and credit | [License](LICENSE.md) |
 
-The [Java SDK](SDK.md) links to integration examples. The [legacy component reference](reference/README.md) is in Russian.
+The [Java SDK](SDK.md) links to integration examples. The [component reference](reference/README.md) lists more detailed API contracts.

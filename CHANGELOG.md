@@ -7,6 +7,7 @@
 - Includes chat presentation, local drafts, media and attachments, configurable controls, and loader-specific JAR downloads.
 - Checks GitHub for stable Paper/Leaf updates and can stage verified updates for the next restart.
 - Integrates Daybreak fixes for client resource isolation, input and media budgets, Wasm admission, relay accounting and secret file protection.
+- Preserves a paused resource download when another bundle starts in a free client slot.
 
 ## 3.0.0-dev.42
 
