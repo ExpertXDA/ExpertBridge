@@ -1,6 +1,6 @@
 # Distribution notices
 
-ExpertBridge has no project-wide license file. The release does not grant additional permissions to distribute source or binary files.
+ExpertBridge is distributed under the [ExpertBridge Use and Distribution Terms](../../LICENSE.md).
 
 On Fabric, Bridge embeds the same remapped ExpertResourcePacks 1.2.1 artifact available as a standalone mod. ExpertResourcePacks is developed and distributed under the terms of its own project.
 

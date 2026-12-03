@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0-dev.33
+
+- Includes the ExpertBridge use and distribution terms in English and Russian.
+
+## 3.0.0-dev.32
+
+- Opens Bridge key settings from Minecraft's controls and shows which actions share a key.
+- Groups the published documentation by language and excludes internal lab fixtures from release sources.
+
 ## 3.0.0-dev.31
 
 - Separates resource profile validation from viewer lifecycle and GUI asset validation from native reload.

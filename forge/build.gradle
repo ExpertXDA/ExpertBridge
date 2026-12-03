@@ -25,6 +25,13 @@ sourceSets.main.output.resourcesDir=layout.buildDirectory.dir('classes/java/main
 tasks.named('processResources') { destinationDir=layout.buildDirectory.dir('classes/java/main').get().asFile;dependsOn tasks.named('compileJava') }
 tasks.withType(JavaCompile).configureEach {options.encoding='UTF-8';options.release=21}
 tasks.withType(AbstractArchiveTask).configureEach {preserveFileTimestamps=false;reproducibleFileOrder=true}
+tasks.withType(Jar).configureEach {
+    from(file('../LICENSE.md')) { into 'META-INF' }
+    from(file('../docs/ru/LICENSE.md')) {
+        into 'META-INF'
+        rename { 'LICENSE.ru.md' }
+    }
+}
 jar {archiveClassifier='forge';manifest.attributes('MixinConfigs':'expertbridge.mixins.json,expertbridge.forge.mixins.json')}
 
 minecraft.runs.named('client') { args '--mixin.config=expertbridge.forge.mixins.json' }

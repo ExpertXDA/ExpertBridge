@@ -27,6 +27,13 @@ subprojects {
         options.encoding = 'UTF-8'
         options.release = 21
     }
+    tasks.withType(Jar).configureEach {
+        from(rootProject.file('LICENSE.md')) { into 'META-INF' }
+        from(rootProject.file('docs/ru/LICENSE.md')) {
+            into 'META-INF'
+            rename { 'LICENSE.ru.md' }
+        }
+    }
     tasks.withType(AbstractArchiveTask).configureEach {
         preserveFileTimestamps = false
         reproducibleFileOrder = true

@@ -17,7 +17,8 @@ ZIP_TIME = (2026, 12, 2, 0, 0, 0)
 REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples')
 OPTIONAL_ROLES = ('neoforge', 'forge')
 CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
-DISTRIBUTION_DOCS = ('docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE)
+BRIDGE_LICENSES = {'META-INF/LICENSE.md': 'LICENSE.md', 'META-INF/LICENSE.ru.md': 'docs/ru/LICENSE.md'}
+DISTRIBUTION_DOCS = (*BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE)
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
 
@@ -52,6 +53,9 @@ def inspect_jar(file, role):
                 raise ValueError(f'Unexpected Java class version in {file.name}: {name}')
             if role == 'api' and not name.startswith('dev/expertbridge/api/'):
                 raise ValueError(f'Platform dependency in SDK: {name}')
+        for entry, source in BRIDGE_LICENSES.items():
+            if jar.read(entry) != (ROOT / source).read_bytes():
+                raise ValueError(f'Unexpected ExpertBridge license in {file.name}')
         if role in ('fabric', 'paper'):
             if jar.read('META-INF/licenses/Chicory-LICENSE.txt') != (ROOT / CHICORY_LICENSE).read_bytes():
                 raise ValueError(f'Unexpected Chicory license in {file.name}')

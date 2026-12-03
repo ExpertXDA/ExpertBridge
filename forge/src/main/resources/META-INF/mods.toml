@@ -1,6 +1,6 @@
 modLoader="javafml"
 loaderVersion="[61,)"
-license="All Rights Reserved"
+license="ExpertBridge Use and Distribution Terms"
 [[mods]]
 modId="expertbridge"
 version="${bridgeVersion}"
