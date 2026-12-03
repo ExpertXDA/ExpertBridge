@@ -17,7 +17,7 @@ final class ClientUiPreferences {
     private ClientUiPreferences() {}
     private static Path file() { return Minecraft.getInstance().gameDirectory.toPath().resolve("config/expertbridge/ui.properties"); }
 
-    static boolean enabled(Option option) {
+    private static Properties values() {
         if (values == null) {
             values = new Properties();
             if (Files.isRegularFile(file())) {
@@ -25,13 +25,22 @@ final class ClientUiPreferences {
                 catch (IOException | IllegalArgumentException invalid) { ClientBridge.recordError("Unable to read Bridge UI preferences"); }
             }
         }
+        return values;
+    }
+
+    static boolean enabled(Option option) {
         boolean defaultsOn = option == Option.GLASS || option == Option.REFRACTION || option == Option.POINTER_HIGHLIGHT;
-        return Boolean.parseBoolean(values.getProperty(option.name(), Boolean.toString(defaultsOn)));
+        return Boolean.parseBoolean(get(option.name(), Boolean.toString(defaultsOn)));
     }
 
     static void toggle(Option option) {
-        boolean enabled = enabled(option);
-        values.setProperty(option.name(), Boolean.toString(!enabled));
+        set(option.name(), Boolean.toString(!enabled(option)));
+    }
+
+    static String get(String key, String fallback) { return values().getProperty(key, fallback); }
+
+    static void set(String key, String value) {
+        values().setProperty(key, value);
         Path file = file();
         try {
             Files.createDirectories(file.getParent());

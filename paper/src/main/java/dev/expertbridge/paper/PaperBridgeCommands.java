@@ -210,7 +210,7 @@ final class PaperBridgeCommands implements CommandExecutor {
         if (args.length == 1) {
             var prefix = args[0].toLowerCase(Locale.ROOT);
             var choices = sender.hasPermission("expertbridge.admin.status")
-                    ? List.of("status", "download", "animation", "resources", "physics")
+                    ? List.of("status", "download", "animation", "resources", "physics", "multimedia")
                     : List.of("status", "download");
             var result = new java.util.ArrayList<>(choices.stream().filter(v -> v.startsWith(prefix)).toList());
             if (sender.hasPermission(PaperBridgeUpdates.PERMISSION) && "update".startsWith(prefix)) result.add("update");

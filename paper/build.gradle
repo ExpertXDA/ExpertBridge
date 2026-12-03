@@ -1,8 +1,32 @@
-repositories { maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' } }
+repositories {
+    maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
+    maven {
+        url='https://maven.maxhenkel.de/repository/public'
+        content { includeGroup 'de.maxhenkel.voicechat'; includeGroup 'org.concentus' }
+    }
+    maven {
+        url='https://repo.plasmoverse.com/releases'
+        content { includeGroupByRegex 'su\\.plo(\\..+)?' }
+    }
+}
 dependencies { implementation project(':core'); compileOnly files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
 dependencies { testImplementation files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
-configurations { physicsRuntime }
+configurations { physicsRuntime; mediaCertificates; mediaOpus }
 dependencies { physicsRuntime 'com.dylibso.chicory:runtime:1.7.5' }
+dependencies {
+    mediaCertificates 'org.bouncycastle:bcpkix-jdk18on:1.86'
+    mediaOpus 'org.concentus:Concentus:1.0.1'
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.6.27'
+    compileOnly('su.plo.voice.api:server:2.1.7') { transitive = false }
+    compileOnly('su.plo.voice.api:server-proxy-common:2.1.7') { transitive = false }
+    compileOnly('su.plo.voice.api:common:2.1.7') { transitive = false }
+    compileOnly('su.plo.voice:protocol:2.1.7') { transitive = false }
+    compileOnly('su.plo.slib:api-server:1.1.7') { transitive = false }
+    compileOnly('su.plo.slib:api-common:1.1.7') { transitive = false }
+}
+configurations.compileOnly.extendsFrom(configurations.mediaCertificates)
+configurations.compileOnly.extendsFrom(configurations.mediaOpus)
+configurations.testRuntimeOnly.extendsFrom(configurations.mediaCertificates)
 base { archivesName='expertbridge-paper' }
 jar { from project(':api').sourceSets.main.output; from project(':core').sourceSets.main.output }
 tasks.named('jar') {
@@ -10,6 +34,21 @@ tasks.named('jar') {
     from({ configurations.physicsRuntime.collect { zipTree(it) } }) {
         exclude 'META-INF/MANIFEST.MF', 'META-INF/maven/**', 'module-info.class', 'META-INF/versions/**'
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    from({ configurations.mediaCertificates.collect { zipTree(it) } }) {
+        include 'org/bouncycastle/**'
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    from({ configurations.mediaCertificates.collect { zipTree(it) } }) {
+        include 'META-INF/LICENSE.md'
+        eachFile { path = 'META-INF/licenses/BouncyCastle-LICENSE.md' }
+        includeEmptyDirs = false
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    from({ configurations.mediaOpus.collect { zipTree(it) } }) {
+        include 'org/concentus/**', 'CONCENTUS_LICENSE'
+        eachFile { if (name == 'CONCENTUS_LICENSE') path = 'META-INF/licenses/Concentus-LICENSE.txt' }
+        includeEmptyDirs = false
     }
 }
 

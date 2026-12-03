@@ -22,7 +22,8 @@ abstract class BridgeOptionsMixin {
         for (var mapping : keyMappings) {
             if (mapping == shortcut) return;
         }
-        keyMappings = Arrays.copyOf(keyMappings, keyMappings.length + 1);
-        keyMappings[keyMappings.length - 1] = shortcut;
+        keyMappings = Arrays.copyOf(keyMappings, keyMappings.length + 2);
+        keyMappings[keyMappings.length - 2] = shortcut;
+        keyMappings[keyMappings.length - 1] = BridgeKeyControls.talkMapping();
     }
 }

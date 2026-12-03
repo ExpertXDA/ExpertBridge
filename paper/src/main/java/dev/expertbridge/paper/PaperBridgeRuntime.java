@@ -24,6 +24,7 @@ final class PaperBridgeRuntime {
     private final BridgePlugin plugin;
     private final BridgeServer standalone;
     private final RemoteApi remote;
+    private final PaperMultimedia multimedia;
     private ServerAnimations animations;
     private boolean outboundClosed;
 
@@ -41,6 +42,7 @@ final class PaperBridgeRuntime {
         String serverId = config.getString("identity.server-id", "survival");
         if (config.getBoolean("proxy.enabled", false)) {
             standalone = null;
+            multimedia = null;
             remote =
                     new RemoteApi(
                             serverId,
@@ -81,6 +83,7 @@ final class PaperBridgeRuntime {
         PaperAnimationTracking.create().ifPresent(this::installAnimations);
         standalone.installPhysics();
         if(config.getBoolean("transport.async-protected-dispatch",true))standalone.configureProtectedOutbox();
+        multimedia = config.getBoolean("multimedia.enabled", true) ? new PaperMultimedia(plugin, standalone) : null;
         plugin.getLogger().info("Outbound transport mode: " + standalone.outboundRuntimeMode() + " (Paper standalone)");
     }
 
@@ -129,6 +132,7 @@ final class PaperBridgeRuntime {
     }
 
     void disconnect(UUID player) {
+        if (multimedia != null) multimedia.playerGone(player);
         if (remote != null) remote.quit(player);
         else standalone.disconnect(player);
     }
@@ -143,7 +147,12 @@ final class PaperBridgeRuntime {
     void tick() {
         if (standalone != null) standalone.tick();
         else remote.tick();
+        if (multimedia != null) multimedia.tick();
     }
+
+    void releaseMultimedia(String consumer) { if (multimedia != null) multimedia.release(consumer); }
+    void closeMultimedia() { if (multimedia != null) multimedia.close(); }
+    String multimediaStatus() { return multimedia == null ? "Multimedia unavailable" : multimedia.status(); }
 
     void closeOutboundPreparation(){outboundClosed=true;if(standalone!=null)standalone.closeOutboundPreparation();}
 
