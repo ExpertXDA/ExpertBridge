@@ -25,15 +25,33 @@ final class BackendIngressAdmission {
     static final int PLAYER_RATE_BURST = PLAYER_RATE_PER_SECOND * 2;
     static final int CONNECTION_RATE_PER_SECOND = 512;
     static final int CONNECTION_RATE_BURST = CONNECTION_RATE_PER_SECOND * 2;
-    static final int PRE_AUTH_RATE_PER_SECOND = CONNECTION_RATE_PER_SECOND;
-    static final int PRE_AUTH_RATE_BURST = PRE_AUTH_RATE_PER_SECOND * 2;
+    static final int PRE_AUTH_GLOBAL_FRAME_RATE_PER_SECOND = GLOBAL_RATE_PER_SECOND;
+    static final int PRE_AUTH_GLOBAL_FRAME_BURST = PRE_AUTH_GLOBAL_FRAME_RATE_PER_SECOND * 2;
+    static final long PRE_AUTH_GLOBAL_BYTE_RATE_PER_SECOND =
+            (long) CONNECTION_RATE_PER_SECOND * Wire.MAX_BYTES * 4;
+    static final long PRE_AUTH_GLOBAL_BYTE_BURST = PRE_AUTH_GLOBAL_BYTE_RATE_PER_SECOND * 2;
+    static final int PRE_AUTH_BACKEND_FRAME_RATE_PER_SECOND = PLAYER_RATE_PER_SECOND;
+    static final int PRE_AUTH_BACKEND_FRAME_BURST = PRE_AUTH_BACKEND_FRAME_RATE_PER_SECOND * 2;
+    static final long PRE_AUTH_BACKEND_BYTE_RATE_PER_SECOND =
+            (long) CONNECTION_RATE_PER_SECOND * Wire.MAX_BYTES;
+    static final long PRE_AUTH_BACKEND_BYTE_BURST = PRE_AUTH_BACKEND_BYTE_RATE_PER_SECOND * 2;
+    static final int PRE_AUTH_CONNECTION_FRAME_RATE_PER_SECOND = CONNECTION_RATE_PER_SECOND;
+    static final int PRE_AUTH_CONNECTION_FRAME_BURST =
+            PRE_AUTH_CONNECTION_FRAME_RATE_PER_SECOND * 2;
 
     private final Map<UUID, PlayerState> players = new HashMap<>();
+    private final Map<String, BackendState> backends = new HashMap<>();
     private final IdentityHashMap<Object, ConnectionState> connections = new IdentityHashMap<>();
+    private final RateState preAuthGlobalFrames =
+            new RateState(PRE_AUTH_GLOBAL_FRAME_BURST);
+    private final RateState preAuthGlobalBytes =
+            new RateState(PRE_AUTH_GLOBAL_BYTE_BURST);
     private int pendingFrames;
     private long retainedBytes;
     private double tokens = GLOBAL_RATE_BURST;
     private long lastRefillMillis;
+    private long preAuthRejectedFrames;
+    private long preAuthRejectedBytes;
     private long nextTransition;
     private boolean closed;
 
@@ -41,13 +59,17 @@ final class BackendIngressAdmission {
         return beginTransition(Objects.requireNonNull(player));
     }
 
-    synchronized void completeSwitch(UUID player, long transition, Object connection) {
+    synchronized void completeSwitch(
+            UUID player, long transition, String backend, Object connection) {
         Objects.requireNonNull(player);
+        Objects.requireNonNull(backend);
         Objects.requireNonNull(connection);
         if (closed) return;
         var state = players.get(player);
         if (state == null || state.transition != transition) return;
         state.transition = 0;
+        state.backend = backend;
+        state.backendState = backends.computeIfAbsent(backend, ignored -> new BackendState());
         state.connection = connection;
         state.accepting = true;
     }
@@ -64,28 +86,66 @@ final class BackendIngressAdmission {
         finishTransition(Objects.requireNonNull(player), transition);
     }
 
-    synchronized boolean admitUnauthenticated(UUID player, Object connection, long nowMillis) {
+    synchronized boolean admitUnauthenticated(
+            UUID player, String backend, Object connection, int bytes, long nowMillis) {
         Objects.requireNonNull(player);
+        Objects.requireNonNull(backend);
         Objects.requireNonNull(connection);
+        if (bytes < 0 || bytes > Wire.MAX_BYTES)
+            throw new IllegalArgumentException("Invalid backend payload size");
         if (closed) return false;
 
         var playerState = players.get(player);
         if (playerState == null
                 || !playerState.accepting
-                || playerState.connection != connection) return false;
+                || playerState.connection != connection
+                || !backend.equals(playerState.backend)
+                || playerState.backendState == null) return false;
+        var backendState = playerState.backendState;
         var connectionState = connections.get(connection);
         boolean newConnection = connectionState == null;
-        if (newConnection) connectionState = new ConnectionState(playerState);
-        else if (!connectionState.accepting || connectionState.player != playerState) return false;
+        if (newConnection) connectionState = new ConnectionState(playerState, backendState);
+        else if (!connectionState.accepting
+                || connectionState.player != playerState
+                || connectionState.backend != backendState) return false;
 
         refill(
-                connectionState.preAuth,
+                preAuthGlobalFrames,
                 nowMillis,
-                PRE_AUTH_RATE_PER_SECOND,
-                PRE_AUTH_RATE_BURST);
-        if (connectionState.preAuth.tokens < 1) return false;
+                PRE_AUTH_GLOBAL_FRAME_RATE_PER_SECOND,
+                PRE_AUTH_GLOBAL_FRAME_BURST);
+        refill(
+                preAuthGlobalBytes,
+                nowMillis,
+                PRE_AUTH_GLOBAL_BYTE_RATE_PER_SECOND,
+                PRE_AUTH_GLOBAL_BYTE_BURST);
+        refill(
+                backendState.preAuthFrames,
+                nowMillis,
+                PRE_AUTH_BACKEND_FRAME_RATE_PER_SECOND,
+                PRE_AUTH_BACKEND_FRAME_BURST);
+        refill(
+                backendState.preAuthBytes,
+                nowMillis,
+                PRE_AUTH_BACKEND_BYTE_RATE_PER_SECOND,
+                PRE_AUTH_BACKEND_BYTE_BURST);
+        refill(
+                connectionState.preAuthFrames,
+                nowMillis,
+                PRE_AUTH_CONNECTION_FRAME_RATE_PER_SECOND,
+                PRE_AUTH_CONNECTION_FRAME_BURST);
+        if (preAuthGlobalFrames.tokens < 1
+                || preAuthGlobalBytes.tokens < bytes
+                || backendState.preAuthFrames.tokens < 1
+                || backendState.preAuthBytes.tokens < bytes
+                || connectionState.preAuthFrames.tokens < 1)
+            return rejectPreAuth(bytes);
         if (newConnection) connections.put(connection, connectionState);
-        connectionState.preAuth.tokens -= 1;
+        preAuthGlobalFrames.tokens -= 1;
+        preAuthGlobalBytes.tokens -= bytes;
+        backendState.preAuthFrames.tokens -= 1;
+        backendState.preAuthBytes.tokens -= bytes;
+        connectionState.preAuthFrames.tokens -= 1;
         return true;
     }
 
@@ -133,6 +193,7 @@ final class BackendIngressAdmission {
     synchronized void shutdown() {
         closed = true;
         players.clear();
+        backends.clear();
         connections.clear();
         pendingFrames = 0;
         retainedBytes = 0;
@@ -146,10 +207,16 @@ final class BackendIngressAdmission {
         return retainedBytes;
     }
 
+    synchronized PreAuthMetrics preAuthMetrics() {
+        return new PreAuthMetrics(preAuthRejectedFrames, preAuthRejectedBytes);
+    }
+
     private long beginTransition(UUID player) {
         if (closed) return 0;
         var state = players.computeIfAbsent(player, ignored -> new PlayerState());
         state.accepting = false;
+        state.backend = null;
+        state.backendState = null;
         state.connection = null;
         for (var iterator = connections.entrySet().iterator(); iterator.hasNext(); ) {
             var entry = iterator.next();
@@ -169,8 +236,20 @@ final class BackendIngressAdmission {
         if (state == null || state.transition != transition) return;
         state.transition = 0;
         state.accepting = false;
+        state.backend = null;
+        state.backendState = null;
         state.connection = null;
         if (state.pendingFrames == 0) players.remove(player, state);
+    }
+
+    private boolean rejectPreAuth(int bytes) {
+        preAuthRejectedFrames = saturatedAdd(preAuthRejectedFrames, 1);
+        preAuthRejectedBytes = saturatedAdd(preAuthRejectedBytes, bytes);
+        return false;
+    }
+
+    private static long saturatedAdd(long value, long increment) {
+        return increment > Long.MAX_VALUE - value ? Long.MAX_VALUE : value + increment;
     }
 
     private void refillGlobal(long nowMillis) {
@@ -181,7 +260,7 @@ final class BackendIngressAdmission {
     }
 
     private static void refill(
-            RateState state, long nowMillis, int refillPerSecond, int capacity) {
+            RateState state, long nowMillis, long refillPerSecond, long capacity) {
         if (nowMillis <= state.lastRefillMillis) return;
         long elapsed = nowMillis - state.lastRefillMillis;
         state.tokens =
@@ -245,6 +324,8 @@ final class BackendIngressAdmission {
         }
     }
 
+    record PreAuthMetrics(long rejectedFrames, long rejectedBytes) {}
+
     private static class RateState {
         double tokens;
         long lastRefillMillis;
@@ -258,6 +339,8 @@ final class BackendIngressAdmission {
         int pendingFrames;
         long retainedBytes;
         long transition;
+        String backend;
+        BackendState backendState;
         Object connection;
         boolean accepting;
 
@@ -266,16 +349,23 @@ final class BackendIngressAdmission {
         }
     }
 
+    private static final class BackendState {
+        final RateState preAuthFrames = new RateState(PRE_AUTH_BACKEND_FRAME_BURST);
+        final RateState preAuthBytes = new RateState(PRE_AUTH_BACKEND_BYTE_BURST);
+    }
+
     private static final class ConnectionState extends RateState {
         final PlayerState player;
-        final RateState preAuth = new RateState(PRE_AUTH_RATE_BURST);
+        final BackendState backend;
+        final RateState preAuthFrames = new RateState(PRE_AUTH_CONNECTION_FRAME_BURST);
         int pendingFrames;
         long retainedBytes;
         boolean accepting = true;
 
-        ConnectionState(PlayerState player) {
+        ConnectionState(PlayerState player, BackendState backend) {
             super(CONNECTION_RATE_BURST);
             this.player = player;
+            this.backend = backend;
         }
     }
 }

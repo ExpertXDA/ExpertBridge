@@ -55,6 +55,7 @@ import java.util.function.Consumer;
 
 /** Proxy owns protocol epochs and serializes all backend relay work on one executor. */
 public final class VelocityBridge {
+    private static final long INGRESS_METRICS_LOG_INTERVAL_MILLIS = 60_000;
     private static final MinecraftChannelIdentifier MAIN =
             MinecraftChannelIdentifier.from(Wire.CHANNEL);
     private static final MinecraftChannelIdentifier INTERNAL =
@@ -78,6 +79,9 @@ public final class VelocityBridge {
     private final BackendIngressAdmission backendIngress = new BackendIngressAdmission();
     private Properties config;
     private String secret;
+    private long nextIngressMetricsLogMillis;
+    private long loggedPreAuthRejectedFrames;
+    private long loggedPreAuthRejectedBytes;
 
     @Inject
     public VelocityBridge(ProxyServer proxy, Logger log, @DataDirectory Path directory) {
@@ -213,6 +217,7 @@ public final class VelocityBridge {
 
     private void tick() {
         try {
+            logBackendIngressMetrics(now());
             bridge.tick();
             visualRelay.tick();
             worldRelay.tick();
@@ -231,6 +236,20 @@ public final class VelocityBridge {
         }
     }
 
+    private void logBackendIngressMetrics(long nowMillis) {
+        if (nowMillis < nextIngressMetricsLogMillis) return;
+        nextIngressMetricsLogMillis = nowMillis + INGRESS_METRICS_LOG_INTERVAL_MILLIS;
+        var metrics = backendIngress.preAuthMetrics();
+        if (metrics.rejectedFrames() == loggedPreAuthRejectedFrames
+                && metrics.rejectedBytes() == loggedPreAuthRejectedBytes) return;
+        log.warn(
+                "Backend pre-auth admission rejected {} frames and {} bytes since startup",
+                metrics.rejectedFrames(),
+                metrics.rejectedBytes());
+        loggedPreAuthRejectedFrames = metrics.rejectedFrames();
+        loggedPreAuthRejectedBytes = metrics.rejectedBytes();
+    }
+
     @Subscribe
     public void backend(ServerPostConnectEvent event) {
         var player = event.getPlayer();
@@ -243,7 +262,7 @@ public final class VelocityBridge {
                     () -> {
                         try {
                             switchBackend(playerId, backend);
-                            backendIngress.completeSwitch(playerId, transition, connection);
+                            backendIngress.completeSwitch(playerId, transition, backend, connection);
                         } catch (RuntimeException | Error failure) {
                             backendIngress.cancelSwitch(playerId, transition);
                             throw failure;
@@ -322,7 +341,8 @@ public final class VelocityBridge {
 
     private void enqueueBackend(
             UUID player, String backend, ServerConnection connection, byte[] data) {
-        if (!backendIngress.admitUnauthenticated(player, connection, now())) return;
+        if (!backendIngress.admitUnauthenticated(
+                player, backend, connection, data.length, now())) return;
         final InternalWire.Frame frame;
         try {
             frame = new InternalWire(secret, backend).decode(data);

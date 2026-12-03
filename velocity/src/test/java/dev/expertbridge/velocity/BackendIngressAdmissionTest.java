@@ -17,12 +17,14 @@ class BackendIngressAdmissionTest {
         var connection = player.connection();
         var leases = new ArrayList<BackendIngressAdmission.Lease>();
         for (int frame = 0; frame < BackendIngressAdmission.MAX_CONNECTION_PENDING_FRAMES; frame++) {
-            assertTrue(admission.admitUnauthenticated(player.id(), connection, 0));
+            assertTrue(admission.admitUnauthenticated(
+                    player.id(), player.backend(), connection, Wire.MAX_BYTES, 0));
             var lease = admission.acquireAuthenticated(player.id(), connection, Wire.MAX_BYTES, 0);
             assertNotNull(lease);
             leases.add(lease);
         }
-        assertTrue(admission.admitUnauthenticated(player.id(), connection, 0));
+        assertTrue(admission.admitUnauthenticated(
+                player.id(), player.backend(), connection, Wire.MAX_BYTES, 0));
         assertNull(admission.acquireAuthenticated(player.id(), connection, Wire.MAX_BYTES, 0));
         assertEquals(BackendIngressAdmission.MAX_CONNECTION_PENDING_FRAMES, admission.pendingFrames());
         assertEquals(BackendIngressAdmission.MAX_CONNECTION_RETAINED_BYTES, admission.retainedBytes());
@@ -38,12 +40,14 @@ class BackendIngressAdmissionTest {
         var active = activate(admission, new Object());
         var leases = new ArrayList<BackendIngressAdmission.Lease>();
         for (int frame = 0; frame < BackendIngressAdmission.MAX_CONNECTION_PENDING_FRAMES; frame++) {
-            assertTrue(admission.admitUnauthenticated(active.id(), active.connection(), 0));
+            assertTrue(admission.admitUnauthenticated(
+                    active.id(), active.backend(), active.connection(), 0, 0));
             var lease = admission.acquireAuthenticated(active.id(), active.connection(), 0, 0);
             assertNotNull(lease);
             leases.add(lease);
         }
-        assertTrue(admission.admitUnauthenticated(active.id(), active.connection(), 0));
+        assertTrue(admission.admitUnauthenticated(
+                active.id(), active.backend(), active.connection(), 0, 0));
         assertNull(admission.acquireAuthenticated(active.id(), active.connection(), 0, 0));
         assertEquals(BackendIngressAdmission.MAX_CONNECTION_PENDING_FRAMES, admission.pendingFrames());
         assertEquals(0, admission.retainedBytes());
@@ -59,15 +63,17 @@ class BackendIngressAdmissionTest {
             fillConnection(admission, first, allLeases);
             var secondConnection = new Object();
             long transition = admission.beginSwitch(first.id());
-            admission.completeSwitch(first.id(), transition, secondConnection);
-            var second = new ActivePlayer(first.id(), secondConnection);
+            admission.completeSwitch(first.id(), transition, first.backend(), secondConnection);
+            var second = new ActivePlayer(first.id(), first.backend(), secondConnection);
             fillConnection(admission, second, allLeases);
-            assertFalse(admission.admitUnauthenticated(first.id(), new Object(), 0));
+            assertFalse(admission.admitUnauthenticated(
+                    first.id(), first.backend(), new Object(), 0, 0));
         }
         assertEquals(BackendIngressAdmission.MAX_PENDING_FRAMES, admission.pendingFrames());
         assertEquals(BackendIngressAdmission.MAX_RETAINED_BYTES, admission.retainedBytes());
         var extra = activate(admission, new Object());
-        assertTrue(admission.admitUnauthenticated(extra.id(), extra.connection(), 0));
+        assertTrue(admission.admitUnauthenticated(
+                extra.id(), extra.backend(), extra.connection(), 1, 0));
         assertNull(admission.acquireAuthenticated(extra.id(), extra.connection(), 1, 0));
         allLeases.forEach(BackendIngressAdmission.Lease::close);
     }
@@ -77,33 +83,42 @@ class BackendIngressAdmissionTest {
         var admission = new BackendIngressAdmission();
         var active = activate(admission, new Object());
         for (int frame = 0; frame < BackendIngressAdmission.CONNECTION_RATE_BURST; frame++) {
-            assertTrue(admission.admitUnauthenticated(active.id(), active.connection(), 0));
+            assertTrue(admission.admitUnauthenticated(
+                    active.id(), active.backend(), active.connection(), 1, 0));
             var lease = admission.acquireAuthenticated(active.id(), active.connection(), 1, 0);
             assertNotNull(lease);
             lease.close();
         }
-        assertFalse(admission.admitUnauthenticated(active.id(), active.connection(), 0));
+        assertFalse(admission.admitUnauthenticated(
+                active.id(), active.backend(), active.connection(), 1, 0));
         for (int frame = 0; frame < BackendIngressAdmission.CONNECTION_RATE_PER_SECOND; frame++) {
-            assertTrue(admission.admitUnauthenticated(active.id(), active.connection(), 1000));
+            assertTrue(admission.admitUnauthenticated(
+                    active.id(), active.backend(), active.connection(), 1, 1000));
             var lease = admission.acquireAuthenticated(active.id(), active.connection(), 1, 1000);
             assertNotNull(lease);
             lease.close();
         }
-        assertFalse(admission.admitUnauthenticated(active.id(), active.connection(), 1000));
+        assertFalse(admission.admitUnauthenticated(
+                active.id(), active.backend(), active.connection(), 1, 1000));
     }
 
     @Test
     void unauthenticatedFloodDoesNotConsumeAuthenticatedCapacity() {
         var admission = new BackendIngressAdmission();
         var attacker = activate(admission, new Object());
-        for (int frame = 0; frame < BackendIngressAdmission.PRE_AUTH_RATE_BURST; frame++)
-            assertTrue(admission.admitUnauthenticated(attacker.id(), attacker.connection(), 0));
-        assertFalse(admission.admitUnauthenticated(attacker.id(), attacker.connection(), 0));
+        for (int frame = 0;
+                frame < BackendIngressAdmission.PRE_AUTH_CONNECTION_FRAME_BURST;
+                frame++)
+            assertTrue(admission.admitUnauthenticated(
+                    attacker.id(), attacker.backend(), attacker.connection(), 1, 0));
+        assertFalse(admission.admitUnauthenticated(
+                attacker.id(), attacker.backend(), attacker.connection(), 1, 0));
         assertEquals(0, admission.pendingFrames());
         assertEquals(0, admission.retainedBytes());
 
         var legitimate = activate(admission, new Object());
-        assertTrue(admission.admitUnauthenticated(legitimate.id(), legitimate.connection(), 0));
+        assertTrue(admission.admitUnauthenticated(
+                legitimate.id(), legitimate.backend(), legitimate.connection(), Wire.MAX_BYTES, 0));
         var lease = admission.acquireAuthenticated(
                 legitimate.id(), legitimate.connection(), Wire.MAX_BYTES, 0);
         assertNotNull(lease);
@@ -111,47 +126,143 @@ class BackendIngressAdmissionTest {
     }
 
     @Test
+    void backendPreAuthenticationBudgetSpansPlayerConnections() {
+        var admission = new BackendIngressAdmission();
+        for (int connectionIndex = 0; connectionIndex < 2; connectionIndex++) {
+            var attacker = activate(admission, "hostile", new Object());
+            for (int frame = 0;
+                    frame < BackendIngressAdmission.PRE_AUTH_CONNECTION_FRAME_BURST;
+                    frame++)
+                assertTrue(admission.admitUnauthenticated(
+                        attacker.id(), attacker.backend(), attacker.connection(), 1, 0));
+        }
+        var blocked = activate(admission, "hostile", new Object());
+        assertFalse(admission.admitUnauthenticated(
+                blocked.id(), blocked.backend(), blocked.connection(), 1, 0));
+
+        var metrics = admission.preAuthMetrics();
+        assertEquals(1, metrics.rejectedFrames());
+        assertEquals(1, metrics.rejectedBytes());
+
+        var legitimate = activate(admission, "healthy", new Object());
+        assertTrue(admission.admitUnauthenticated(
+                legitimate.id(), legitimate.backend(), legitimate.connection(), 1, 0));
+        var lease = admission.acquireAuthenticated(
+                legitimate.id(), legitimate.connection(), 1, 0);
+        assertNotNull(lease);
+        lease.close();
+    }
+
+    @Test
+    void backendPreAuthenticationByteBudgetSpansConnectionsAndRefills() {
+        var admission = new BackendIngressAdmission();
+        var first = activate(admission, "hostile", new Object());
+        for (int frame = 0;
+                frame < BackendIngressAdmission.PRE_AUTH_CONNECTION_FRAME_BURST;
+                frame++)
+            assertTrue(admission.admitUnauthenticated(
+                    first.id(), first.backend(), first.connection(), Wire.MAX_BYTES, 0));
+
+        var second = activate(admission, "hostile", new Object());
+        assertFalse(admission.admitUnauthenticated(
+                second.id(), second.backend(), second.connection(), Wire.MAX_BYTES, 0));
+        assertEquals(Wire.MAX_BYTES, admission.preAuthMetrics().rejectedBytes());
+        assertTrue(admission.admitUnauthenticated(
+                second.id(), second.backend(), second.connection(), Wire.MAX_BYTES, 1000));
+    }
+
+    @Test
+    void globalPreAuthenticationFrameBudgetSpansBackends() {
+        var admission = new BackendIngressAdmission();
+        for (int backendIndex = 0; backendIndex < 4; backendIndex++) {
+            String backend = "backend-" + backendIndex;
+            for (int connectionIndex = 0; connectionIndex < 2; connectionIndex++) {
+                var active = activate(admission, backend, new Object());
+                for (int frame = 0;
+                        frame < BackendIngressAdmission.PRE_AUTH_CONNECTION_FRAME_BURST;
+                        frame++)
+                    assertTrue(admission.admitUnauthenticated(
+                            active.id(), active.backend(), active.connection(), 0, 0));
+            }
+        }
+        var extra = activate(admission, "extra", new Object());
+        assertFalse(admission.admitUnauthenticated(
+                extra.id(), extra.backend(), extra.connection(), 0, 0));
+    }
+
+    @Test
+    void globalPreAuthenticationByteBudgetSpansBackends() {
+        var admission = new BackendIngressAdmission();
+        for (int backendIndex = 0; backendIndex < 4; backendIndex++) {
+            var active = activate(admission, "backend-" + backendIndex, new Object());
+            for (int frame = 0;
+                    frame < BackendIngressAdmission.PRE_AUTH_CONNECTION_FRAME_BURST;
+                    frame++)
+                assertTrue(admission.admitUnauthenticated(
+                        active.id(), active.backend(), active.connection(), Wire.MAX_BYTES, 0));
+        }
+        var extra = activate(admission, "extra", new Object());
+        assertFalse(admission.admitUnauthenticated(
+                extra.id(), extra.backend(), extra.connection(), Wire.MAX_BYTES, 0));
+    }
+
+    @Test
     void lifecycleRejectsStaleSourcesAndShutdown() {
         var admission = new BackendIngressAdmission();
         var old = activate(admission, new Object());
-        assertTrue(admission.admitUnauthenticated(old.id(), old.connection(), 0));
+        assertTrue(admission.admitUnauthenticated(
+                old.id(), old.backend(), old.connection(), 16, 0));
         var pending = admission.acquireAuthenticated(old.id(), old.connection(), 16, 0);
         assertNotNull(pending);
 
         long transition = admission.beginSwitch(old.id());
-        assertFalse(admission.admitUnauthenticated(old.id(), old.connection(), 0));
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), old.backend(), old.connection(), 16, 0));
         var currentConnection = new Object();
-        admission.completeSwitch(old.id(), transition, currentConnection);
-        assertFalse(admission.admitUnauthenticated(old.id(), old.connection(), 0));
-        assertTrue(admission.admitUnauthenticated(old.id(), currentConnection, 0));
+        admission.completeSwitch(old.id(), transition, old.backend(), currentConnection);
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), old.backend(), old.connection(), 16, 0));
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), "other-backend", currentConnection, 16, 0));
+        assertTrue(admission.admitUnauthenticated(
+                old.id(), old.backend(), currentConnection, 16, 0));
         var current = admission.acquireAuthenticated(old.id(), currentConnection, 16, 0);
         assertNotNull(current);
         pending.close();
         current.close();
 
         long disconnect = admission.beginDisconnect(old.id());
-        assertFalse(admission.admitUnauthenticated(old.id(), currentConnection, 0));
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), old.backend(), currentConnection, 16, 0));
         admission.finishDisconnect(old.id(), disconnect);
-        assertFalse(admission.admitUnauthenticated(old.id(), currentConnection, 0));
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), old.backend(), currentConnection, 16, 0));
 
         var reconnectedSource = new Object();
         long reconnect = admission.beginSwitch(old.id());
-        admission.completeSwitch(old.id(), reconnect, reconnectedSource);
-        assertTrue(admission.admitUnauthenticated(old.id(), reconnectedSource, 0));
+        admission.completeSwitch(old.id(), reconnect, old.backend(), reconnectedSource);
+        assertTrue(admission.admitUnauthenticated(
+                old.id(), old.backend(), reconnectedSource, 16, 0));
         var lease = admission.acquireAuthenticated(old.id(), reconnectedSource, 16, 0);
         assertNotNull(lease);
         admission.shutdown();
         lease.close();
-        assertFalse(admission.admitUnauthenticated(old.id(), reconnectedSource, 1000));
+        assertFalse(admission.admitUnauthenticated(
+                old.id(), old.backend(), reconnectedSource, 16, 1000));
         assertEquals(0, admission.pendingFrames());
         assertEquals(0, admission.retainedBytes());
     }
 
     private static ActivePlayer activate(BackendIngressAdmission admission, Object connection) {
+        return activate(admission, "backend", connection);
+    }
+
+    private static ActivePlayer activate(
+            BackendIngressAdmission admission, String backend, Object connection) {
         var player = UUID.randomUUID();
         long transition = admission.beginSwitch(player);
-        admission.completeSwitch(player, transition, connection);
-        return new ActivePlayer(player, connection);
+        admission.completeSwitch(player, transition, backend, connection);
+        return new ActivePlayer(player, backend, connection);
     }
 
     private static void fillConnection(
@@ -159,7 +270,8 @@ class BackendIngressAdmissionTest {
             ActivePlayer active,
             ArrayList<BackendIngressAdmission.Lease> leases) {
         for (int frame = 0; frame < BackendIngressAdmission.MAX_CONNECTION_PENDING_FRAMES; frame++) {
-            assertTrue(admission.admitUnauthenticated(active.id(), active.connection(), 0));
+            assertTrue(admission.admitUnauthenticated(
+                    active.id(), active.backend(), active.connection(), Wire.MAX_BYTES, 0));
             var lease = admission.acquireAuthenticated(
                     active.id(), active.connection(), Wire.MAX_BYTES, 0);
             assertNotNull(lease);
@@ -167,5 +279,5 @@ class BackendIngressAdmissionTest {
         }
     }
 
-    private record ActivePlayer(UUID id, Object connection) {}
+    private record ActivePlayer(UUID id, String backend, Object connection) {}
 }
