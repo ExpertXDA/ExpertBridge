@@ -21,6 +21,8 @@ final class ClientPhysics {
     private static final long PRESENTATION_NANOS = 100_000_000L;
     private static final long LEASE_NANOS = 600_000_000L;
     private static final long CONTEXT_BUDGET = 80L * 1024 * 1024;
+    // Leave room inside the 2 ms client-step target for expiry, input and presentation work.
+    private static final long PREDICTION_SLICE_NANOS = 1_500_000L;
     private static final int MAX_MODULES = 64;
     private static final Physics.Scene UNKNOWN = (kind, from, to) -> Physics.QueryResult.unknown();
     private static final Map<String, PhysicsInterpreter> kernels = new LinkedHashMap<>();
@@ -36,6 +38,7 @@ final class ClientPhysics {
     private static Transfer transfer;
     private static ClientLevel level;
     private static long session, contextBytes;
+    private static int predictionOffset;
     private static final boolean available = hasRuntime();
 
     private ClientPhysics() {}
@@ -99,6 +102,7 @@ final class ClientPhysics {
         contextBytes = 0;
         transfer = null;
         level = null;
+        predictionOffset = 0;
     }
 
     static void receive(PhysicsWire.Message packet) {
@@ -230,17 +234,24 @@ final class ClientPhysics {
     }
 
     static void tick(Minecraft minecraft) {
+        long now = System.nanoTime();
         if (level != minecraft.level) {
             objects.clear();
             level = minecraft.level;
+            predictionOffset = 0;
         }
-        long now = System.nanoTime();
         if (transfer != null && now - transfer.expires >= 0) transfer = null;
         if (level == null || minecraft.player == null || objects.isEmpty()) return;
         String dimension = level.dimension().identifier().toString();
         objects.values().removeIf(live -> !dimension.equals(live.spec.dimension()) || now - live.confirmedAt > LEASE_NANOS);
-        var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, 2_000_000);
-        for (Live live : objects.values()) {
+        var candidates = objects.values().toArray(Live[]::new);
+        long remaining = PREDICTION_SLICE_NANOS - (System.nanoTime() - now);
+        if (candidates.length == 0 || remaining <= 0) return;
+        var budget = new PhysicsInterpreter.Budget(PhysicsInterpreter.MAX_TICK_WORK, remaining);
+        int start = predictionOffset % candidates.length;
+        for (int i = 0; i < candidates.length; i++) {
+            int index = (start + i) % candidates.length;
+            var live = candidates[index];
             var checkpoint = live.checkpoint;
             var control = checkpoint.control();
             if (live.kernel == null || live.predictionFault || !control.predict() || now - live.confirmedAt > PRESENTATION_NANOS
@@ -263,7 +274,11 @@ final class ClientPhysics {
                 while (live.history.size() > 32) live.history.pollFirstEntry();
                 live.target(output, now, false);
             } catch (PhysicsInterpreter.ResourceLimit exhausted) {
-                if (exhausted.aggregate()) break;
+                if (exhausted.aggregate()) {
+                    // This object can reconcile to server checkpoints, and the next tick starts after it.
+                    predictionOffset = index + 1;
+                    break;
+                }
                 live.predictionFault = true;
             } catch (RuntimeException trap) {
                 live.predictionFault = true;
