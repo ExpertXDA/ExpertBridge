@@ -7,6 +7,9 @@ import java.util.UUID;
  * Close listener registrations when the consumer is disabled.
  */
 public interface ExpertBridgeApi extends BridgeInput, BridgeClients {
+    default boolean hasMultimedia() { return false; }
+    default Multimedia multimedia() { throw new UnsupportedOperationException("Multimedia unavailable on this adapter"); }
+
     default boolean hasActionPicks(){return false;}
     default ActionPicks actionPicks(){throw new UnsupportedOperationException("Action picks unavailable");}
     default boolean hasSceneButtons(){return false;}

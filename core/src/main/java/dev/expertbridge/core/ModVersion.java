@@ -16,15 +16,23 @@ public final class ModVersion {
     private ModVersion() {}
 
     public static String clientHelloVersion(String actual) {
-        if (!actual.startsWith("3.")) return actual;
+        if (!supportsCatalog(actual)) return actual;
         return COMPATIBLE_CLIENT_PREFIX + actual.split("\\+", 2)[0];
     }
 
     public static String clientReleaseVersion(String hello) {
         if (!hello.startsWith(COMPATIBLE_CLIENT_PREFIX)) return hello;
         String actual = hello.substring(COMPATIBLE_CLIENT_PREFIX.length());
-        if (actual.startsWith("3.") && FORMAT.matcher(actual).matches()) return actual;
+        if (supportsCatalog(actual) && FORMAT.matcher(actual).matches()) return actual;
         return hello;
+    }
+
+    static boolean supportsCatalog(String version) {
+        return version != null && (version.startsWith("3.") || supportsMultimedia(version));
+    }
+
+    static boolean supportsMultimedia(String version) {
+        return version != null && version.startsWith("4.");
     }
 
     public static int compare(String left, String right) {

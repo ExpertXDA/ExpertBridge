@@ -1,0 +1,282 @@
+package dev.expertbridge.core;
+
+import dev.expertbridge.api.Multimedia.Access;
+import dev.expertbridge.api.Multimedia.Format;
+import dev.expertbridge.api.Multimedia.Medium;
+import dev.expertbridge.api.Multimedia.Provider;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.Closeable;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+/** One listener and one independent queue per connection in a single medium. */
+public final class MultimediaRelay implements Closeable {
+    private static final long TICKET_LIFETIME = Duration.ofSeconds(15).toNanos();
+    private static final int CLIENT_LIMIT = 128;
+    private record Permit(UUID player, long expires) { }
+    private record Grant(Access access, Format format) { }
+
+    private final MultimediaRouter router;
+    private final Medium medium;
+    private final byte[] fingerprint;
+    private final SSLServerSocket listener;
+    private final SecureRandom random = new SecureRandom();
+    private final Map<String, Permit> tickets = new HashMap<>();
+    private final Map<UUID, Link> links = new HashMap<>();
+    private final Set<SSLSocket> sockets = new HashSet<>();
+    private final Semaphore handshakes = new Semaphore(16);
+    private boolean closed;
+
+    public MultimediaRelay(MultimediaRouter router, Medium medium, SSLContext context, byte[] fingerprint,
+                           InetSocketAddress bind) throws IOException {
+        this.router = router;
+        this.medium = medium;
+        this.fingerprint = fingerprint.clone();
+        listener = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
+        try {
+            listener.setEnabledProtocols(new String[] { "TLSv1.3" });
+            listener.bind(bind, 32);
+        } catch (IOException | RuntimeException error) {
+            closeQuietly(listener);
+            throw error;
+        }
+        Thread.startVirtualThread(this::accept);
+    }
+
+    public synchronized MultimediaControl.Endpoint offer(UUID player, long epoch, int publicPort) {
+        long now = System.nanoTime();
+        tickets.entrySet().removeIf(entry -> now - entry.getValue().expires() >= 0);
+        if (closed || links.size() >= CLIENT_LIMIT || links.containsKey(player) || tickets.size() >= CLIENT_LIMIT
+                || tickets.values().stream().anyMatch(permit -> permit.player().equals(player))) return null;
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        tickets.put(token(bytes), new Permit(player, now + TICKET_LIFETIME));
+        return new MultimediaControl.Endpoint(epoch, medium, publicPort == 0 ? listener.getLocalPort() : publicPort,
+                fingerprint, bytes);
+    }
+
+    public int port() { return listener.getLocalPort(); }
+    public synchronized int connected() { return links.size(); }
+    public synchronized boolean open() { return !closed; }
+
+    public synchronized void cancel(MultimediaControl.Endpoint endpoint) { tickets.remove(token(endpoint.ticket())); }
+
+    public void revoke(UUID player) {
+        Link link;
+        synchronized (this) {
+            tickets.values().removeIf(permit -> permit.player().equals(player));
+            link = links.remove(player);
+            if (link != null) link.stopped.set(true);
+        }
+        if (link != null) link.stop();
+    }
+
+    private void accept() {
+        while (open()) {
+            try {
+                var socket = (SSLSocket) listener.accept();
+                synchronized (this) {
+                    if (closed || !handshakes.tryAcquire()) {
+                        closeQuietly(socket);
+                        continue;
+                    }
+                    sockets.add(socket);
+                }
+                Thread.startVirtualThread(() -> authenticate(socket));
+            } catch (IOException failure) {
+                close();
+            }
+        }
+    }
+
+    private void authenticate(SSLSocket socket) {
+        Link admitted = null;
+        try {
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(5_000);
+            socket.startHandshake();
+            var in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            if (in.readInt() != MultimediaData.MAGIC) return;
+            byte[] ticket = new byte[32];
+            in.readFully(ticket);
+            var out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            socket.setSoTimeout(20_000);
+            synchronized (this) {
+                var permit = tickets.remove(token(ticket));
+                if (closed || permit == null || System.nanoTime() - permit.expires() >= 0
+                        || links.size() >= CLIENT_LIMIT || links.containsKey(permit.player())) return;
+                admitted = new Link(permit.player(), socket, in, out);
+                links.put(permit.player(), admitted);
+            }
+        } catch (IOException ignored) {
+            // Close failed connections without logging credentials or frame contents.
+        } finally {
+            handshakes.release();
+            if (admitted == null) forget(socket);
+        }
+        if (admitted != null) admitted.run();
+    }
+
+    private void forget(SSLSocket socket) {
+        synchronized (this) { sockets.remove(socket); }
+        closeQuietly(socket);
+    }
+
+    private static String token(byte[] bytes) { return Base64.getEncoder().encodeToString(bytes); }
+
+    private static void closeQuietly(Closeable closeable) {
+        try { closeable.close(); }
+        catch (IOException ignored) { }
+    }
+
+    @Override public void close() {
+        ArrayList<SSLSocket> snapshot;
+        ArrayList<Link> active;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            tickets.clear();
+            snapshot = new ArrayList<>(sockets);
+            active = new ArrayList<>(links.values());
+            active.forEach(link -> link.stopped.set(true));
+            sockets.clear();
+            links.clear();
+        }
+        closeQuietly(listener);
+        active.forEach(Link::stop);
+        snapshot.forEach(MultimediaRelay::closeQuietly);
+    }
+
+    private final class Link implements MultimediaRouter.Endpoint {
+        final UUID player;
+        final SSLSocket socket;
+        final DataInputStream in;
+        final DataOutputStream out;
+        final AtomicBoolean stopped = new AtomicBoolean();
+        final Map<UUID, Grant> grants = new LinkedHashMap<>();
+        final Semaphore ready = new Semaphore(0, false);
+        final AtomicBoolean signalled = new AtomicBoolean();
+        final LinkedBlockingDeque<MultimediaRouter.Delivery> frames =
+                new LinkedBlockingDeque<>(medium == Medium.AUDIO ? 12 : 3);
+
+        Link(UUID player, SSLSocket socket, DataInputStream in, DataOutputStream out) {
+            this.player = player;
+            this.socket = socket;
+            this.in = in;
+            this.out = out;
+        }
+
+        @Override public Provider provider() { return Provider.NATIVE; }
+        @Override public void grant(UUID channel, Access access, Format format) {
+            synchronized (grants) {
+                // Disconnect a link whose control stream cannot keep up with membership changes.
+                if (grants.size() >= 128 && !grants.containsKey(channel)) {
+                    stopped.set(true);
+                } else {
+                    grants.put(channel, new Grant(access, format));
+                }
+            }
+            signal();
+        }
+
+        @Override public void offer(MultimediaRouter.Delivery delivery) {
+            if (!frames.offerLast(delivery)) {
+                frames.pollFirst();
+                frames.offerLast(delivery);
+            }
+            signal();
+        }
+
+        void signal() {
+            if (signalled.compareAndSet(false, true)) ready.release();
+        }
+
+        void stop() {
+            stopped.set(true);
+            signal();
+            router.disconnect(player, medium, this);
+            forget(socket);
+        }
+
+        void run() {
+            try {
+                synchronized (router) {
+                    if (stopped.get()) return;
+                    router.connect(player, medium, this);
+                }
+                Thread.startVirtualThread(this::write);
+                while (!stopped.get()) {
+                    switch (in.readUnsignedByte()) {
+                        case MultimediaData.PUBLISH -> {
+                            UUID channel = MultimediaData.readId(in);
+                            boolean share = in.readBoolean();
+                            var frame = MultimediaData.readFrame(in, medium);
+                            if (!stopped.get()) router.publishPlayer(player, this, channel, frame, share);
+                        }
+                        case MultimediaData.CONTROLS -> {
+                            if (medium != Medium.AUDIO) throw new IOException("Unexpected video control");
+                            boolean muted = in.readBoolean();
+                            boolean deafened = in.readBoolean();
+                            synchronized (router) {
+                                if (!stopped.get()) router.controls(player, muted, deafened);
+                            }
+                        }
+                        case MultimediaData.KEEPALIVE -> { }
+                        default -> throw new IOException("Unexpected client media message");
+                    }
+                }
+            } catch (IOException ignored) {
+            } finally {
+                stop();
+                synchronized (MultimediaRelay.this) { links.remove(player, this); }
+            }
+        }
+
+        void write() {
+            try {
+                out.writeInt(MultimediaData.MAGIC);
+                out.flush();
+                while (!stopped.get()) {
+                    ready.acquire();
+                    signalled.set(false);
+                    Map<UUID, Grant> pending;
+                    synchronized (grants) {
+                        pending = new LinkedHashMap<>(grants);
+                        grants.clear();
+                    }
+                    for (var entry : pending.entrySet())
+                        MultimediaData.writeGrant(out, entry.getKey(), entry.getValue().access(), entry.getValue().format());
+                    var frame = frames.pollFirst();
+                    if (frame != null && !stopped.get() && router.canDeliver(player, this, frame))
+                        MultimediaData.writeOutput(out, frame);
+                    out.flush();
+                    if (!frames.isEmpty()) signal();
+                }
+            } catch (IOException ignored) {
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                stop();
+            }
+        }
+    }
+}
