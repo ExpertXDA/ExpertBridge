@@ -222,7 +222,13 @@ public final class VelocityBridge {
             visualRelay.tick();
             worldRelay.tick();
             for (var entry : peers.entrySet()) {
-                for (var ordered : entry.getValue().incoming.expire(now())) dispatchBackend(entry.getKey(), entry.getValue(), ordered);
+                entry.getValue()
+                        .incoming
+                        .expire(
+                                now(),
+                                ordered ->
+                                        dispatchBackend(
+                                                entry.getKey(), entry.getValue(), ordered));
                 recoverGap(entry.getKey(), entry.getValue());
             }
             for (var entry : peers.entrySet())
@@ -354,13 +360,7 @@ public final class VelocityBridge {
         if (lease == null) return;
         try {
             executor.execute(
-                    () -> {
-                        try {
-                            receiveBackend(player, backend, connection, frame);
-                        } finally {
-                            lease.close();
-                        }
-                    });
+                    () -> receiveBackend(player, backend, connection, frame, lease));
         } catch (RejectedExecutionException rejected) {
             lease.close();
         }
@@ -421,22 +421,41 @@ public final class VelocityBridge {
     }
 
     private void receiveBackend(
-            UUID player, String backend, ServerConnection connection, InternalWire.Frame frame) {
-        var peer = peers.get(player);
-        if (peer == null
-                || !peer.backend.equals(backend)
-                || connection
-                        .getPlayer()
-                        .getCurrentServer()
-                        .map(current -> !current.getServerInfo().equals(connection.getServerInfo()))
-                        .orElse(true)) return;
-        if (frame.kind() == InternalWire.CHALLENGE) {
-            respondToChallenge(player, peer, frame);
-            return;
+            UUID player,
+            String backend,
+            ServerConnection connection,
+            InternalWire.Frame frame,
+            BackendIngressAdmission.Lease lease) {
+        boolean handedOff = false;
+        try {
+            var peer = peers.get(player);
+            if (peer == null
+                    || !peer.backend.equals(backend)
+                    || connection
+                            .getPlayer()
+                            .getCurrentServer()
+                            .map(
+                                    current ->
+                                            !current
+                                                    .getServerInfo()
+                                                    .equals(connection.getServerInfo()))
+                            .orElse(true)) return;
+            if (frame.kind() == InternalWire.CHALLENGE) {
+                respondToChallenge(player, peer, frame);
+                return;
+            }
+            if (!frame.token().equals(peer.token) || !relayKind(frame.kind())) return;
+            long receivedAt = now();
+            handedOff = true;
+            peer.incoming.offer(
+                    frame,
+                    receivedAt,
+                    ordered -> dispatchBackend(player, peer, ordered),
+                    lease::close);
+            recoverGap(player, peer);
+        } finally {
+            if (!handedOff) lease.close();
         }
-        if (!frame.token().equals(peer.token) || !relayKind(frame.kind())) return;
-        for (var ordered : peer.incoming.offer(frame, now())) dispatchBackend(player, peer, ordered);
-        recoverGap(player, peer);
     }
 
     private void dispatchBackend(UUID player, BackendPeer peer, InternalWire.Frame frame) {

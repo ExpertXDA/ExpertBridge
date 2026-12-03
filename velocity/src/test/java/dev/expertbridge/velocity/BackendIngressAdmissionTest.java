@@ -1,10 +1,13 @@
 package dev.expertbridge.velocity;
 
+import dev.expertbridge.core.InternalWire;
+import dev.expertbridge.core.OrderedFrames;
 import dev.expertbridge.core.Wire;
 
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -253,6 +256,64 @@ class BackendIngressAdmissionTest {
         assertEquals(0, admission.retainedBytes());
     }
 
+    @Test
+    void reorderRetentionStaysChargedUntilDispatchExpiryOrClear() {
+        var admission = new BackendIngressAdmission();
+        var active = activate(admission, new Object());
+        var ordered = new OrderedFrames();
+        var delivered = new ArrayList<Long>();
+
+        var second = acquire(admission, active, 32, 0);
+        ordered.offer(
+                frame(active.id(), 2),
+                0,
+                value -> delivered.add(value.sequence()),
+                second::close);
+        assertEquals(1, admission.pendingFrames());
+        assertEquals(32, admission.retainedBytes());
+
+        var first = acquire(admission, active, 32, 1);
+        ordered.offer(
+                frame(active.id(), 1),
+                1,
+                value -> delivered.add(value.sequence()),
+                first::close);
+        assertEquals(List.of(1L, 2L), delivered);
+        assertEquals(0, admission.pendingFrames());
+        assertEquals(0, admission.retainedBytes());
+
+        var replay = acquire(admission, active, 32, 2);
+        ordered.offer(
+                frame(active.id(), 2),
+                2,
+                value -> delivered.add(value.sequence()),
+                replay::close);
+        assertEquals(0, admission.pendingFrames());
+
+        var expiring = acquire(admission, active, 32, 10);
+        ordered.offer(
+                frame(active.id(), 4),
+                10,
+                value -> delivered.add(value.sequence()),
+                expiring::close);
+        ordered.expire(1_509, value -> delivered.add(value.sequence()));
+        assertEquals(1, admission.pendingFrames());
+        ordered.expire(1_510, value -> delivered.add(value.sequence()));
+        assertEquals(List.of(1L, 2L, 4L), delivered);
+        assertEquals(0, admission.pendingFrames());
+        assertEquals(0, admission.retainedBytes());
+
+        var retired = acquire(admission, active, 32, 1_511);
+        ordered.offer(
+                frame(active.id(), 6),
+                1_511,
+                value -> delivered.add(value.sequence()),
+                retired::close);
+        ordered.clear();
+        assertEquals(0, admission.pendingFrames());
+        assertEquals(0, admission.retainedBytes());
+    }
+
     private static ActivePlayer activate(BackendIngressAdmission admission, Object connection) {
         return activate(admission, "backend", connection);
     }
@@ -277,6 +338,19 @@ class BackendIngressAdmissionTest {
             assertNotNull(lease);
             leases.add(lease);
         }
+    }
+
+    private static BackendIngressAdmission.Lease acquire(
+            BackendIngressAdmission admission, ActivePlayer active, int bytes, long now) {
+        assertTrue(admission.admitUnauthenticated(active.id(), active.backend(), active.connection(), bytes, now));
+        var lease = admission.acquireAuthenticated(active.id(), active.connection(), bytes, now);
+        assertNotNull(lease);
+        return lease;
+    }
+
+    private static InternalWire.Frame frame(UUID player, long sequence) {
+        return new InternalWire.Frame(
+                InternalWire.UI, player, UUID.randomUUID(), sequence, new byte[] {1});
     }
 
     private record ActivePlayer(UUID id, String backend, Object connection) {}

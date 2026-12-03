@@ -43,12 +43,18 @@ final class BackendActions {
             }
         }
         peers.put(player, next);
-        if (previous != null) releaseUnused(previous.ids);
+        if (previous != null) {
+            previous.incoming.clear();
+            releaseUnused(previous.ids);
+        }
     }
 
     void removePeer(UUID player) {
         var previous = peers.remove(player);
-        if (previous != null) releaseUnused(previous.ids);
+        if (previous != null) {
+            previous.incoming.clear();
+            releaseUnused(previous.ids);
+        }
     }
 
     void receive(UUID player, BackendPeer peer, byte[] payload) {
