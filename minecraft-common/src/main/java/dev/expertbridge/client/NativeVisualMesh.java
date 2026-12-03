@@ -225,6 +225,11 @@ public final class NativeVisualMesh {
         return warmup.ready();
     }
 
+    static void releaseCatalog(String namespace) {
+        var catalog = catalogs.remove(namespace);
+        if (catalog != null) catalog.ready().cancel(false);
+    }
+
     static void warmCatalogs() {
         long now = System.nanoTime();
         for (var item : List.copyOf(catalogs.entrySet())) {

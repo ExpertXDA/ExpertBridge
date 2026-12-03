@@ -193,6 +193,14 @@ public final class ClientAudioBank {
         bank.events().forEach((id, value) -> access.bridge$registry().remove(id, value));
         bank.resources().forEach((id, value) -> access.bridge$soundCache().remove(id, value));
     }
+    static void release(Visuals.AudioBank descriptor) {
+        var bank = banks.get(descriptor.namespace());
+        if (bank == null || !bank.descriptor().equals(descriptor)) return;
+        banks.remove(descriptor.namespace());
+        readiness.remove(descriptor.namespace());
+        remove(bank);
+        Minecraft.getInstance().getSoundManager().reload();
+    }
     public static void clear() {
         for(UUID id:List.copyOf(relative.keySet()))stopRelative(id);
         boolean hadBank = !banks.isEmpty();

@@ -6,6 +6,7 @@ import java.nio.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -33,10 +34,13 @@ public final class ClientResourcePacks {
         void close();
     }
     private static final Map<String, Map<Identifier, byte[]>> packs = new LinkedHashMap<>();
+    private static final Map<String, String> mounted = new HashMap<>();
     private static final Set<String> ready = new HashSet<>();
     private static final ClientResourceReloadGuard reloads = new ClientResourceReloadGuard();
     private static CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private static long generation;
+    private static long releaseRevision, refreshedRevision;
+    private static boolean releaseRefreshQueued;
     private static int queued;
     private static Coordination coordinator;
     private record Plan(String hash, CollectionWindow window) {}
@@ -163,9 +167,10 @@ public final class ClientResourcePacks {
     }
     private static void number(JsonObject p,String key,double fallback,double min,double max) { double n=p.has(key)?p.get(key).getAsDouble():fallback; if(!Double.isFinite(n)||n<min||n>max)throw new IllegalArgumentException("Font "+key); }
 
-    static CompletableFuture<Void> install(String namespace, String hash, Map<Identifier,byte[]> assets) {
+    static CompletableFuture<Void> install(String namespace, String hash, Map<Identifier,byte[]> assets,
+                                           BooleanSupplier active) {
         if (coordinator != null) {
-            try { return stageInstall(namespace, hash, assets); }
+            try { return stageInstall(namespace, hash, assets, active); }
             finally { finishPlan(namespace, hash); }
         }
         if(assets.isEmpty() && !packs.containsKey(namespace)) return CompletableFuture.completedFuture(null);
@@ -173,31 +178,32 @@ public final class ClientResourcePacks {
         queued++;
         long token=generation;
         tail=tail.handle((v,e)->null).thenComposeAsync(v->{
-            if(token!=generation) return CompletableFuture.failedFuture(new IllegalStateException("Expired resource session"));
-            if (sameAssets(packs.get(namespace), assets)) return CompletableFuture.completedFuture(null);
+            if (token != generation || !active.getAsBoolean()) return CompletableFuture.completedFuture(null);
+            if (sameAssets(packs.get(namespace), assets)) {
+                if (!assets.isEmpty()) mounted.put(namespace, hash);
+                return CompletableFuture.completedFuture(null);
+            }
             if (!fitsGuiBudget(namespace, assets))
                 return CompletableFuture.failedFuture(new IllegalArgumentException("Session GUI budget"));
             if (!reloads.reserve()) return CompletableFuture.failedFuture(new IllegalStateException("Bridge resource reload budget"));
             var client = Minecraft.getInstance();
             var timer = CompletableFuture.delayedExecutor(reloads.delay(System.nanoTime()), TimeUnit.NANOSECONDS, client);
             return CompletableFuture.completedFuture(null).thenComposeAsync(ignored -> {
-                if (token != generation)
-                    return CompletableFuture.failedFuture(new IllegalStateException("Expired resource session"));
+                if (token != generation || !active.getAsBoolean()) return CompletableFuture.completedFuture(null);
                 ready.remove(namespace);
-                if (assets.isEmpty()) packs.remove(namespace);
-                else packs.put(namespace, assets);
+                putPack(namespace, hash, assets);
                 reloads.started(System.nanoTime());
                 return client.reloadResourcePacks();
             }, timer).handleAsync((unused, failure)->{
-                if(token==generation) {
+                if(token==generation && active.getAsBoolean()) {
                     if (failure == null) {
                         reloads.applied();
                         if (!assets.isEmpty()) ready.add(namespace);
                     }
-                    else { packs.remove(namespace); ready.remove(namespace); }
+                    else { putPack(namespace, hash, Map.of()); ready.remove(namespace); }
                 }
                 if(failure==null) return CompletableFuture.<Void>completedFuture(null);
-                if(token!=generation) return CompletableFuture.<Void>failedFuture(failure);
+                if(token!=generation || !active.getAsBoolean()) return CompletableFuture.<Void>failedFuture(failure);
                 // Flush any partially loaded native resources before reporting failure or starting another install.
                 return Minecraft.getInstance().reloadResourcePacks().handle((v2,e2)->{
                     throw new java.util.concurrent.CompletionException(failure);
@@ -207,26 +213,31 @@ public final class ClientResourcePacks {
         tail=tail.whenCompleteAsync((v,e)->queued--,Minecraft.getInstance());
         return tail;
     }
-    private static CompletableFuture<Void> stageInstall(String namespace, String hash, Map<Identifier,byte[]> assets) {
+    private static CompletableFuture<Void> stageInstall(String namespace, String hash, Map<Identifier,byte[]> assets,
+                                                        BooleanSupplier active) {
         long session = generation;
         // Report queued native work while the previous stack can still draw the indicator.
         if (!sameAssets(packs.get(namespace), assets)) showLoading(namespace, hash, "apply", 0, -1);
         final class Change implements StagedChange {
             private Map<Identifier,byte[]> previous;
+            private String previousHash;
             private boolean wasReady, published;
 
             @Override
             public boolean publish() {
-                if (session != generation) throw new IllegalStateException("Expired resource session");
+                if (session != generation || !active.getAsBoolean()) return false;
                 previous = packs.get(namespace);
-                if (sameAssets(previous, assets)) return false;
+                previousHash = mounted.get(namespace);
+                if (sameAssets(previous, assets)) {
+                    if (!assets.isEmpty()) mounted.put(namespace, hash);
+                    return false;
+                }
                 if (!fitsGuiBudget(namespace, assets)) {
                     throw new IllegalArgumentException("Session GUI budget");
                 }
                 if (!reloads.reserve()) throw new IllegalStateException("Bridge resource reload budget");
                 wasReady = ready.remove(namespace);
-                if (assets.isEmpty()) packs.remove(namespace);
-                else packs.put(namespace, assets);
+                putPack(namespace, hash, assets);
                 published = true;
                 showLoading(namespace, hash, "apply", 0, -1);
                 return true;
@@ -234,19 +245,78 @@ public final class ClientResourcePacks {
 
             @Override
             public void rollback() {
-                if (!published || session != generation) return;
-                if (previous == null) packs.remove(namespace);
-                else packs.put(namespace, previous);
+                if (!published || session != generation || !active.getAsBoolean()) return;
+                putPack(namespace, previousHash, previous == null ? Map.of() : previous);
                 if (wasReady) ready.add(namespace);
                 else ready.remove(namespace);
             }
         }
         var change = new Change();
         return coordinator.stage(change).thenRun(() -> {
-            if (session != generation) throw new IllegalStateException("Expired resource session");
+            if (session != generation || !active.getAsBoolean()) return;
             if (change.published) reloads.applied();
             if (!assets.isEmpty() && sameAssets(packs.get(namespace), assets)) ready.add(namespace);
         });
+    }
+
+    private static void putPack(String namespace, String hash, Map<Identifier,byte[]> assets) {
+        if (assets.isEmpty()) {
+            packs.remove(namespace);
+            mounted.remove(namespace);
+        } else {
+            packs.put(namespace, assets);
+            mounted.put(namespace, hash);
+        }
+    }
+
+    static void release(String namespace, String hash) {
+        if (!hash.equals(mounted.get(namespace))) return;
+        putPack(namespace, hash, Map.of());
+        ready.remove(namespace);
+        releaseRevision++;
+        if (!releaseRefreshQueued) refreshReleasedPacks(generation, 0);
+    }
+
+    private static void refreshReleasedPacks(long session, int retries) {
+        if (session != generation) return;
+        releaseRefreshQueued = true;
+        var client = Minecraft.getInstance();
+        // Capture the changes at apply time, since more releases can be collected
+        // while the preceding native reload is still running.
+        final class Refresh implements StagedChange {
+            long revision;
+
+            @Override public boolean publish() {
+                if (session != generation) return false;
+                revision = releaseRevision;
+                return true;
+            }
+            @Override public void rollback() { }
+        }
+        var refresh = new Refresh();
+        CompletableFuture<Void> nativeApply;
+        if (coordinator == null) {
+            nativeApply = tail = tail.handle((v, e) -> null).thenComposeAsync(v -> refresh.publish()
+                    ? client.reloadResourcePacks() : CompletableFuture.completedFuture(null), client);
+        } else {
+            nativeApply = coordinator.stage(refresh);
+        }
+        nativeApply.whenCompleteAsync((v, failure) -> {
+            if (session != generation) return;
+            if (failure == null) {
+                refreshedRevision = refresh.revision;
+                releaseRefreshQueued = false;
+                if (refreshedRevision < releaseRevision) refreshReleasedPacks(session, 0);
+                return;
+            }
+            if (retries >= 2) {
+                releaseRefreshQueued = false;
+                ClientBridge.recordError("Could not refresh the native stack after releasing a Bridge pack");
+                return;
+            }
+            CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS, client)
+                    .execute(() -> refreshReleasedPacks(session, retries + 1));
+        }, client);
     }
 
     private static boolean sameAssets(Map<Identifier,byte[]> previous, Map<Identifier,byte[]> next) {
@@ -284,7 +354,11 @@ public final class ClientResourcePacks {
         visibleLoading.clear();
         initialPlans.values().forEach(plan -> plan.window().close());
         initialPlans.clear();
-        generation++; boolean changed=!packs.isEmpty(); packs.clear(); ready.clear();
+        boolean changed = !packs.isEmpty() || refreshedRevision < releaseRevision;
+        generation++;
+        releaseRefreshQueued = false;
+        refreshedRevision = releaseRevision = 0;
+        packs.clear(); mounted.clear(); ready.clear();
         if (!changed) return;
         if (coordinator != null) {
             coordinator.stage(new StagedChange() {

@@ -24,6 +24,13 @@ public final class ServerVisuals implements Visuals {
     private record SharedBundle(String hash, byte[] bytes, PreparedResourceBundle prepared) {}
     private record ResourceProgress(long sent, long total) {}
     private record ResourceRetry(String hash, long at) {}
+    private static final class ResourceDemand {
+        final String hash;
+        final Set<Object> profiles = new HashSet<>();
+        boolean direct;
+
+        ResourceDemand(String hash) { this.hash = hash; }
+    }
     private static final class ResourceTransfer {
         final String namespace; final SharedBundle bundle; int next; ResourceChunkPreparation.Ticket preparation;
         ResourceTransfer(String namespace, SharedBundle bundle) { this.namespace=namespace; this.bundle=bundle; }
@@ -49,6 +56,7 @@ public final class ServerVisuals implements Visuals {
         final Set<String> cachedHashes = new HashSet<>();
         final Set<String> cachedBundleHashes = new HashSet<>();
         final Map<String, String> resourceBundles = new HashMap<>();
+        final Map<String, ResourceDemand> resourceDemands = new HashMap<>();
         final Map<String, String> readyResourceBundles = new HashMap<>();
         final Map<String, Wire.ResourceCatalog> readyCatalogs = new HashMap<>();
         final LinkedHashMap<String, Integer> resourceAttempts = new LinkedHashMap<>();
@@ -195,7 +203,7 @@ public final class ServerVisuals implements Visuals {
             v.resourceBundles.remove(ns);v.resourceDeadlines.remove(ns);
             if(v.relayedResources) {v.resourceBusy.add(ns);continue;}
             var bundle=bundles.get(hash);
-            if(bundle!=null)installPreparedResourceBundle(id,ns,bundle.prepared());
+            if(bundle!=null)installBundle(id,ns,bundle.prepared());
             else {rememberResource(v,ns,v.resourceProgress.getOrDefault(ns,new ResourceProgress(0,-1)));v.resourceFailures.put(ns,ResourceFailure.ARCHIVE_UNAVAILABLE);}
         }
         // Non-ready transfers and pending reload ACKs retain their advertised exact hash/deadline.
@@ -225,6 +233,11 @@ public final class ServerVisuals implements Visuals {
             // Backoff belongs to the viewer attempt, not to the evictable archive cache.
             if (!v.relayedResources && v.resourceAttempts.getOrDefault(namespace + "/" + hash, 0) < 3)
                 v.resourceRetries.put(namespace, new ResourceRetry(hash, clock.getAsLong() + 5_000));
+            else {
+                var demand = v.resourceDemands.get(namespace);
+                if (demand != null && demand.hash.equals(hash) && demand.profiles.isEmpty())
+                    v.resourceDemands.remove(namespace);
+            }
         }
     }
 
@@ -342,6 +355,63 @@ public final class ServerVisuals implements Visuals {
     @Override
     public boolean installPreparedResourceBundle(UUID viewer, String namespace, PreparedResourceBundle prepared) {
         thread();
+        if (!installBundle(viewer, namespace, prepared)) return false;
+        resourceDemand(viewers.get(viewer), namespace, prepared.hash()).direct = true;
+        return true;
+    }
+
+    void claimProfileBundle(UUID viewer, long epoch, String namespace, PreparedResourceBundle prepared, Object profile) {
+        thread();
+        var v = viewers.get(viewer);
+        if (v == null || v.epoch != epoch) return;
+        if (installBundle(viewer, namespace, prepared))
+            resourceDemand(v, namespace, prepared.hash()).profiles.add(profile);
+    }
+
+    void claimExistingProfileBundle(UUID viewer, long epoch, String namespace, String hash, Object profile) {
+        thread();
+        var v = viewers.get(viewer);
+        if (v == null || v.epoch != epoch) return;
+        var demand = v.resourceDemands.get(namespace);
+        if (demand != null && demand.hash.equals(hash)) demand.profiles.add(profile);
+    }
+
+    private static ResourceDemand resourceDemand(Viewer v, String namespace, String hash) {
+        var demand = v.resourceDemands.get(namespace);
+        if (demand != null && demand.hash.equals(hash)) return demand;
+        demand = new ResourceDemand(hash);
+        v.resourceDemands.put(namespace, demand);
+        return demand;
+    }
+
+    void releaseProfileBundle(UUID viewer, long epoch, String namespace, String hash, Object profile) {
+        thread();
+        var v = viewers.get(viewer);
+        if (v == null || v.epoch != epoch) return;
+        var demand = v.resourceDemands.get(namespace);
+        if (demand == null || !demand.hash.equals(hash) || !demand.profiles.remove(profile)
+                || demand.direct || !demand.profiles.isEmpty()) return;
+        v.resourceDemands.remove(namespace);
+        v.resourceBundles.remove(namespace, hash);
+        v.readyResourceBundles.remove(namespace, hash);
+        v.readyCatalogs.remove(namespace);
+        v.resourceRetries.remove(namespace);
+        v.resourceDeadlines.remove(namespace);
+        v.resourceFailures.remove(namespace);
+        v.resourceBusy.remove(namespace);
+        v.resourceProgress.remove(namespace);
+        v.resourceLastHash.remove(namespace);
+        v.resourceAttempts.remove(namespace + "/" + hash);
+        v.audioBanks.remove(namespace);
+        var transfer = v.resourceTransfers.remove(namespace);
+        if (resourcePreparation != null && transfer != null && transfer.preparation != null)
+            resourcePreparation.cancel(transfer.preparation);
+        v.pending.keySet().removeIf(key -> key.startsWith("resource/" + namespace + "/"));
+        if (v.version >= Visuals.RESOURCE_RELEASE_VERSION)
+            v.pending.put("resource-release/" + namespace + "/" + hash, new VisualWire.ResourceRelease(namespace, hash));
+    }
+
+    private boolean installBundle(UUID viewer, String namespace, PreparedResourceBundle prepared) {
         var v = viewers.get(viewer);
         if (v == null || v.version < 13 || prepared == null
                 || namespace == null || !namespace.matches("[a-z0-9_.-]{1,64}")) return false;
@@ -1200,6 +1270,7 @@ public final class ServerVisuals implements Visuals {
         var resourcePending = new LinkedHashMap<String, VisualWire.Operation>();
         v.pending.forEach((key, op) -> {
             if (op instanceof VisualWire.ResourceChunk || op instanceof VisualWire.ResourceReference
+                    || op instanceof VisualWire.ResourceRelease
                     || op instanceof VisualWire.AudioPlay) resourcePending.put(key, op);
         });
         v.pending.clear();
@@ -1283,7 +1354,7 @@ public final class ServerVisuals implements Visuals {
                 if (entry.getValue().at() > now) continue;
                 v.resourceRetries.remove(entry.getKey());
                 var bundle = bundles.get(entry.getValue().hash());
-                if (bundle != null) installPreparedResourceBundle(id, entry.getKey(), bundle.prepared());
+                if (bundle != null) installBundle(id, entry.getKey(), bundle.prepared());
                 else v.resourceFailures.put(entry.getKey(),ResourceFailure.ARCHIVE_UNAVAILABLE);
             }
             if (v.pending.isEmpty() && v.cues.isEmpty() && v.pendingLeases.isEmpty() && v.resourceTransfers.isEmpty()) {
@@ -1346,7 +1417,7 @@ public final class ServerVisuals implements Visuals {
                 if (entry.getValue() instanceof VisualWire.ForgetAsset)
                     orderedPending.put(entry.getKey(), entry.getValue());
             for (var entry : v.pending.entrySet())
-                if (entry.getValue() instanceof VisualWire.ForgetMesh)
+                if (entry.getValue() instanceof VisualWire.ForgetMesh || entry.getValue() instanceof VisualWire.ResourceRelease)
                     orderedPending.put(entry.getKey(), entry.getValue());
             for (var entry : v.pending.entrySet())
                 if (entry.getValue() instanceof VisualWire.MeshChunk || entry.getValue() instanceof VisualWire.MeshReference)
@@ -1420,7 +1491,8 @@ public final class ServerVisuals implements Visuals {
                         || operation instanceof VisualWire.CueBatch || operation instanceof VisualWire.Clear
                         || operation instanceof VisualWire.Remove || operation instanceof VisualWire.Lease
                         || operation instanceof VisualWire.AudioPlay
-                        || operation instanceof VisualWire.ForgetAsset || operation instanceof VisualWire.ForgetMesh;
+                        || operation instanceof VisualWire.ForgetAsset || operation instanceof VisualWire.ForgetMesh
+                        || operation instanceof VisualWire.ResourceRelease;
                 if(protectedDispatch!=null&&!visualBatch.isEmpty()&&batchCritical&&!priorityOperation)break;
                 if (!priorityOperation && budgetBytes + frameCost > BYTES_PER_SECOND - CUE_BYTE_RESERVE) break;
                 if (budgetBytes + frameCost > BYTES_PER_SECOND) break;
@@ -1489,6 +1561,7 @@ public final class ServerVisuals implements Visuals {
                 // Bundles and one-shot cues survive scene snapshots explicitly.
                 if (v.sceneRevision != revision && !(sentOperation instanceof VisualWire.ResourceChunk
                         || sentOperation instanceof VisualWire.ResourceReference
+                        || sentOperation instanceof VisualWire.ResourceRelease
                         || sentOperation instanceof VisualWire.CueEvent || sentOperation instanceof VisualWire.CueBatch
                         || sentOperation instanceof VisualWire.AudioPlay)) return;
                 if (original instanceof VisualWire.Put put)

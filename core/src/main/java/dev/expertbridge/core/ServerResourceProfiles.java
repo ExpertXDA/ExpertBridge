@@ -332,8 +332,12 @@ final class ServerResourceProfiles implements ResourceProfiles {
                 var state = inspect(current);
                 if (state.stage() == Stage.PREPARING) request(current);
                 if (state.stage() == Stage.READY && !current.announced) {
-                    for (Entry entry : current.profile.preparation())
+                    for (Entry entry : current.profile.preparation()) {
                         if (entry.artifact() instanceof VisualAsset asset) pin(current, asset);
+                        if (entry.artifact() instanceof Bundle bundle)
+                            visuals.claimExistingProfileBundle(current.key.viewer(), current.session.epoch(),
+                                    bundle.namespace(), bundle.archive().hash(), current);
+                    }
                     current.announced = true;
                     var event = new CatalogReady(current.key.viewer(), state.profile(), state.revision(),
                             state.ownerGeneration(), state.epoch(), state.backend());
@@ -441,10 +445,12 @@ final class ServerResourceProfiles implements ResourceProfiles {
             UUID viewer = work.key.viewer();
             // Independent preparation must proceed while native or other dependencies are waiting.
             var state = raw(work, entry);
+            if (entry.artifact() instanceof Bundle bundle && state != ItemState.REJECTED)
+                visuals.claimProfileBundle(viewer, work.session.epoch(), bundle.namespace(), bundle.archive(), work);
             if (state == ItemState.READY && entry.artifact() instanceof VisualAsset asset) pin(work, asset);
             if (state != ItemState.WAITING) continue;
             switch (entry.artifact()) {
-                case Bundle bundle -> visuals.installPreparedResourceBundle(viewer, bundle.namespace(), bundle.archive());
+                case Bundle ignored -> { }
                 case VisualAsset asset -> {
                     if (visuals.prepareProfileAsset(viewer, work.session.epoch(), asset.asset(), asset.sha256())) pin(work, asset);
                 }
@@ -532,6 +538,10 @@ final class ServerResourceProfiles implements ResourceProfiles {
         this.work.remove(work.key, work);
         pending.remove(work);
         releasePins(work);
+        for (Entry entry : work.profile.preparation())
+            if (entry.artifact() instanceof Bundle bundle)
+                visuals.releaseProfileBundle(work.key.viewer(), work.session.epoch(),
+                        bundle.namespace(), bundle.archive().hash(), work);
     }
 
     private void pin(Work work, VisualAsset asset) {

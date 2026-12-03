@@ -30,8 +30,18 @@ final class ClientResourceBundle {
     private static final Map<String, Pending> pending = new HashMap<>();
     private record Installed(String hash, int definitions, Visuals.AudioBank audio) {}
     private record Installing(String scope, String namespace, String hash, long session) {}
+    private static final class Attempt {
+        final Installing key;
+        volatile boolean cancelled;
+        Visuals.AudioBank audio;
+        boolean ownsCatalog;
+
+        Attempt(Installing key) { this.key = key; }
+        boolean active() { return !cancelled && key.session() == generation; }
+    }
+    private static final Map<String, Attempt> attempts = new HashMap<>();
     private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
-    private static final Set<Installing> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Set<Attempt> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
     // A cache reference holds an existing entry until the single unpack worker clones it.
     // Downloaded archives hold fresh buffers and keep their previous admission limit.
@@ -50,6 +60,7 @@ final class ClientResourceBundle {
         pending.clear();
         installed.clear();
         residentDefinitions.clear();
+        attempts.clear();
         generation++;
         resetReferenceBudget();
         ClientResourcePacks.clear();
@@ -65,7 +76,9 @@ final class ClientResourceBundle {
     }
     static boolean accept(VisualWire.Operation operation, long epoch, String scope) {
         try {
-            if (operation instanceof VisualWire.ResourceReference ref) {
+            if (operation instanceof VisualWire.ResourceRelease release) {
+                release(release.namespace(), release.sha256());
+            } else if (operation instanceof VisualWire.ResourceReference ref) {
                 referencesReceived++;
                 if (acknowledgeInstalled(ref.namespace(), ref.sha256(), epoch, true)) return true;
                 ClientResourcePacks.startLoading(ref.namespace(), ref.sha256(), "verify", 0, -1);
@@ -105,6 +118,27 @@ final class ClientResourceBundle {
             return true;
         } catch (RuntimeException invalid) { return false; }
     }
+
+    private static void release(String namespace, String hash) {
+        var assembly = pending.get(namespace);
+        if (assembly != null && assembly.hash.equals(hash)) pending.remove(namespace);
+        var attempt = attempts.get(namespace);
+        if (attempt != null && attempt.key.hash().equals(hash)) {
+            attempts.remove(namespace);
+            attempt.cancelled = true;
+            if (attempt.ownsCatalog) {
+                residentDefinitions.remove(namespace);
+                NativeVisualMesh.releaseCatalog(namespace);
+            }
+            if (attempt.audio != null) ClientAudioBank.release(attempt.audio);
+        }
+        var current = installed.get(namespace);
+        if (current != null && current.hash().equals(hash)) installed.remove(namespace);
+        ClientPcmBank.release(namespace, hash);
+        ClientResourcePacks.release(namespace, hash);
+        ClientResourcePacks.finishPlan(namespace, hash);
+        ClientResourcePacks.finishLoading(namespace, hash);
+    }
     private static boolean acknowledgeInstalled(String namespace, String hash, long epoch, boolean send) {
         var current = installed.get(namespace);
         if (current == null || !current.hash().equals(hash)) return false;
@@ -120,48 +154,51 @@ final class ClientResourceBundle {
 
     private static boolean install(String namespace, String hash, byte[] data, long epoch, String scope) {
         return submitInstall(scope, namespace, hash, 0,
-                session -> unpack(namespace, hash, data, epoch, session, scope));
+                attempt -> unpack(namespace, hash, data, epoch, attempt, scope));
     }
     private static boolean installCached(String namespace, String hash, MeshCacheClient.BytesHandle handle,
                                          long epoch, String scope) {
         ClientResourcePacks.progress(namespace, hash);
         return submitInstall(scope, namespace, hash, handle.size(),
-                session -> unpack(namespace, hash, handle.copyForWorker(), epoch, session, scope));
+                attempt -> unpack(namespace, hash, handle.copyForWorker(), epoch, attempt, scope));
     }
     private static boolean submitInstall(String scope, String namespace, String hash, int referenceBytes,
-                                         java.util.function.LongConsumer task) {
+                                         java.util.function.Consumer<Attempt> task) {
         final long session = generation;
         var key = new Installing(scope, namespace, hash, session);
-        if (!installing.add(key)) return true;
+        var current = attempts.get(namespace);
+        if (current != null && current.key.equals(key) && current.active()) return true;
         boolean reference = referenceBytes > 0;
         var slots = reference ? referencedInstalls : downloadedInstalls;
         if (!slots.tryAcquire()) {
-            installing.remove(key);
             failed(namespace, hash, session);
             return false;
         }
         if (reference && !reserveReferenceBytes(session, referenceBytes)) {
             slots.release();
-            installing.remove(key);
             failed(namespace, hash, session);
             return false;
         }
+        var attempt = new Attempt(key);
+        installing.add(attempt);
         try {
             worker.execute(() -> {
                 try {
-                    if (session == generation) task.accept(session);
+                    if (attempt.active()) task.accept(attempt);
                 } finally {
-                    installing.remove(key);
+                    installing.remove(attempt);
                     slots.release();
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException busy) {
-            installing.remove(key);
+            installing.remove(attempt);
             slots.release();
             if (reference) releaseReferenceBytes(session, referenceBytes);
             failed(namespace, hash, session);
             return false;
         }
+        if (current != null) current.cancelled = true;
+        attempts.put(namespace, attempt);
         installed.remove(namespace);
         ClientResourcePacks.showLoading(namespace, hash, "verify", 0, -1);
         return true;
@@ -177,9 +214,9 @@ final class ClientResourceBundle {
     private static synchronized void resetReferenceBudget() {
         referencedBytes = 0;
     }
-    private static void unpack(String namespace, String hash, byte[] data, long epoch, long session, String scope) {
+    private static void unpack(String namespace, String hash, byte[] data, long epoch, Attempt attempt, String scope) {
         if (!VisualMeshAssembly.sha256(data).equals(hash) || data.length < 4
-                || data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4) { failed(namespace, hash, session); return; }
+                || data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4) { failed(attempt); return; }
         var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
         var archiveMeshHashes = new HashMap<String, String>();
         var definitions = new LinkedHashMap<String, byte[]>();
@@ -192,41 +229,42 @@ final class ClientResourceBundle {
         try (var zip = new ZipInputStream(new ByteArrayInputStream(data))) {
             int entries = 0;
             for (var entry=zip.getNextEntry(); entry!=null; entry=zip.getNextEntry()) {
-                if (++entries > 2048 || !names.add(entry.getName()) || entry.getName().length() > 256 || entry.getName().startsWith("/") || entry.getName().contains("\\") || entry.getName().contains("..")) { failed(namespace, hash, session); return; }
+                if (!attempt.active()) return;
+                if (++entries > 2048 || !names.add(entry.getName()) || entry.getName().length() > 256 || entry.getName().startsWith("/") || entry.getName().contains("\\") || entry.getName().contains("..")) { failed(attempt); return; }
                 if (entry.isDirectory()) continue;
                 if (entry.getName().equals("audio/manifest.json")) audioManifest = true;
                 int remaining = (int)(32L * 1024 * 1024 - total);
                 byte[] encoded = zip.readNBytes(remaining + 1);
                 total += encoded.length;
-                if (total > 32L * 1024 * 1024) { failed(namespace, hash, session); return; }
+                if (total > 32L * 1024 * 1024) { failed(attempt); return; }
                 if (entry.getName().startsWith("assets/")) guiEntries.put(entry.getName(), encoded);
                 if (entry.getName().startsWith("media/")) mediaEntries.put(entry.getName(), encoded);
                 String path = entry.getName();
                 if (path.equals("manifest.tsv")) manifest = encoded;
                 if (path.startsWith("asset/") && path.endsWith(".asset")) definitions.put(path, encoded);
                 if (!path.startsWith("mesh/") || !path.endsWith(".mesh")) continue;
-                if (encoded.length > VisualMesh.MAX_ENCODED_BYTES) { failed(namespace, hash, session); return; }
+                if (encoded.length > VisualMesh.MAX_ENCODED_BYTES) { failed(attempt); return; }
                 meshes.put(path, VisualMeshCodec.decode(encoded));
                 archiveMeshHashes.put(path, VisualMeshAssembly.sha256(encoded));
             }
-            if (entries == 0) { failed(namespace, hash, session); return; }
-        } catch (IOException | IllegalArgumentException bad) { failed(namespace, hash, session); return; }
-        if (session != generation) return;
+            if (entries == 0) { failed(attempt); return; }
+        } catch (IOException | IllegalArgumentException bad) { failed(attempt); return; }
+        if (!attempt.active()) return;
         Map<ActionId, Visuals.PreparedMeshAsset> preparedDefinitions = new LinkedHashMap<>();
         try {
             var checked = VisualCatalogArchive.validate(namespace, manifest, definitions,
                     (path, meshHash) -> meshHash.equals(archiveMeshHashes.get(path)) ? meshes.get(path) : null);
             for (var definition : checked) preparedDefinitions.put(definition.definition().id(), definition);
-        } catch (IllegalArgumentException invalid) { failed(namespace, hash, session); return; }
+        } catch (IllegalArgumentException invalid) { failed(attempt); return; }
         var preparedMeshes = List.copyOf(meshes.values());
         final Map<net.minecraft.resources.Identifier, byte[]> guiPrepared;
         try { guiPrepared = ClientResourcePacks.prepare(namespace, guiEntries); }
-        catch (RuntimeException invalid) { failed(namespace, hash, session); return; }
+        catch (RuntimeException invalid) { failed(attempt); return; }
         final Map<String, PcmAudio> mediaPrepared;
         try { mediaPrepared = ClientPcmBank.prepare(namespace, mediaEntries); }
-        catch(RuntimeException invalid) { failed(namespace, hash, session); return; }
+        catch(RuntimeException invalid) { failed(attempt); return; }
         var audioPrepared = ClientAudioBank.prepare(namespace, data);
-        if (audioManifest && audioPrepared == null) { failed(namespace, hash, session); return; }
+        if (audioManifest && audioPrepared == null) { failed(attempt); return; }
         MeshCacheClient.putBytes(scope, data);
         for (var mesh : preparedMeshes) {
             MeshCacheClient.put(scope, mesh);
@@ -234,22 +272,24 @@ final class ClientResourceBundle {
             MeshCacheClient.put(scope, scoped);
         }
         net.minecraft.client.Minecraft.getInstance().execute(() -> {
-            if (session != generation) return;
+            if (!attempt.active()) return;
             try { ClientPcmBank.install(namespace, hash, mediaPrepared); }
-            catch(RuntimeException invalid) { failed(namespace, hash, session); return; }
+            catch(RuntimeException invalid) { failed(attempt); return; }
             var audio = audioPrepared == null ? null : ClientAudioBank.install(audioPrepared);
-            if (audioPrepared != null && audio == null) { failed(namespace, hash, session); return; }
+            if (audioPrepared != null && audio == null) { failed(attempt); return; }
+            attempt.audio = audio;
             if (audio != null) ClientBridge.send(new Wire.AudioBankReady(epoch, audio, true));
-            ClientResourcePacks.install(namespace, hash, guiPrepared).whenCompleteAsync((unused, failure) -> {
-                if (session != generation) return;
+            ClientResourcePacks.install(namespace, hash, guiPrepared, attempt::active).whenCompleteAsync((unused, failure) -> {
+                if (!attempt.active()) return;
                 ClientBridge.resourceReady(namespace, hash, failure == null);
                 if (failure == null) {
                     ClientBridge.refreshResourceInventory();
                     residentDefinitions.remove(namespace);
+                    attempt.ownsCatalog = true;
                     NativeVisualMesh.warmCatalog(namespace, preparedMeshes,
                             (done, totalMeshes) -> ClientResourcePacks.showLoading(namespace, hash, "prepare", done, totalMeshes))
                             .whenComplete((ignored, warmupFailure) -> {
-                        if (session != generation) return;
+                        if (!attempt.active()) return;
                         if (warmupFailure == null && !preparedDefinitions.isEmpty())
                             residentDefinitions.put(namespace, Map.copyOf(preparedDefinitions));
                         if (warmupFailure == null) {
@@ -259,8 +299,26 @@ final class ClientResourceBundle {
                         ClientBridge.reportCatalog(namespace, hash, warmupFailure == null, preparedDefinitions.size());
                         ClientResourcePacks.finishLoading(namespace, hash);
                     });
-                } else ClientResourcePacks.finishLoading(namespace, hash);
+                } else {
+                    attempt.cancelled = true;
+                    attempts.remove(namespace, attempt);
+                    ClientResourcePacks.finishLoading(namespace, hash);
+                }
             }, net.minecraft.client.Minecraft.getInstance());
+        });
+    }
+
+    private static void failed(Attempt attempt) {
+        net.minecraft.client.Minecraft.getInstance().execute(() -> {
+            if (!attempt.active()) return;
+            attempt.cancelled = true;
+            String namespace = attempt.key.namespace();
+            String hash = attempt.key.hash();
+            attempts.remove(namespace, attempt);
+            ClientPcmBank.release(namespace, hash);
+            ClientResourcePacks.finishPlan(namespace, hash);
+            ClientResourcePacks.finishLoading(namespace, hash);
+            ClientBridge.resourceReady(namespace, hash, false);
         });
     }
     private static void failed(String namespace, String hash, long session) {

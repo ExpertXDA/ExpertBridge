@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-dev.29
+
+- Releases profile-owned bundles when their last profile closes. A late native reload can no longer restore their readiness. Ordinary resource packs keep their own apply result.
+
 ## 3.0.0-dev.28
 
 - Sends exact prediction-stop checkpoints without the regular per-object cadence. Keeps a queued stop ahead of subsequent motion and snaps the client to the confirmed boundary.

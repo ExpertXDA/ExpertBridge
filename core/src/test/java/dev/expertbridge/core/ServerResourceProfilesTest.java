@@ -2,6 +2,7 @@ package dev.expertbridge.core;
 
 import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.PreparedResourceBundle;
+import dev.expertbridge.api.Visuals;
 import dev.expertbridge.api.ResourceProfiles.*;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,7 +20,11 @@ class ServerResourceProfilesTest {
     private final AtomicLong clock = new AtomicLong();
     private final AtomicReference<ServerResourceProfiles.Session> session =
             new AtomicReference<>(new ServerResourceProfiles.Session(13, "lobby", true));
-    private final ServerVisuals visuals = new ServerVisuals(id -> true, (id, payload) -> {}, clock::get);
+    private final List<VisualWire.Operation> operations = new ArrayList<>();
+    private final ServerVisuals visuals = new ServerVisuals(id -> true, (id, payload) -> {
+        if (Wire.decode(payload) instanceof Wire.VisualBatch batch)
+            for (byte[] frame : batch.frames()) operations.add(VisualWire.decode(frame).operation());
+    }, clock::get);
     private final ServerResourceProfiles profiles = new ServerResourceProfiles(id -> session.get(), visuals,
             new ServerWorldVisuals(id -> true, (id, payload) -> {}, clock::get), () -> null, clock::get,
             error -> fail("Profile callback threw", error));
@@ -50,6 +55,48 @@ class ServerResourceProfilesTest {
         profiles.tick();
         profiles.tick();
         assertEquals(List.of(new CatalogReady(viewer, PROFILE, 1, owner.generation(), 13, "lobby")), events);
+    }
+
+    @Test void closingLastProfileRejectsLateAckAndReleasesTheExactBundle() {
+        var archive = PreparedResourceBundle.prepare(new byte[]{1, 2, 3});
+        owner.publish(new Profile(PROFILE, 1, List.of(entry(BUNDLE, new Bundle("test", archive), true))));
+        visuals.negotiate(viewer, 13, Visuals.VERSION);
+        owner.prepare(viewer, PROFILE);
+        profiles.tick();
+        visuals.tick();
+        assertTrue(operations.stream().anyMatch(VisualWire.ResourceChunk.class::isInstance));
+
+        owner.close();
+        visuals.snapshot(viewer);
+        visuals.resourceReady(viewer, 13, "test", archive.hash(), true);
+        assertFalse(visuals.resourceReady(viewer, "test", archive.hash()));
+        assertFalse(visuals.resourceStatus(viewer).containsKey("test"));
+        visuals.tick();
+        assertEquals(List.of(new VisualWire.ResourceRelease("test", archive.hash())),
+                operations.stream().filter(VisualWire.ResourceRelease.class::isInstance).toList());
+    }
+
+    @Test void sharingAndDirectInstallationRetainTheBundleUntilTheirOwnLifecycleEnds() {
+        var archive = PreparedResourceBundle.prepare(new byte[]{1, 2, 3});
+        var bundle = new Bundle("test", archive);
+        var second = id("second");
+        owner.publish(new Profile(PROFILE, 1, List.of(entry(BUNDLE, bundle, true))));
+        owner.publish(new Profile(second, 1, List.of(entry(BUNDLE, bundle, true))));
+        visuals.negotiate(viewer, 13, Visuals.VERSION);
+        owner.prepare(viewer, PROFILE);
+        profiles.tick();
+        visuals.resourceReady(viewer, 13, "test", archive.hash(), true);
+        visuals.catalogReady(viewer, new Wire.ResourceCatalog(13, "test", archive.hash(), 1));
+
+        owner.prepare(viewer, second);
+        profiles.tick();
+        owner.release(viewer, PROFILE);
+        assertTrue(visuals.resourceReady(viewer, "test", archive.hash()));
+        assertTrue(visuals.installPreparedResourceBundle(viewer, "test", archive));
+        owner.close();
+        visuals.tick();
+        assertTrue(visuals.resourceReady(viewer, "test", archive.hash()));
+        assertFalse(operations.stream().anyMatch(VisualWire.ResourceRelease.class::isInstance));
     }
 
     @Test void revisionEpochAndOwnerAreValidatedIndependently() {

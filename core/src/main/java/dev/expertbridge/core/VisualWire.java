@@ -40,6 +40,7 @@ public final class VisualWire {
                     MeshReference,
                     ResourceChunk,
                     ResourceReference,
+                    ResourceRelease,
                     AudioPlay,
                     Pose,
                     TimedAnimate,
@@ -191,6 +192,12 @@ public final class VisualWire {
             AnimationWire.checkedHash(sha256);
         }
     }
+    public record ResourceRelease(String namespace, String sha256) implements Operation {
+        public ResourceRelease {
+            if (namespace == null || !namespace.matches("[a-z0-9_.-]{1,64}")) throw new IllegalArgumentException("Namespace");
+            AnimationWire.checkedHash(sha256);
+        }
+    }
     public record AudioPlay(String event, String dimension, Vec origin, float volume, float pitch) implements Operation {
         public AudioPlay {
             Visuals.resource(event); Visuals.resource(dimension); Objects.requireNonNull(origin);
@@ -274,7 +281,7 @@ public final class VisualWire {
                     TintState.class,
                     TransformUpdate.class,
                     MeshReference.class, ResourceChunk.class, ResourceReference.class, AudioPlay.class,
-                    Unprepare.class, ForgetAsset.class, ForgetMesh.class);
+                    Unprepare.class, ForgetAsset.class, ForgetMesh.class, ResourceRelease.class);
     private static final Set<Class<?>> RECORDS =
             Set.of(
                     HeldPose.class,
@@ -314,7 +321,7 @@ public final class VisualWire {
                     TintState.class,
                     TransformUpdate.class,
                     MeshReference.class, ResourceReference.class, AudioPlay.class, Unprepare.class,
-                    ForgetAsset.class, ForgetMesh.class);
+                    ForgetAsset.class, ForgetMesh.class, ResourceRelease.class);
 
     public static byte[] encode(Frame frame) {
         try {
@@ -467,6 +474,7 @@ public final class VisualWire {
             case MeshReference ignored -> 13;
             case ResourceChunk ignored -> 13;
             case ResourceReference ignored -> 13;
+            case ResourceRelease ignored -> Visuals.RESOURCE_RELEASE_VERSION;
             case AudioPlay ignored -> 13;
             case TransformUpdate ignored -> 12;
             case TintState ignored -> 9;

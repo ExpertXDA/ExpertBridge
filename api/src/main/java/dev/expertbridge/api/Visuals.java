@@ -12,7 +12,8 @@ public interface Visuals {
     /** Non-mutating owner-thread snapshot, at most 64 namespaces, no payload/hash/private path. */
     default Map<String, ResourceStatus> resourceStatus(UUID viewer) { return Map.of(); }
 
-    int VERSION = 18;
+    int VERSION = 19;
+    int RESOURCE_RELEASE_VERSION = 19;
     /** Native bounded PNG/TrueType GUI assets in authenticated bundles. */
     int GUI_RESOURCE_VERSION = 14;
     int PCM_RESOURCE_VERSION = 15;

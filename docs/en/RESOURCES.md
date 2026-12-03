@@ -2,6 +2,8 @@
 
 A provider publishes an immutable profile with stable IDs, content digests and dependencies. Prepare the viewer's selected profile and wait for `CatalogReady` for the expected epoch, revision and owner generation. Release the selection or close the provider when finished.
 
+Release a profile preparation or close its provider to drop the profile's claim on each bundle. A bundle stays in use while another prepared profile or a direct Visual API installation owns it. Visual protocol 19 also drops the last released bundle from the client's native stack and allows its verified cache entry to be reused.
+
 - A Minecraft pack offer carries its original UUID, SHA-1 and requirement policy. Use the actual Minecraft result for `packResult`.
 - A Bridge bundle uses `PreparedResourceBundle`. Validate its hash and cover each required visual, audio bank, world program or physics module in the manifest.
 - `preparedForCommit` indicates input readiness for ERP. Native success is reported after Minecraft applies the pack stack. `CatalogReady` means every mandatory resource and preparation stage succeeded for the current identity.
