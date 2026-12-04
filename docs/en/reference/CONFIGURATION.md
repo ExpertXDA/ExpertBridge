@@ -14,4 +14,4 @@ Install the Velocity JAR in the proxy's `plugins` directory and the Paper JAR on
 
 ## Fabric and ERP
 
-The client remembers consent for an address and network ID. Bundled ERP handles vanilla resource packs on servers without Bridge. The ERP setting `ui.showHud` controls the transfer and preparation indicator. See [ResourceProfiles](../../ru/reference/RESOURCE_PROFILES.md) for the catalog readiness contract.
+The client remembers consent for an address and network ID. Bundled ERP handles vanilla resource packs on servers without Bridge. The ERP setting `ui.showHud` controls the transfer and preparation indicator. See [ResourceProfiles](RESOURCE_PROFILES.md) for the catalog readiness contract.
