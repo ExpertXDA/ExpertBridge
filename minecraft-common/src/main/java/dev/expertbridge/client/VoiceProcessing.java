@@ -32,7 +32,8 @@ final class VoiceProcessing implements AutoCloseable {
         echoCancellation = options.echoCancellation();
         var config = new AudioProcessingConfig();
         config.echoCanceller.enabled = echoCancellation;
-        config.echoCanceller.enforceHighPassFiltering = true;
+        // The extra high-pass filter reduces low voices during simultaneous speech.
+        config.echoCanceller.enforceHighPassFiltering = false;
         config.noiseSuppression.enabled = options.noiseSuppression();
         config.noiseSuppression.level = AudioProcessingConfig.NoiseSuppression.Level.MODERATE;
         config.gainControllerDigital.enabled = options.automaticGain();
