@@ -173,7 +173,7 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
                 Visuals.Kind.MODEL, Visuals.Transform.IDENTITY, List.of(model), 1, Visuals.View.ALWAYS, 0, 0))));
         var eye = viewer.getEyeLocation();
         var position = eye.clone().add(eye.getDirection().multiply(4));
-        double halfYaw = Math.toRadians(-eye.getYaw()) / 2;
+        double halfYaw = Math.toRadians(180 - eye.getYaw()) / 2;
         var rotate = new Visuals.Rotation(0, (float) Math.sin(halfYaw), 0, (float) Math.cos(halfYaw));
         var origin = new Visuals.Vec(position.getX(), position.getY(), position.getZ());
         var anchor = Visuals.Attachment.world(viewer.getWorld().getKey().toString(), origin);
