@@ -25,7 +25,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private static final long WINDOW = 1_000_000_000L;
 
     public record Delivery(UUID channel, Publication publication, Category category,
-                           float gain, Position position, long revision) { }
+                           float gain, Position position, long revision, long audienceRevision) { }
 
     public record ExternalVoiceRoom(UUID channel, String owner, Provider provider, boolean sharing) { }
 
@@ -280,7 +280,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     public synchronized boolean canDeliver(UUID player, Endpoint endpoint, Delivery delivery) {
         var channel = channels.get(delivery.channel());
         var source = delivery.publication();
-        if (channel == null || channel.revision != delivery.revision()) return false;
+        if (channel == null || channel.revision != delivery.revision()
+                || channel.audiences.getOrDefault(player, Audience.DEFAULT).revision() != delivery.audienceRevision()) return false;
         var state = players.get(player);
         var program = source.player() == null ? channel.sources.get(source.source()) : null;
         var position = source.player() == null ? program == null ? null : program.position : positions.get(source.player());
@@ -338,11 +339,16 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         }
     }
 
+    private record Audience(Set<UUID> excluded, long revision) {
+        static final Audience DEFAULT = new Audience(Set.of(), 0);
+    }
+
     private final class LiveChannel implements Channel {
         final UUID id = UUID.randomUUID();
         final LiveOwner owner;
         final Policy policy;
         final Map<UUID, Access> members = new HashMap<>();
+        final Map<UUID, Audience> audiences = new HashMap<>();
         final Map<UUID, LiveSource> sources = new HashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
         long revision;
@@ -359,9 +365,24 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
         }
 
+        @Override public void access(UUID player, Access access, Set<UUID> excludedPublishers) {
+            var excluded = Set.copyOf(excludedPublishers);
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (policy.format().medium() != Medium.AUDIO && !excluded.isEmpty())
+                    throw new IllegalArgumentException("Publisher exclusion requires audio");
+                setAccess(Objects.requireNonNull(player), Objects.requireNonNull(access));
+                if (!access.receive()) return;
+                var audience = audiences.getOrDefault(player, Audience.DEFAULT);
+                if (!audience.excluded().equals(excluded))
+                    audiences.put(player, new Audience(excluded, audience.revision() + 1));
+            }
+        }
+
         void setAccess(UUID player, Access access) {
             var previous = members.getOrDefault(player, Access.NONE);
             if (previous.equals(access)) return;
+            if (!access.receive()) audiences.remove(player);
             if (access.equals(Access.NONE)) members.remove(player);
             else {
                 if (members.size() >= MAX_MEMBERS && !members.containsKey(player))
@@ -415,15 +436,17 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 var id = entry.getKey();
                 if (!entry.getValue().receive() || id.equals(publication.player())) continue;
                 var state = players.get(id);
+                var audience = audiences.getOrDefault(id, Audience.DEFAULT);
                 if (state == null || policy.format().medium() == Medium.AUDIO && state.deafened
-                        || publication.player() != null && state.ignored.contains(publication.player())) continue;
+                        || publication.player() != null && (state.ignored.contains(publication.player())
+                            || audience.excluded().contains(publication.player()))) continue;
                 var endpoint = state.endpoints.get(policy.format().medium());
                 if (endpoint == null) continue;
                 float gain = gain(position, positions.get(id));
                 if (gain > 0) {
                     if (policy.format().medium() == Medium.AUDIO) audioEgress.merge(endpoint.provider(), 1L, Long::sum);
                     endpoint.offer(new Delivery(this.id, publication, policy.category(), gain,
-                            policy.routing() == Routing.SPATIAL ? position : null, revision));
+                            policy.routing() == Routing.SPATIAL ? position : null, revision, audience.revision()));
                 }
             }
         }

@@ -4,15 +4,17 @@ import static dev.expertbridge.api.Multimedia.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class ExternalVoiceConsentTest {
     private static final class Endpoint implements MultimediaRouter.Endpoint {
         private final Provider provider;
+        private final ArrayList<MultimediaRouter.Delivery> received = new ArrayList<>();
         Endpoint(Provider provider) { this.provider = provider; }
         @Override public Provider provider() { return provider; }
-        @Override public void offer(MultimediaRouter.Delivery delivery) { }
+        @Override public void offer(MultimediaRouter.Delivery delivery) { received.add(delivery); }
         @Override public void grant(UUID channel, Access access, Format format) { }
     }
 
@@ -59,6 +61,45 @@ class ExternalVoiceConsentTest {
             router.connect(player, Medium.AUDIO, other);
             assertFalse(router.externalVoiceRoom(player).sharing());
             assertEquals(0, router.externalVoiceToken(player, other, room.id()));
+        }
+    }
+
+    @Test void excludingAPlayerDropsQueuedVoiceOnlyForThatListenerAndChannel() {
+        var speaker = UUID.randomUUID();
+        var listener = UUID.randomUUID();
+        var bystander = UUID.randomUUID();
+        var send = new Endpoint(Provider.NATIVE);
+        var hear = new Endpoint(Provider.PLASMO_VOICE);
+        var other = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+        var policy = new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1);
+        try (var router = new MultimediaRouter(unused -> { }, failure -> fail(failure))) {
+            var owner = router.owner("VoiceDemo");
+            var room = owner.open(policy);
+            var separate = router.owner("OtherPlugin").open(policy);
+            router.connect(speaker, Medium.AUDIO, send);
+            router.connect(listener, Medium.AUDIO, hear);
+            router.connect(bystander, Medium.AUDIO, other);
+            for (var channel : java.util.List.of(room, separate)) {
+                channel.access(speaker, Access.BOTH);
+                channel.access(listener, Access.BOTH);
+                channel.access(bystander, Access.BOTH);
+            }
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(1), false));
+            var queued = hear.received.getLast();
+            var unrelated = other.received.getLast();
+            room.access(listener, Access.BOTH, Set.of(speaker));
+            assertFalse(router.canDeliver(listener, hear, queued));
+            assertTrue(router.canDeliver(bystander, other, unrelated));
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(2), false));
+            assertEquals(1, hear.received.size());
+            assertEquals(2, other.received.size());
+            assertTrue(router.publishPlayer(speaker, send, separate.id(), frame(3), false));
+            assertEquals(separate.id(), hear.received.getLast().channel());
+
+            room.access(listener, Access.BOTH, Set.of());
+            assertFalse(router.canDeliver(listener, hear, queued));
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(4), false));
+            assertTrue(router.canDeliver(listener, hear, hear.received.getLast()));
         }
     }
 

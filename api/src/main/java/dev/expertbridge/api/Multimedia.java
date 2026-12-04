@@ -82,6 +82,12 @@ public interface Multimedia {
         UUID id();
         Policy policy();
         void access(UUID player, Access access);
+
+        /** Updates an audio listener's grants and excluded player publishers together. */
+        default void access(UUID player, Access access, Set<UUID> excludedPublishers) {
+            if (!excludedPublishers.isEmpty()) throw new UnsupportedOperationException("Publisher exclusion unavailable");
+            access(player, access);
+        }
         Source source();
 
         /**
