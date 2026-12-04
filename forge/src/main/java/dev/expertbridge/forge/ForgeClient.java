@@ -32,7 +32,6 @@ public final class ForgeClient {
                 if(applied.admitted())event.setRoll(applied.addToEventRoll(event.getRoll()));
             }
         });
-        ClientPlayerNetworkEvent.LoggingIn.BUS.addListener(event -> ClientBridge.join());
         ClientPlayerNetworkEvent.LoggingOut.BUS.addListener(event -> ClientBridge.departure());
     }
 }
