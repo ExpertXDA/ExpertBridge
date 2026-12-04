@@ -390,12 +390,14 @@ public final class NativeVisualMesh {
         if (!(entity instanceof MeshDisplay display)) return;
         state.item.clear();
         var draw = display.draw;
-        if (draw == null) return;
+        if (display.isRemoved() || draw == null) return;
+        // Secondary render passes can extract the display after its mesh has been retired.
+        var resident = geometry.get(draw.part());
+        if (resident == null) return;
         var layer = state.item.newLayer();
         layer.setupSpecialModel(RENDERER, draw);
         layer.setUsesBlockLight(true);
-        var extents = geometry.get(draw.part()).extents();
-        layer.setExtents(() -> extents);
+        layer.setExtents(resident::extents);
     }
 
     static void submitLocal(Draw draw, PoseStack poses, SubmitNodeCollector collector, int light) {
@@ -424,38 +426,45 @@ public final class NativeVisualMesh {
                         boolean foil,
                         int outline) {
                     if (draw == null) return;
-                    poses.pushPose();
-                    poses.translate(.5, .5, .5);
-                    poses.mulPose(Axis.YP.rotation((float) Math.PI));
+                    // Render state may outlive the geometry it referenced at extraction time.
+                    var resident = geometry.get(draw.part());
+                    if (resident == null) return;
                     var clip = clips.get(draw.part());
                     var sample = clip == null ? null : clip.sample(draw.age());
-                    var baked = geometry.get(sample==null ? draw.part() : clip.frames().get(sample.first()));
-                    var next = sample==null ? baked : geometry.get(clip.frames().get(sample.second()));
-                    float blend = sample==null ? 0 : sample.weight();
+                    var baked = sample == null ? resident : geometry.get(clip.frames().get(sample.first()));
+                    var next = sample == null ? baked : geometry.get(clip.frames().get(sample.second()));
+                    if (baked == null || next == null) return;
+                    float blend = sample == null ? 0 : sample.weight();
                     int vertexLight=draw.material()!=null && draw.material().lighting()!=Visuals.Lighting.WORLD
                             ?net.minecraft.client.renderer.LightTexture.FULL_BRIGHT:light;
-                    collector.submitCustomGeometry(
-                            poses,
-                            MeshMaterials.type(draw.texture(), draw.material(), draw.tint(),draw.translucent()),
-                            (pose, consumer) -> {
-                                var mixedNormal=blend>0 ? new Vector3f() : null;
-                                for (int i=0;i<baked.faces().size();i++) {
-                                    var face=baked.faces().get(i);
-                                    var other=next.faces().get(i);
-                                    var normal=face.normal();
-                                    if (mixedNormal!=null && other!=face) {
-                                        mixedNormal.set(normal).lerp(other.normal(),blend);
-                                        if(mixedNormal.lengthSquared()>.0001f) normal=mixedNormal.normalize();
+                    poses.pushPose();
+                    try {
+                        poses.translate(.5, .5, .5);
+                        poses.mulPose(Axis.YP.rotation((float) Math.PI));
+                        collector.submitCustomGeometry(
+                                poses,
+                                MeshMaterials.type(draw.texture(), draw.material(), draw.tint(),draw.translucent()),
+                                (pose, consumer) -> {
+                                    var mixedNormal=blend>0 ? new Vector3f() : null;
+                                    for (int i=0;i<baked.faces().size();i++) {
+                                        var face=baked.faces().get(i);
+                                        var other=next.faces().get(i);
+                                        var normal=face.normal();
+                                        if (mixedNormal!=null && other!=face) {
+                                            mixedNormal.set(normal).lerp(other.normal(),blend);
+                                            if(mixedNormal.lengthSquared()>.0001f) normal=mixedNormal.normalize();
+                                        }
+                                        vertex(consumer,pose,face.a(),other.a(),blend,normal,vertexLight,overlay,draw);
+                                        vertex(consumer,pose,face.b(),other.b(),blend,normal,vertexLight,overlay,draw);
+                                        vertex(consumer,pose,face.c(),other.c(),blend,normal,vertexLight,overlay,draw);
+                                        vertex(consumer,pose,face.c(),other.c(),blend,normal,vertexLight,overlay,draw);
                                     }
-                                    vertex(consumer,pose,face.a(),other.a(),blend,normal,vertexLight,overlay,draw);
-                                    vertex(consumer,pose,face.b(),other.b(),blend,normal,vertexLight,overlay,draw);
-                                    vertex(consumer,pose,face.c(),other.c(),blend,normal,vertexLight,overlay,draw);
-                                    vertex(consumer,pose,face.c(),other.c(),blend,normal,vertexLight,overlay,draw);
-                                }
-                                submitted++;
-                                triangles += draw.part().triangles().size();
-                            });
-                    poses.popPose();
+                                    submitted++;
+                                    triangles += draw.part().triangles().size();
+                                });
+                    } finally {
+                        poses.popPose();
+                    }
                 }
 
                 public void getExtents(Consumer<Vector3fc> output) {
