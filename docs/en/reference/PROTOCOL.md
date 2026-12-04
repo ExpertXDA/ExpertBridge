@@ -1,4 +1,6 @@
-# ExpertBridge protocol v1 (development)
+# ExpertBridge protocol v1
+
+This page covers base frame types 0–20 and the original UI schema negotiation. See the [Multimedia API](../MULTIMEDIA_API.md) for the 4.0 media contract and the [reference index](README.md) for other negotiated services.
 
 All frame data is big-endian. Channel: `expertbridge:main`. A packet carries one frame, with no extra byte-array length wrapper. UTF-8 strings use an unsigned 16-bit byte count, strict decoding and bounded character counts. Custom payload and Bukkit plugin-message framing are byte-compatible.
 
@@ -48,6 +50,8 @@ The proxy owns the public client session epoch. Backend adapters continue to exp
 
 ## UI schemas 9–15 (1.2.0-dev.10)
 
+This section describes the 1.2.0-dev.10 behavior. In 4.0, use the negotiated schema and the corresponding SDK contract.
+
 UI negotiation is separate from protocol-v1 Input and Rendering consent. Basic trees require schema 9; VirtualPage requires 10, selectable table rows require 11, GRAPH requires 12, MULTILINE requires 13, DROPDOWN requires 14 and RADIO requires 15. The current server selects min(offered, 15), never downgrades an accepted schema within the epoch, and acknowledges it using UI_FEATURES. The current client first offers 15, then tries 14, 13, 12, 11, 10 and 9 at 400 ms intervals without an acknowledgement or valid snapshot. Old schema-9 servers need no new acknowledgement support. Closing/revoking/disconnecting resets this state; backend changes use a new epoch.
 
 Logical UI payload: format byte 1, session UUID, epoch, revision, template, int schema, surface ordinal, context-present boolean and optional UUID, recursive root. The inventory context must exactly match the current screen opening. Node fields are key, kind, four finite doubles bounds, text, optional ActionId, enabled, tooltip, control tag/properties, unsigned-short child count, recursive children. Control tags: 0 Plain; 1 Toggle(boolean); 2 Numeric(value/min/max/step doubles); 3 VirtualPage(total/start/pageSize/rowHeight ints, generation long, failed boolean). Tag 3 requires schema 10; tag 4 is Selection(selected boolean), requiring 11; tag 5 is Graph(movable boolean, unsigned-short link count, bounded from/to strings), requiring 12. Graph allows at most 64 direct action nodes and 128 links, total 256 graph links per document. Kind ordinals and binary definitions are in UiDocument/UiWire; unknown values reject the complete snapshot.
@@ -66,7 +70,7 @@ DROPDOWN appends a kind ordinal and uses control tag 6: selected bounded value, 
 
 RADIO appends a kind ordinal, requires schema 15 and reuses typed Choice control tag 6 with the same option/selection limits and server whitelist. It is a leaf on WINDOW only. Its viewport is at least 64 logical pixels wide and 20 high without a caption, or 34 high with a caption. Arrow/Home/End navigation requests a confirmed option; wheel scrolling is local and never selects. Older peers are not offered RADIO in their effective component catalog. No new Input/Rendering or internal-envelope version is introduced.
 
-### Preview2 free-touch2 release contract
+### Historical preview2 free-touch2 release contract
 
 Free-touch tags0–3 and old Set tag1 bytes remain unchanged. Version2 Set uses tag5 with the
 same body; Release is tag4; released-only TailAppearance is tag6; typed VisualAck is tag7.

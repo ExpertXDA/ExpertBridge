@@ -58,7 +58,7 @@ camera error cannot strand avatars, free touch, or later viewers. `disconnectAll
 this guarantee across connections. Paper and Velocity shutdown loops attempt every viewer and
 service deregistration before reporting the aggregate failure.
 
-## Withdrawal dispatch
+## Historical free-touch v2 withdrawal dispatch
 
 Prospective free-touch v2 `STOP` input is accepted only for the exact actor or target participant,
 current epoch/token, valid consent/bindings, value zero, and a new input sequence. Observers and

@@ -12,7 +12,7 @@
 | Анимации, камера и аватары | [Animations](ANIMATION_API.md), [Camera](../../en/reference/CAMERA_API.md), [управление актёром](ACTOR_CONTROL_API.md), [Avatar Contacts](AVATAR_CONTACTS_API.md) |
 | Интерфейсы и действия | [UI](UI_API.md), [HUD](HUD_PROGRAM_API.md), [UI quickstart](PLUGIN_QUICKSTART.md), [уведомления клиентского чата](CLIENT_NOTICES_API.md) |
 | Звуки и локальные сцены | [Scene Media](SCENE_MEDIA_API.md), [Casting Visuals](CAST_VISUALS_API.md) |
-| Версии транспорта | [Протокол](../../en/reference/PROTOCOL.md) |
+| Версии транспорта | [Протокол](PROTOCOL.md) |
 
 О прежних версиях отключённых загрузчиков и старых игровых прогонов сверяйся с [совместимостью](COMPATIBILITY.md).
 
@@ -32,5 +32,6 @@
 - [Исходная поза для программы участника](PEER_POSE_BASE_API.md)
 - [Программы реакций](REACTION_PROGRAM_API.md)
 - [Первое отображение скалярного потока](INITIAL_STREAM_GATE.md)
+- [Очистка владельца при сбое транспорта](SERVER_OWNER_CLEANUP.md)
 
 [Справочник на английском](../../en/reference/README.md)
