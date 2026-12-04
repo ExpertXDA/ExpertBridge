@@ -197,7 +197,7 @@ final class PaperMultimedia implements AutoCloseable {
             }
             if (link != null) {
                 attachmentErrors.remove(selected);
-                if (audioLane.relay != null) audioLane.relay.revoke(player);
+                if (audioLane.relay != null) stopNative(Medium.AUDIO, audioLane, player);
                 router.connect(player, Medium.AUDIO, link);
                 externalLinks.put(player, link);
             }
@@ -249,10 +249,8 @@ final class PaperMultimedia implements AutoCloseable {
                 start(medium, lane);
         }
         var relay = lane.relay;
-        if (relay != null) {
-            for (var previous : lane.members)
-                if (!viewers.contains(previous)) relay.revoke(previous);
-        }
+        for (var previous : lane.members)
+            if (!viewers.contains(previous)) stopNative(medium, lane, previous);
         lane.members = viewers;
         if (medium == Medium.AUDIO) {
             for (var id : viewers) {
@@ -271,6 +269,12 @@ final class PaperMultimedia implements AutoCloseable {
             var offer = relay.offer(viewer, session.epoch(), lane.publicPort);
             if (offer != null && !bridge.sendMultimedia(viewer, offer, () -> relay.cancel(offer))) relay.cancel(offer);
         }
+    }
+
+    private void stopNative(Medium medium, Lane lane, UUID player) {
+        var session = sessions.get(player);
+        if (session != null) bridge.sendMultimedia(player, new MultimediaControl.Stop(session.epoch(), medium), () -> { });
+        if (lane.relay != null) lane.relay.revoke(player);
     }
 
     private void start(Medium medium, Lane lane) {

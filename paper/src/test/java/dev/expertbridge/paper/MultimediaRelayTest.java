@@ -53,6 +53,12 @@ class MultimediaRelayTest {
                 assertNotNull(delivered);
                 assertEquals(SENDER, delivered.source());
                 assertArrayEquals(pcm(1).payload(), delivered.frame().payload());
+                await(() -> sender.diagnostics().sentBytes() == 640);
+                assertEquals(MultimediaClientLink.LinkState.CONNECTED, sender.diagnostics().state());
+                assertEquals(640, viewer.diagnostics().receivedBytes());
+                assertEquals(Format.PCM_16K_MONO, sender.diagnostics().sentFormat());
+                assertEquals(Format.PCM_16K_MONO, viewer.diagnostics().receivedFormat());
+                assertEquals(0, outsider.diagnostics().receivedBytes());
                 assertNull(raw.poll(150, TimeUnit.MILLISECONDS));
                 sender.shareMicrophone(audio.id());
                 assertTrue(sender.publish(audio.id(), pcm(2), true));
@@ -99,6 +105,8 @@ class MultimediaRelayTest {
                 bad.start();
                 assertTrue(rejected.await(5, TimeUnit.SECONDS));
                 assertFalse(bad.connected());
+                assertEquals(MultimediaClientLink.LinkState.TLS_FAILED, bad.diagnostics().state());
+                assertEquals(0, bad.diagnostics().receivedBytes());
             }
             try (var viewer = client(offer, frames)) {
                 await(() -> viewer.access(video.id()).receive());
@@ -108,6 +116,7 @@ class MultimediaRelayTest {
                     replay.start();
                     assertTrue(replayed.await(5, TimeUnit.SECONDS));
                     assertFalse(replay.connected());
+                    assertEquals(MultimediaClientLink.LinkState.REJECTED, replay.diagnostics().state());
                 }
                 var bytes = new ByteArrayOutputStream();
                 assertTrue(ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "JPEG", bytes));
@@ -116,6 +125,8 @@ class MultimediaRelayTest {
                 assertNotNull(delivered);
                 assertEquals(source.id(), delivered.source());
                 assertArrayEquals(bytes.toByteArray(), delivered.frame().payload());
+                assertEquals(bytes.size(), viewer.diagnostics().receivedBytes());
+                assertEquals(Format.JPEG, viewer.diagnostics().receivedFormat());
                 assertEquals(0, audioLane.connected());
                 video.access(VIEWER, Access.NONE);
                 await(() -> viewer.grantGeneration(video.id()) == 0);

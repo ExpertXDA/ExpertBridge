@@ -22,6 +22,7 @@ final class BridgeMultimediaScreen extends Screen {
     private Button share;
     private Button shareQuality;
     private Button rawMicrophone;
+    private Button status;
     private boolean sideBySide;
     private boolean expanded;
     private Button expand;
@@ -66,6 +67,11 @@ final class BridgeMultimediaScreen extends Screen {
         addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
                 .bounds(left + buttonWidth * 2 + 10, height - 27, buttonWidth, 20).build());
         if (expanded) return;
+        int statusWidth = Math.min(264, width - 16);
+        status = addRenderableWidget(Button.builder(Component.empty(), button ->
+                minecraft.setScreen(new BridgeMediaDiagnosticsScreen(this)))
+                .bounds((width - statusWidth) / 2, 20, statusWidth, 14).build());
+        status.setTooltip(Tooltip.create(ClientBridge.text("media_diag_open")));
         sideBySide = width >= 406;
         controlsWidth = sideBySide ? Math.min(254, width / 2 - 24) : Math.min(254, width - 16);
         controlsLeft = sideBySide ? 12 : (width - controlsWidth) / 2;
@@ -109,7 +115,7 @@ final class BridgeMultimediaScreen extends Screen {
         return ClientBridge.text("media_preferred", provider(ClientMultimedia.preferred(), "media_auto"));
     }
 
-    private static Component provider(Provider value, String fallback) {
+    static Component provider(Provider value, String fallback) {
         return value == null ? ClientBridge.text(fallback) : Component.literal(switch (value) {
             case NATIVE -> "ExpertBridge";
             case SIMPLE_VOICE_CHAT -> "Simple Voice Chat";
@@ -122,6 +128,11 @@ final class BridgeMultimediaScreen extends Screen {
         overlay.active = ClientMultimediaVideo.VIEWS.hasOverlay() || ClientMultimediaVideo.VIEWS.hasFrames();
         overlay.setMessage(overlayLabel());
         if (expanded) return;
+        var connectionStatus = ClientBridge.text("media_status",
+                provider(ClientMultimedia.activeProvider(), "media_idle"),
+                ClientBridge.text(ClientMultimedia.connected(Medium.VIDEO) ? "media_connected" : "media_idle"));
+        status.setMessage(font.width(connectionStatus) <= status.getWidth() - 12
+                ? connectionStatus : ClientBridge.text("media_diagnostics"));
         rawMicrophone.active = ClientMultimedia.shareAvailable();
         rawMicrophone.setMessage(state("media_raw", ClientMultimedia.share()));
         share.active = ClientMultimediaVideo.sharing() || ClientMultimediaVideo.canShare(ClientMultimedia.video());
@@ -144,14 +155,10 @@ final class BridgeMultimediaScreen extends Screen {
             drawVideo(graphics, videoCells(), mouseX, mouseY);
             return;
         }
-        graphics.drawCenteredString(font, ClientBridge.text("media_status",
-                provider(ClientMultimedia.activeProvider(), "media_idle"),
-                ClientBridge.text(ClientMultimedia.connected(Medium.VIDEO) ? "media_connected" : "media_idle")),
-                width / 2, 23, 0xffcccccc);
         Component activation = ClientMultimedia.inputSettings().activation()
                 ? ClientBridge.text("media_mic_activated")
                 : ClientBridge.text("media_ptt", BridgeKeyControls.talkMapping().getTranslatedKeyMessage());
-        graphics.drawCenteredString(font, activation, width / 2, 35, 0xffcccccc);
+        graphics.drawCenteredString(font, activation, width / 2, 37, 0xffcccccc);
         var preferred = ClientMultimedia.preferred();
         if (ClientMultimediaVideo.captureFailed())
             graphics.drawCenteredString(font, ClientBridge.text("media_capture_failed"), width / 2, 191, 0xffffaaaa);

@@ -21,6 +21,7 @@ import net.minecraft.client.Minecraft;
 /** Client grants and device lifecycle survive only the current authenticated game session. */
 final class ClientMultimedia {
     private static final EnumMap<Medium, Lane> LANES = new EnumMap<>(Medium.class);
+    private static final EnumMap<Medium, MultimediaClientLink.Diagnostics> CLOSED_LINKS = new EnumMap<>(Medium.class);
     private static long epoch;
     private static volatile boolean microphone;
     private static volatile boolean listen = true;
@@ -48,12 +49,9 @@ final class ClientMultimedia {
         private VoiceInput openedInput;
 
         Lane(MultimediaControl.Endpoint endpoint, InetAddress host) {
-            link = new MultimediaClientLink(endpoint, host, this::receive, () -> {
-                var client = Minecraft.getInstance();
-                client.execute(() -> {
-                    if (LANES.remove(endpoint.medium(), this)) stop();
-                });
-            }, this::revokeVideoSource, endpoint.medium() == Medium.VIDEO && LiveVideoCodec.available());
+            link = new MultimediaClientLink(endpoint, host, this::receive,
+                    () -> Minecraft.getInstance().execute(() -> linkEnded(endpoint.medium(), this)),
+                    this::revokeVideoSource, endpoint.medium() == Medium.VIDEO && LiveVideoCodec.available());
         }
 
         void revokeVideoSource(UUID channel, UUID source) {
@@ -329,21 +327,38 @@ final class ClientMultimedia {
         return lane != null && lane.link.connected();
     }
 
+    static MultimediaClientLink.Diagnostics diagnostics(Medium medium) {
+        var lane = LANES.get(medium);
+        return lane == null ? CLOSED_LINKS.get(medium) : lane.link.diagnostics();
+    }
+
+    static boolean microphoneFailed() { return microphoneError != null; }
+    static boolean playbackFailed() { return playbackError != null; }
+
     static MultimediaClientLink video() {
         var lane = LANES.get(Medium.VIDEO);
         return lane == null ? null : lane.link;
+    }
+
+    private static void linkEnded(Medium medium, Lane lane) {
+        if (LANES.remove(medium, lane)) {
+            CLOSED_LINKS.put(medium, lane.link.diagnostics());
+            lane.stop();
+        }
     }
 
     static void endpoint(MultimediaControl.Endpoint message, InetAddress host) {
         if (message.epoch() != epoch || host == null || LANES.containsKey(message.medium())) return;
         var lane = new Lane(message, host);
         LANES.put(message.medium(), lane);
+        CLOSED_LINKS.remove(message.medium());
         if (message.medium() == Medium.AUDIO) lane.link.controls(!microphone, !listen);
         lane.link.start();
     }
 
     static void stop(MultimediaControl.Stop message) {
         if (message.epoch() != epoch) return;
+        CLOSED_LINKS.remove(message.medium());
         var lane = LANES.remove(message.medium());
         if (lane != null) lane.stop();
     }
@@ -361,6 +376,7 @@ final class ClientMultimedia {
         providerSwitchDeadline = 0;
         LANES.values().forEach(Lane::stop);
         LANES.clear();
+        CLOSED_LINKS.clear();
         stopPlayback();
         ClientMultimediaVideo.reset();
     }

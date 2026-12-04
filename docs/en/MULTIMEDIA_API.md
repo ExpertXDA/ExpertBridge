@@ -50,6 +50,8 @@ The selected profile is the quality limit for that share. If the video send queu
 
 Bridge can negotiate H.264 for player capture when the publisher and connected receivers have a compatible local FFmpeg installation on `PATH`. NVENC encodes independent frames and NVDEC decodes them when available. The viewer can decode H.264 in software, and the sender uses JPEG if hardware encoding fails or any connected receiver needs JPEG. These changes keep the same channel, capture permissions and video surfaces. Use `-Dexpertbridge.video.software-decoder=true` to select software decoding. Plugins still open a `JPEG` video policy and send JPEG from programmatic sources.
 
+Select the audio and video status button in Bridge controls to open **Media diagnostics**. It lists the available providers, selected local devices and each native link's state. An external provider keeps control of its own microphone settings. The incoming and outgoing rates count media payload bytes on that client over roughly one second. They exclude TLS overhead and external voice traffic. Active video shows the last received or sent codec. A connection failure keeps its status until the next offer or a server or session reset.
+
 ## Live video in a window or HUD
 
 Use a schema 34 window or HUD with a presentation-only node. Pass the active channel ID and, when you want a specific stream, its publisher UUID or programmatic source ID. Omitting the source selects the first available stream in that channel. Check the player's UI capability before opening the document.

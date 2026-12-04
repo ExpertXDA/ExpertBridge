@@ -28,6 +28,9 @@ import javax.net.ssl.SSLSocket;
 public final class MultimediaClientLink implements AutoCloseable {
     public record Output(UUID channel, UUID source, Category category, float gain, Coordinates position, Frame frame) { }
     public record Coordinates(double x, double y, double z) { }
+    public enum LinkState { CONNECTING, CONNECTED, UNREACHABLE, TLS_FAILED, REJECTED, DISCONNECTED }
+    public record Diagnostics(LinkState state, long receivedBytes, long sentBytes,
+                              Format receivedFormat, Format sentFormat, boolean backlogged) { }
     private record Grant(Access access, long generation, long[] videoGenerations, Format preferred) {
         long videoGeneration(VideoInput input) { return videoGenerations[input.ordinal()]; }
     }
@@ -55,6 +58,11 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile Map<UUID, Map<String, MultimediaData.MeshView>> meshScreens = Map.of();
     private volatile long videoWriteStarted;
     private long nextGrant;
+    private volatile LinkState linkState = LinkState.CONNECTING;
+    private volatile long receivedBytes;
+    private volatile long sentBytes;
+    private volatile Format receivedFormat;
+    private volatile Format sentFormat;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
         this(offer, host, receiver, ended, null);
@@ -77,6 +85,12 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean connected() { return connected && !closed.get(); }
+
+    /** Counts application media payload bytes. Control messages and transport overhead are excluded. */
+    public Diagnostics diagnostics() {
+        return new Diagnostics(linkState, receivedBytes, sentBytes, receivedFormat, sentFormat,
+                connected() && videoBacklogged(System.nanoTime()));
+    }
     public List<MultimediaData.Screen> blockScreens() { return blockScreens; }
     public MultimediaData.MeshView meshScreen(UUID instance, String node) {
         var nodes = meshScreens.get(instance);
@@ -187,6 +201,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     private void read() {
+        boolean tlsEstablished = false;
         try {
             var context = MultimediaTls.pinnedClient(offer.fingerprint());
             try (var connection = (SSLSocket) context.getSocketFactory().createSocket()) {
@@ -208,6 +223,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.connect(new InetSocketAddress(host, offer.port()), 4_000);
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
+                tlsEstablished = true;
                 String protocol = connection.getApplicationProtocol();
                 boolean supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
                 boolean supportsMeshScreens = MultimediaData.supportsMeshScreens(protocol);
@@ -222,6 +238,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 if (in.readInt() != MultimediaData.MAGIC) throw new IOException("Unexpected multimedia handshake");
                 connection.setSoTimeout(0);
                 connected = true;
+                linkState = LinkState.CONNECTED;
                 Thread.startVirtualThread(() -> write(out, h264));
                 while (connected()) {
                     switch (in.readUnsignedByte()) {
@@ -239,7 +256,11 @@ public final class MultimediaClientLink implements AutoCloseable {
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
                             if (output.frame().format() == Format.H264_IDR && (!h264 || jpegOnly.get())) continue;
-                            if (access(output.channel()).receive() && !closed.get()) receiver.accept(output);
+                            if (access(output.channel()).receive() && !closed.get()) {
+                                receivedFormat = output.frame().format();
+                                receivedBytes += output.frame().size();
+                                receiver.accept(output);
+                            }
                         }
                         case MultimediaData.REVOKE_VIDEO_SOURCE -> {
                             if (!scopedVideoRevocation) throw new IOException("Unexpected video revocation");
@@ -263,7 +284,11 @@ public final class MultimediaClientLink implements AutoCloseable {
                     }
                 }
             }
-        } catch (IOException | java.security.GeneralSecurityException ignored) {
+        } catch (javax.net.ssl.SSLException | java.security.GeneralSecurityException failed) {
+            if (!closed.get()) linkState = connected ? LinkState.DISCONNECTED : LinkState.TLS_FAILED;
+        } catch (IOException failed) {
+            if (!closed.get()) linkState = connected ? LinkState.DISCONNECTED
+                    : tlsEstablished ? LinkState.REJECTED : LinkState.UNREACHABLE;
         } finally {
             close();
             grants.clear();
@@ -316,13 +341,17 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.writeBoolean(publish.consent() != null && publish.consent() == rawMicConsent);
                     if (typedVideo) out.writeByte(publish.input() == null ? 0 : publish.input().ordinal() + 1);
                     MultimediaData.writeFrame(out, publish.frame());
+                    out.flush();
+                    sentFormat = publish.frame().format();
+                    sentBytes += publish.frame().size();
                 } else {
                     out.writeByte(MultimediaData.KEEPALIVE);
+                    out.flush();
                 }
-                out.flush();
                 videoWriteStarted = 0;
             }
-        } catch (IOException ignored) {
+        } catch (IOException failed) {
+            if (!closed.get()) linkState = LinkState.DISCONNECTED;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
@@ -333,6 +362,7 @@ public final class MultimediaClientLink implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        if (linkState == LinkState.CONNECTED || linkState == LinkState.CONNECTING) linkState = LinkState.DISCONNECTED;
         outbound.clear();
         var connection = socket;
         if (connection != null) {
