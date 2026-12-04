@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
-/** Clip-local observation and listener-local levels. Server packets never save preferences. */
+/** Speech activity by channel and listener-local volume. Server packets never save preferences. */
 final class ClientVoiceMix {
     private static final String VOLUMES = "media.voice-levels";
     private static final int LIMIT = 128;
