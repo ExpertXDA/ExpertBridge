@@ -24,6 +24,7 @@
 - [Mesh lighting — ExpertBridge 1.3.0-dev.13](MESH_MATERIALS_API.md)
 - [Области клика в canvas — UI23](UI_CANVAS_HIT_AREAS.md)
 - [Предпросмотр сущностей в GUI](UI_ENTITY_PREVIEW.md)
+- [Редактор предпросмотра](UI_PREVIEW_EDITOR.md)
 - [Собственная 3D-геометрия в UI (schema 21)](UI_MESH.md)
 - [Радиальное меню с удержанием](UI_RADIAL.md)
 - [Интерфейс ExpertBridge: как открыть и использовать](UI_USAGE.md)
