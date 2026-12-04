@@ -42,6 +42,36 @@ public final class RemoteUiScreen extends Screen {
     private Map<String, UiDocument.Node> nodes;
     private Set<String> enabled;
     private long sequence;
+    private long videoGestureUntil;
+    private VideoVoice videoVoice;
+
+    private record VideoVoice(String key, UiLiveVideo view) { }
+
+    boolean allowsVoiceForLiveVideo(MultimediaClientLink link) {
+        if (link == null || videoVoice == null || textWidget(getFocused()) || sceneOverlay != null || styled != null)
+            return false;
+        UUID channel = videoVoice.view().channel();
+        return link.canReceive(channel, link.grantGeneration(channel)) && labels.stream().anyMatch(placed ->
+                placed.node().key().equals(videoVoice.key()) && enabled.contains(videoVoice.key())
+                        && videoVoice.view().equals(placed.node().control()));
+    }
+
+    private void updateVideoGesture(UiDocument document, Map<String, UiDocument.Node> nextNodes) {
+        if (videoVoice != null) {
+            var next = nextNodes.get(videoVoice.key());
+            if (next != null && document.enabled(next.key()) && videoVoice.view().equals(next.control())) return;
+            videoVoice = null;
+        }
+        if (videoGestureUntil == 0 || localNow() > videoGestureUntil) return;
+        for (var node : nextNodes.values()) {
+            if (!(node.control() instanceof UiLiveVideo view) || !document.enabled(node.key())) continue;
+            var old = nodes.get(node.key());
+            if (old != null && enabled.contains(old.key()) && view.equals(old.control())) continue;
+            videoVoice = new VideoVoice(node.key(), view);
+            videoGestureUntil = 0;
+            return;
+        }
+    }
     private boolean remoteClose;
     private long backRequest = -1;
     private Screen returnScreen;
@@ -411,6 +441,7 @@ public final class RemoteUiScreen extends Screen {
     public void update(UiWire.Snapshot value) {
         if (!value.session().equals(session()) || value.revision() <= revision()) return;
         var nextNodes = value.document().index();
+        updateVideoGesture(value.document(), nextNodes);
         mediaResources.entrySet().removeIf(entry -> {
             var node = nextNodes.get(entry.getKey());
             if (node != null && node.control() instanceof MediaView && value.document().enabled(node.key())) return false;
@@ -747,6 +778,7 @@ public final class RemoteUiScreen extends Screen {
                 new Wire.UiAction(
                         snapshot.epoch(), session(), revision(), sequence++, node.key(), value);
         pending.put(node.key(), new Pending(request));
+        if (node.kind() == UiDocument.Kind.BUTTON) videoGestureUntil = localNow() + 2_500;
         if (node.control() instanceof UiEffects.Button visual)
             actionVisuals.begin(
                     node.key(),

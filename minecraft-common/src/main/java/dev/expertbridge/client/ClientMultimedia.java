@@ -306,9 +306,11 @@ final class ClientMultimedia {
         var audio = LANES.get(Medium.AUDIO);
         if (audio != null) {
             var settings = inputSettings();
+            boolean voiceScreen = client.screen == null
+                    || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo()
+                    || client.screen instanceof RemoteUiScreen remote && remote.allowsVoiceForLiveVideo(video());
             boolean listeningForSpeech = microphone && microphoneError == null && activeProvider == Provider.NATIVE
-                    && client.isWindowActive() && client.getOverlay() == null
-                    && (client.screen == null || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo())
+                    && client.isWindowActive() && client.getOverlay() == null && voiceScreen
                     && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
             UUID wanted = listeningForSpeech ? audio.publisher() : null;
             if (!Objects.equals(audio.talkChannel, wanted)) {
