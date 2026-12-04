@@ -1,4 +1,4 @@
-# Native GUI scenes — schema20, development19
+# Entity previews in native GUI (schema 20)
 
 UiEntityPreview is a WINDOW-only, noninteractive leaf. It cannot send actions or
 execute gameplay. Optional.empty selects the actual local player; a UUID selects
@@ -40,11 +40,6 @@ On small windows optional scene columns collapse before essential content.
 Use capability.supports(candidate); keep the previous schema19/static/legacy
 document when schema20 or ENTITY_PREVIEW is not negotiated.
 
-Unit/wire/layout evidence is separate from native acceptance. The25 Live
-Manuscript requirements, all48routes and original fullBridge acceptance remain
-open until per-hash native evidence is reviewed. See Magic docs/bridgegui.
+`UiEntityPreview.self()` defaults to an empty prop list. Use [UiMesh](UI_MESH.md) for custom geometry or [HeldMask](VISUAL_API.md) to control rendering of an equipped item.
 
-
-Dev21: self() по умолчанию использует пустой props. Для собственных объёмных моделей
-используй отдельный [UiMesh](../../ru/reference/UI_MESH.md), schema21. Для удерживаемого игрового предмета
-применяй [Visuals v2 HeldMask](VISUAL_API.md), а не GUI-реквизит.
+Component tests cover codec and layout behavior. Pose, screenshots, and custom layers require checks on the corresponding client build.
