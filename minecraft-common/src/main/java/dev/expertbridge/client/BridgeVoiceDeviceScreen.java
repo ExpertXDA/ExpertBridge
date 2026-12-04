@@ -15,9 +15,14 @@ final class BridgeVoiceDeviceScreen extends Screen {
     private Button mode;
     private Button threshold;
     private Button gain;
+    private Button noise;
+    private Button echo;
+    private Button automaticGain;
     private Button measure;
     private Button output;
     private int panelWidth;
+    private int titleY;
+    private int statusY;
     private volatile long testGeneration;
     private volatile VoiceInput testInput;
     private volatile int level;
@@ -37,23 +42,42 @@ final class BridgeVoiceDeviceScreen extends Screen {
     @Override protected void init() {
         panelWidth = Math.min(320, width - 24);
         int left = (width - panelWidth) / 2, half = panelWidth / 2 - 3;
+        int spacing = Math.clamp((height - 16) / 8, 12, 24);
+        int buttonHeight = spacing - 4;
+        titleY = Math.max(5, (height - spacing * 8) / 2);
+        int first = titleY + spacing;
+        int right = left + half + 6;
         device = addRenderableWidget(Button.builder(deviceLabel(), button -> nextDevice())
-                .bounds(left, 38, panelWidth, 20).build());
+                .bounds(left, first, panelWidth, buttonHeight).build());
         mode = addRenderableWidget(Button.builder(modeLabel(), button -> update(new VoiceInput.Settings(
-                settings.device(), !settings.activation(), settings.threshold(), settings.gain())))
-                .bounds(left, 62, panelWidth, 20).build());
+                settings.device(), !settings.activation(), settings.threshold(), settings.gain(), settings.processing())))
+                .bounds(left, first + spacing, half, buttonHeight).build());
         threshold = addRenderableWidget(Button.builder(thresholdLabel(), button -> update(new VoiceInput.Settings(
                 settings.device(), settings.activation(), settings.threshold() >= 20 ? 1 : settings.threshold() + 1,
-                settings.gain()))).bounds(left, 86, panelWidth, 20).build());
+                settings.gain(), settings.processing()))).bounds(right, first + spacing, half, buttonHeight).build());
         gain = addRenderableWidget(Button.builder(gainLabel(), button -> update(new VoiceInput.Settings(
                 settings.device(), settings.activation(), settings.threshold(),
-                settings.gain() >= 300 ? 50 : settings.gain() + 25))).bounds(left, 110, panelWidth, 20).build());
+                settings.gain() >= 300 ? 50 : settings.gain() + 25, settings.processing())))
+                .bounds(left, first + spacing * 2, half, buttonHeight).build());
+        automaticGain = addRenderableWidget(Button.builder(Component.empty(), button -> {
+            var options = settings.processing();
+            setProcessing(options.noiseSuppression(), options.echoCancellation(), !options.automaticGain());
+        }).bounds(right, first + spacing * 2, half, buttonHeight).build());
+        noise = addRenderableWidget(Button.builder(Component.empty(), button -> {
+            var options = settings.processing();
+            setProcessing(!options.noiseSuppression(), options.echoCancellation(), options.automaticGain());
+        }).bounds(left, first + spacing * 3, half, buttonHeight).build());
+        echo = addRenderableWidget(Button.builder(Component.empty(), button -> {
+            var options = settings.processing();
+            setProcessing(options.noiseSuppression(), !options.echoCancellation(), options.automaticGain());
+        }).bounds(right, first + spacing * 3, half, buttonHeight).build());
         measure = addRenderableWidget(Button.builder(ClientBridge.text("media_mic_test"), button -> beginMicTest())
-                .bounds(left, 134, half, 20).build());
+                .bounds(left, first + spacing * 4, half, buttonHeight).build());
         output = addRenderableWidget(Button.builder(ClientBridge.text("media_output_test"), button -> beginOutputTest())
-                .bounds(left + half + 6, 134, half, 20).build());
+                .bounds(right, first + spacing * 4, half, buttonHeight).build());
+        statusY = first + spacing * 5 + (spacing - 9) / 2;
         addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
-                .bounds(width / 2 - 60, height - 28, 120, 20).build());
+                .bounds(width / 2 - 60, first + spacing * 6, 120, buttonHeight).build());
         tick();
     }
 
@@ -64,7 +88,20 @@ final class BridgeVoiceDeviceScreen extends Screen {
         threshold.setMessage(thresholdLabel());
         threshold.active = settings.activation();
         gain.setMessage(gainLabel());
+        var processing = settings.processing();
+        noise.setMessage(state("media_mic_noise", processing.noiseSuppression()));
+        echo.setMessage(state("media_mic_echo", processing.echoCancellation()));
+        automaticGain.setMessage(state("media_mic_auto_gain", processing.automaticGain()));
         measure.active = output.active = !testing;
+    }
+
+    private static Component state(String setting, boolean value) {
+        return ClientBridge.text(setting, ClientBridge.text(value ? "media_on" : "media_off"));
+    }
+
+    private void setProcessing(boolean noiseSuppression, boolean echoCancellation, boolean automaticGain) {
+        update(new VoiceInput.Settings(settings.device(), settings.activation(), settings.threshold(), settings.gain(),
+                new VoiceProcessing.Options(noiseSuppression, echoCancellation, automaticGain)));
     }
 
     private void nextDevice() {
@@ -76,7 +113,7 @@ final class BridgeVoiceDeviceScreen extends Screen {
             }
         }
         String next = current + 1 >= devices.size() ? "" : devices.get(current + 1).id();
-        update(new VoiceInput.Settings(next, settings.activation(), settings.threshold(), settings.gain()));
+        update(new VoiceInput.Settings(next, settings.activation(), settings.threshold(), settings.gain(), settings.processing()));
     }
 
     private void update(VoiceInput.Settings value) {
@@ -172,11 +209,13 @@ final class BridgeVoiceDeviceScreen extends Screen {
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         super.render(graphics, mouseX, mouseY, delta);
-        graphics.drawCenteredString(font, title, width / 2, 15, 0xffffffff);
+        graphics.drawCenteredString(font, title, width / 2, titleY, 0xffffffff);
         if (testFailed)
-            graphics.drawCenteredString(font, ClientBridge.text("media_voice_test_failed"), width / 2, 161, 0xffffaaaa);
+            graphics.drawCenteredString(font, ClientBridge.text("media_voice_test_failed"), width / 2, statusY, 0xffffaaaa);
+        else if (ClientMultimedia.processingFailed())
+            graphics.drawCenteredString(font, ClientBridge.text("media_mic_processing_failed"), width / 2, statusY, 0xffffaaaa);
         else
-            graphics.drawCenteredString(font, ClientBridge.text("media_mic_level", level), width / 2, 161, 0xffcccccc);
+            graphics.drawCenteredString(font, ClientBridge.text("media_mic_level", level), width / 2, statusY, 0xffcccccc);
     }
 
     @Override public void removed() { cancelTest(); }

@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import com.mojang.logging.LogUtils;
 import dev.expertbridge.api.Multimedia.Category;
 import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Format;
@@ -26,6 +27,8 @@ final class ClientMultimedia {
     private static volatile String playbackError;
     private static String playbackDevice;
     private static volatile String microphoneError;
+    private static volatile boolean processingFailed;
+    private static final AtomicReference<VoiceProcessing> CAPTURE_PROCESSING = new AtomicReference<>();
     private static VoiceInput.Settings inputSettings;
     private static volatile Ear ears;
     private static int availableProviders;
@@ -88,6 +91,7 @@ final class ClientMultimedia {
         }
 
         private void record(UUID channel, VoiceInput.Settings settings, long generation) {
+            VoiceProcessing processing = null;
             try {
                 if (!capturing(channel, generation)) return;
                 try (var input = VoiceInput.open(settings.device())) {
@@ -95,12 +99,33 @@ final class ClientMultimedia {
                         if (!capturing(channel, generation)) return;
                         openedInput = input;
                     }
+                    if (settings.processing().enabled()) {
+                        try {
+                            processing = new VoiceProcessing(settings.processing());
+                            synchronized (this) {
+                                if (!capturing(channel, generation)) return;
+                                processingFailed = false;
+                                CAPTURE_PROCESSING.set(processing);
+                            }
+                        } catch (RuntimeException | LinkageError failure) {
+                            processingFailure(channel, generation, failure);
+                        }
+                    }
                     var gate = new VoiceInput.Gate();
                     while (capturing(channel, generation)) {
                         byte[] data = input.next();
                         if (data == null) {
                             if (capturing(channel, generation)) throw new IllegalStateException("Microphone stopped");
                             break;
+                        }
+                        if (processing != null) {
+                            try {
+                                processing.process(data);
+                            } catch (RuntimeException | LinkageError failure) {
+                                processingFailure(channel, generation, failure);
+                                releaseProcessing(processing);
+                                processing = null;
+                            }
                         }
                         if (settings.activation() && !gate.audible(VoiceInput.level(data), settings.threshold())) continue;
                         VoiceInput.amplify(data, settings.gain());
@@ -115,12 +140,28 @@ final class ClientMultimedia {
                     if (capturing(channel, generation)) microphoneError = failure.getClass().getSimpleName();
                 }
             } finally {
-                synchronized (this) {
-                    openedInput = null;
-                    recording = false;
-                    if (generation == captureGeneration) talkChannel = null;
+                try {
+                    if (processing != null) releaseProcessing(processing);
+                } finally {
+                    synchronized (this) {
+                        openedInput = null;
+                        recording = false;
+                        if (generation == captureGeneration) talkChannel = null;
+                    }
                 }
             }
+        }
+
+        private synchronized void processingFailure(UUID channel, long generation, Throwable failure) {
+            if (capturing(channel, generation) && !processingFailed) {
+                processingFailed = true;
+                LogUtils.getLogger().warn("ExpertBridge voice processing is unavailable; using unfiltered microphone audio", failure);
+            }
+        }
+
+        private static void releaseProcessing(VoiceProcessing processing) {
+            CAPTURE_PROCESSING.compareAndSet(processing, null);
+            processing.close();
         }
 
         private synchronized void stopCapture() {
@@ -186,7 +227,13 @@ final class ClientMultimedia {
                         var samples = new short[640];
                         for (int i = 0; i < mix.length; i++)
                             samples[i] = (short) Math.clamp(mix[i], Short.MIN_VALUE, Short.MAX_VALUE);
-                        if (running && listen) line.submit(samples);
+                        if (running && listen) {
+                            line.submit(samples);
+                            var processing = CAPTURE_PROCESSING.get();
+                            if (processing != null && processing.needsReference()) {
+                                processing.played(samples, line.queuedDelayBeforeLastFrame());
+                            }
+                        }
                         first = null;
                     }
                 }
@@ -288,6 +335,7 @@ final class ClientMultimedia {
         microphone = false;
         listen = true;
         microphoneError = null;
+        processingFailed = false;
         playbackError = null;
         playbackDevice = null;
         availableProviders = 0;
@@ -379,6 +427,7 @@ final class ClientMultimedia {
         return lane != null && lane.link.sharesMicrophone(lane.publisher());
     }
     static String error() { return microphoneError == null ? playbackError : microphoneError; }
+    static boolean processingFailed() { return processingFailed; }
 
     static VoiceInput.Settings inputSettings() {
         if (inputSettings == null) inputSettings = VoiceInput.Settings.read();
@@ -390,6 +439,7 @@ final class ClientMultimedia {
         inputSettings = value;
         value.save();
         microphoneError = null;
+        processingFailed = false;
         var lane = LANES.get(Medium.AUDIO);
         if (lane != null) lane.stopCapture();
     }

@@ -44,3 +44,4 @@ tasks.withType(org.gradle.language.jvm.tasks.ProcessResources).configureEach { i
 
 apply from: "../gradle/animation-compat.gradle"
 apply from: "../gradle/ui-image-codecs.gradle"
+apply from: "../gradle/voice-processing.gradle"

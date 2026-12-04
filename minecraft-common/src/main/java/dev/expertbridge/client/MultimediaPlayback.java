@@ -51,6 +51,12 @@ final class MultimediaPlayback implements AutoCloseable {
         if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL media buffer failed");
     }
 
+    int queuedDelayBeforeLastFrame() {
+        int queued = alGetSourcei(source, AL_BUFFERS_QUEUED);
+        int played = alGetSourcei(source, AL_BUFFERS_PROCESSED);
+        return Math.max(0, queued - played - 1) * 20;
+    }
+
     private void reap() {
         int count = alGetSourcei(source, AL_BUFFERS_PROCESSED);
         for (int i = 0; i < count; i++) free.addLast(alSourceUnqueueBuffers(source));

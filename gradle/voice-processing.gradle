@@ -1,0 +1,42 @@
+def webRtcJava = 'dev.onvoid.webrtc:webrtc-java:1.0.2'
+def nativePlatforms = [
+    'windows-x86_64', 'windows-aarch64', 'linux-x86_64', 'linux-aarch64',
+    'macos-x86_64', 'macos-aarch64'
+]
+
+configurations {
+    bridgeVoiceBindings
+    bridgeVoiceNatives
+    implementation.extendsFrom(bridgeVoiceBindings)
+    runtimeOnly.extendsFrom(bridgeVoiceNatives)
+}
+
+dependencies {
+    bridgeVoiceBindings(webRtcJava) { transitive = false }
+    nativePlatforms.each { platform ->
+        bridgeVoiceNatives("${webRtcJava}:${platform}") { transitive = false }
+    }
+}
+
+tasks.named('jar') {
+    from({ configurations.bridgeVoiceBindings.collect { zipTree(it) } }) {
+        include 'dev/onvoid/webrtc/**'
+    }
+    from({ configurations.bridgeVoiceNatives.collect { zipTree(it) } }) {
+        include '*webrtc-java-*.dll', '*webrtc-java-*.dylib', '*webrtc-java-*.so'
+    }
+    // The JNI module names and its Java package must match the upstream binaries.
+    // Each native distribution contains the same third-party notices.
+    from({ zipTree(configurations.bridgeVoiceBindings.singleFile) }) {
+        include 'META-INF/LICENSE', 'META-INF/NOTICE'
+        eachFile { path = "META-INF/licenses/webrtc-java/${name}" }
+        includeEmptyDirs = false
+    }
+    from({
+        zipTree(configurations.bridgeVoiceNatives.files.find { it.name.endsWith('-windows-x86_64.jar') })
+    }) {
+        include 'META-INF/licenses/**'
+        eachFile { path = path.replace('META-INF/licenses/', 'META-INF/licenses/webrtc-java/') }
+        includeEmptyDirs = false
+    }
+}

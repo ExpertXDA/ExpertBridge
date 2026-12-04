@@ -16,12 +16,14 @@ final class VoiceInput implements AutoCloseable {
 
     record Device(String id, String name) { }
 
-    record Settings(String device, boolean activation, int threshold, int gain) {
+    record Settings(String device, boolean activation, int threshold, int gain, VoiceProcessing.Options processing) {
         static Settings read() {
             return new Settings(ClientUiPreferences.get("media.microphone.device", ""),
                     Boolean.parseBoolean(ClientUiPreferences.get("media.microphone.activation", "false")),
                     integer("media.microphone.threshold", 4, 1, 20),
-                    integer("media.microphone.gain", 100, 50, 300));
+                    integer("media.microphone.gain", 100, 50, 300),
+                    new VoiceProcessing.Options(processingEnabled("noise-suppression"),
+                            processingEnabled("echo-cancellation"), processingEnabled("automatic-gain")));
         }
 
         void save() {
@@ -29,7 +31,14 @@ final class VoiceInput implements AutoCloseable {
                     "media.microphone.device", device,
                     "media.microphone.activation", Boolean.toString(activation),
                     "media.microphone.threshold", Integer.toString(threshold),
-                    "media.microphone.gain", Integer.toString(gain)));
+                    "media.microphone.gain", Integer.toString(gain),
+                    "media.microphone.noise-suppression", Boolean.toString(processing.noiseSuppression()),
+                    "media.microphone.echo-cancellation", Boolean.toString(processing.echoCancellation()),
+                    "media.microphone.automatic-gain", Boolean.toString(processing.automaticGain())));
+        }
+
+        private static boolean processingEnabled(String key) {
+            return Boolean.parseBoolean(ClientUiPreferences.get("media.microphone." + key, "false"));
         }
 
         private static int integer(String key, int fallback, int minimum, int maximum) {
