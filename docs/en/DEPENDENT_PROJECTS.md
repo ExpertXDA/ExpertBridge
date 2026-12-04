@@ -11,6 +11,7 @@ Each plugin ships its own JAR. Use the Java SDK as a compile-only dependency. At
 | ExpertEcho | Bridge server API and rendered effects. |
 | ExpertCombat | Bridge animations and combat effects. |
 | LovsPlayer | Camera and animation integration through the public Bridge API. |
+| LastThread | Contextual key and wheel input, plus visuals for threads and the protective cocoon. |
 | ExpertResourcePacks | Resource staging and loading. The embedded Fabric copy and standalone Fabric distribution use the same revision. |
 
 A directory name alone does not establish a runtime dependency. Check dependency declarations, service lookups and reflection before upgrading a plugin. See the [migration guide](API_MIGRATION_3_TO_4.md) and [ecosystem verification](ECOSYSTEM_COMPATIBILITY.md).
