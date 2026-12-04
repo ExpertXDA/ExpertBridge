@@ -99,9 +99,15 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                             && rsa.getModulus().bitLength() <= 4096) available.put(id, new ClientInfo(rsa, deafened, muted));
                 }
                 case PlasmoWire.STATE -> {
-                    if (link == null || in.available() != 2) return;
-                    link.deafened = in.readBoolean();
-                    link.muted = in.readBoolean();
+                    if (in.available() != 2) return;
+                    boolean deafened = in.readBoolean();
+                    boolean muted = in.readBoolean();
+                    // A player can change their controls between managed voice rooms.
+                    available.computeIfPresent(id, (ignored, client) -> new ClientInfo(client.key(), deafened, muted));
+                    if (link != null) {
+                        link.deafened = deafened;
+                        link.muted = muted;
+                    }
                 }
                 case PlasmoWire.SOURCE_REQUEST -> {
                     if (link != null && in.available() == 16) {
@@ -141,6 +147,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
             var link = new NativeLink(id, relay, origin.getAddress(), client.key());
             link.deafened = client.deafened();
             link.muted = client.muted();
+            link.canSpeak = permitted(player, "pv.activation.proximity");
             link.start();
             links.put(id, link);
             tokens.put(link.token, link);
@@ -226,14 +233,13 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
     }
 
     private final class NativeLink extends Link {
-        private record Stream(UUID id, OpusEncoder encoder) { }
         final UUID token = UUID.randomUUID();
         final DatagramSocket relay;
         final InetAddress gameAddress;
         final SecretKeySpec secret;
         final byte[] config;
         final Map<UUID, MultimediaRouter.Delivery> announced = new ConcurrentHashMap<>();
-        final LinkedHashMap<UUID, Stream> streams = new LinkedHashMap<>(16, .75f, true);
+        final LinkedHashMap<StreamKey, PlaybackStream<UUID, OpusEncoder>> streams = new LinkedHashMap<>(16, .75f, true);
         volatile SocketAddress address;
         volatile long lastSeen;
         volatile boolean active, muted, deafened, canSpeak;
@@ -321,27 +327,28 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
 
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!ready() || deafened) return;
-            var publication = delivery.publication();
-            var stream = streams.get(publication.source());
+            var key = new StreamKey(delivery);
+            var stream = streams.get(key);
             if (stream == null) {
-                if (streams.size() >= 32) announced.remove(streams.pollFirstEntry().getValue().id());
+                if (streams.size() >= 32) announced.remove(streams.pollFirstEntry().getValue().channel);
                 var encoder = new OpusEncoder(48_000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
                 encoder.setBitrate(32_000);
-                stream = new Stream(UUID.randomUUID(), encoder);
-                streams.put(publication.source(), stream);
+                stream = new PlaybackStream<>(UUID.randomUUID(), encoder);
+                streams.put(key, stream);
             }
             byte[] opus = new byte[OPUS_LIMIT];
-            int size = stream.encoder().encode(samples, 0, 960, opus, 0, opus.length);
+            int size = stream.encoder.encode(samples, 0, 960, opus, 0, opus.length);
             byte[] iv = new byte[16];
             random.nextBytes(iv);
             var cipher = Cipher.getInstance(PlasmoWire.CIPHER);
             cipher.init(Cipher.ENCRYPT_MODE, secret, new IvParameterSpec(iv));
             var coded = cipher.doFinal(opus, 0, size);
-            UUID source = stream.id();
+            UUID source = stream.channel;
             if (!router.canDeliver(id, this, delivery)) return;
             announced.put(source, delivery);
+            long sequence = stream.nextSequence();
             sendDatagram(PlasmoWire.AUDIO, out -> {
-                out.writeLong(publication.frame().sequence());
+                out.writeLong(sequence);
                 out.writeInt(coded.length + iv.length);
                 out.write(iv);
                 out.write(coded);

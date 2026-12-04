@@ -91,9 +91,8 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
     }
 
     private final class SimpleLink extends Link {
-        private record Stream(UUID channel, OpusEncoder encoder) { }
         private final VoicechatServerApi service;
-        private final LinkedHashMap<UUID, Stream> encoders = new LinkedHashMap<>(16, .75f, true);
+        private final LinkedHashMap<StreamKey, PlaybackStream<UUID, OpusEncoder>> encoders = new LinkedHashMap<>(16, .75f, true);
         private OpusDecoder decoder;
 
         SimpleLink(UUID id, VoicechatServerApi service) {
@@ -112,21 +111,22 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             var receiver = service.getConnectionOf(id);
             if (!active(receiver) || receiver.isDisabled()) return;
             var publication = delivery.publication();
-            var stream = encoders.get(publication.source());
+            var key = new StreamKey(delivery);
+            var stream = encoders.get(key);
             if (stream == null) {
-                if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().encoder().close();
-                stream = new Stream(UUID.randomUUID(), service.createEncoder());
-                encoders.put(publication.source(), stream);
+                if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().encoder.close();
+                stream = new PlaybackStream<>(UUID.randomUUID(), service.createEncoder());
+                encoders.put(key, stream);
             }
-            byte[] encoded = stream.encoder().encode(samples);
-            var packet = service.createPacket().staticSoundPacketBuilder().channelId(stream.channel())
-                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(publication.frame().sequence()).build();
+            byte[] encoded = stream.encoder.encode(samples);
+            var packet = service.createPacket().staticSoundPacketBuilder().channelId(stream.channel)
+                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(stream.nextSequence()).build();
             if (router.canDeliver(id, this, delivery)) service.sendStaticSoundPacketTo(receiver, packet);
         }
 
         @Override void release() {
             if (decoder != null) decoder.close();
-            encoders.values().forEach(value -> value.encoder().close());
+            encoders.values().forEach(value -> value.encoder.close());
         }
         @Override void detach() { links.remove(id, this); }
     }

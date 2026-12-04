@@ -19,6 +19,26 @@ interface ExternalMultimedia extends AutoCloseable {
     default String transportStatus() { return "external"; }
     @Override void close();
 
+    record StreamKey(UUID channel, UUID source) {
+        StreamKey(MultimediaRouter.Delivery delivery) {
+            this(delivery.channel(), delivery.publication().source());
+        }
+    }
+
+    /** Numbers frames for one receiver and room independently of the sender's current connection. */
+    final class PlaybackStream<C, E> {
+        final C channel;
+        final E encoder;
+        private long sequence;
+
+        PlaybackStream(C channel, E encoder) {
+            this.channel = channel;
+            this.encoder = encoder;
+        }
+
+        long nextSequence() { return sequence++; }
+    }
+
     /** A provider callback never waits for a decode, an encoder, or another provider's transport. */
     abstract class Link implements MultimediaRouter.Endpoint, AutoCloseable {
         private record Incoming(UUID channel, byte[] encoded, boolean stereo, long consent) { }

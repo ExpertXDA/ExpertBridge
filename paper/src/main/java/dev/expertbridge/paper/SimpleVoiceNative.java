@@ -218,15 +218,13 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         final java.net.InetAddress gameAddress;
         final byte[] key = new byte[16];
         final SecretKeySpec secret;
-        final LinkedHashMap<UUID, Stream> streams = new LinkedHashMap<>(16, .75f, true);
+        final LinkedHashMap<StreamKey, PlaybackStream<UUID, OpusEncoder>> streams = new LinkedHashMap<>(16, .75f, true);
         volatile SocketAddress address;
         volatile long lastSeen;
         volatile boolean checked, canSpeak, canListen;
         private long packetWindow, sequence = -1;
         private int packetCount;
         private OpusDecoder decoder;
-
-        private record Stream(UUID channel, OpusEncoder encoder) { }
 
         NativeLink(UUID id, DatagramSocket socket, java.net.InetAddress gameAddress) {
             super(id, SimpleVoiceNative.this.router, Provider.SIMPLE_VOICE_CHAT);
@@ -313,24 +311,25 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!canListen || !ready() || disabled.contains(id)) return;
             var publication = delivery.publication();
-            var stream = streams.get(publication.source());
+            var key = new StreamKey(delivery);
+            var stream = streams.get(key);
             if (stream == null) {
                 if (streams.size() >= 32) streams.pollFirstEntry();
                 var encoder = new OpusEncoder(48_000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
                 encoder.setBitrate(32_000);
-                stream = new Stream(UUID.randomUUID(), encoder);
-                streams.put(publication.source(), stream);
+                stream = new PlaybackStream<>(UUID.randomUUID(), encoder);
+                streams.put(key, stream);
             }
             var coded = new byte[MAX_OPUS];
-            int size = stream.encoder().encode(samples, 0, 960, coded, 0, coded.length);
+            int size = stream.encoder.encode(samples, 0, 960, coded, 0, coded.length);
             var bytes = new ByteArrayOutputStream();
             var out = new DataOutputStream(bytes);
             out.writeByte(AUDIO);
-            MultimediaData.writeId(out, stream.channel());
+            MultimediaData.writeId(out, stream.channel);
             MultimediaData.writeId(out, publication.source());
             writeSize(out, size);
             out.write(coded, 0, size);
-            out.writeLong(publication.frame().sequence());
+            out.writeLong(stream.nextSequence());
             out.writeByte(0);
             if (router.canDeliver(id, this, delivery)) send(bytes.toByteArray());
         }

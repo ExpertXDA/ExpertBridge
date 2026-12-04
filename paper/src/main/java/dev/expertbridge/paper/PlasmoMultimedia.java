@@ -43,7 +43,8 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
 
     private void microphone(PlayerServerActivationEvent event) {
         var player = event.getPlayer();
-        if (event.getResult() == ServerActivation.Result.HANDLED || player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
+        if (!PlasmoWire.ACTIVATION.equals(event.getActivation().getId())
+                || event.getResult() == ServerActivation.Result.HANDLED || player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
         var id = player.getInstance().getUuid();
         var link = links.get(id);
         if (link != null && link.service.getMuteManager().getMute(id).isEmpty()
@@ -86,13 +87,10 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
     }
 
     private final class PlasmoLink extends Link {
-        private record Stream(ServerDirectSource source, AudioEncoder encoder) {
-            void close() { try { source.remove(); } finally { encoder.close(); } }
-        }
         private final PlasmoVoiceServer service;
         private final ServerSourceLine sourceLine;
         private final VoicePlayer receiver;
-        private final LinkedHashMap<UUID, Stream> streams = new LinkedHashMap<>(16, .75f, true);
+        private final LinkedHashMap<StreamKey, PlaybackStream<ServerDirectSource, AudioEncoder>> streams = new LinkedHashMap<>(16, .75f, true);
         private AudioDecoder mono;
         private AudioDecoder stereo;
 
@@ -119,9 +117,10 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!active(service, id)) return;
             var publication = delivery.publication();
-            var stream = streams.get(publication.source());
+            var key = new StreamKey(delivery);
+            var stream = streams.get(key);
             if (stream == null) {
-                if (streams.size() >= 32) streams.pollFirstEntry().getValue().close();
+                if (streams.size() >= 32) closeStream(streams.pollFirstEntry().getValue());
                 var encoder = service.createOpusEncoder(false);
                 ServerDirectSource source;
                 try {
@@ -133,19 +132,24 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
                 }
                 if (publication.player() != null)
                     service.getPlayerManager().getPlayerById(publication.player()).ifPresent(source::setSender);
-                stream = new Stream(source, encoder);
-                streams.put(publication.source(), stream);
+                stream = new PlaybackStream<>(source, encoder);
+                streams.put(key, stream);
             }
-            var encoding = stream.encoder().encode(samples);
+            var encoding = stream.encoder.encode(samples);
             var encryption = service.getDefaultEncryption();
             if (router.canDeliver(id, this, delivery))
-                stream.source().sendAudioFrame(encryption == null ? encoding : encryption.encrypt(encoding), publication.frame().sequence());
+                stream.channel.sendAudioFrame(encryption == null ? encoding : encryption.encrypt(encoding), stream.nextSequence());
         }
 
         @Override void release() {
             if (mono != null) mono.close();
             if (stereo != null) stereo.close();
-            streams.values().forEach(Stream::close);
+            streams.values().forEach(PlasmoLink::closeStream);
+        }
+
+        private static void closeStream(PlaybackStream<ServerDirectSource, AudioEncoder> stream) {
+            try { stream.channel.remove(); }
+            finally { stream.encoder.close(); }
         }
         @Override void detach() { links.remove(id, this); }
     }
