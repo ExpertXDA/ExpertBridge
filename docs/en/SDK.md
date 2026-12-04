@@ -24,4 +24,4 @@ Check the service and viewer capability before using an optional feature. Regist
 
 See [communication UI](reference/COMMUNICATION_UI.md) for standard chat controls, local drafts, measured lists, attachments and interactive notices.
 
-Install the [Spring-chain example](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>`. The example registers its own Wasm module. Its [WAT source](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) is included in the repository. See the [Java API reference in Russian](../ru/reference/API.md) and the [English UI quickstart](reference/PLUGIN_QUICKSTART.md) for other integrations.
+Install the [Spring-chain example](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>`. The example registers its own Wasm module. Its [WAT source](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) is included in the repository. See the [Java API reference](reference/API.md) and the [UI quickstart](reference/PLUGIN_QUICKSTART.md) for other integrations.

@@ -1,6 +1,8 @@
-# ExpertBridge Animation API
+# API анимаций ExpertBridge
 
-В 1.3.0-dev.6 добавлен расширенный профиль для вращения и смещения удерживаемого предмета. Клиент с согласием объявляет схемы 5, 4, 3 и 2, сервер выбирает наивысшую общую. Базовый риг и его клипы по-прежнему работают по схеме 2.
+[English](../../en/reference/ANIMATION_API.md) · [Совместимость аниматоров](ANIMATION_COMPATIBILITY.md)
+
+Проверяй согласованную схему и возможности конкретного зрителя. Базовые клипы используют схему 2, расширенный профиль удерживаемого предмета добавлен в схеме 3. Скалярные расширения описаны ниже.
 
 Серверный адаптер проверяется на standalone Paper 1.21.11. В standalone Bukkit-сборке он требует Entity.getTrackedBy. В consumer проверяй `hasAnimations()`. Анимации доставляются после согласия игрока и согласования схемы через существующий канал `expertbridge:main`.
 
@@ -102,322 +104,54 @@ Wire 1 сохраняет старые операции 0–20. Операция
 
 Для локального теста поставь Paper JAR в plugins, клиентский JAR соответствующего loader в mods и отдельный demo JAR в plugins. API JAR нужен сборщику consumer. Перед заменой сохрани комплект server/client JAR и конфиги. Для отката останови стенд, верни прежний комплект и запусти заново. Сохранённые профили и настройки используют прежние схемы.
 
-Статус сценариев, ограничения тестовых профилей и хеши сборок хранятся в `evidence/animation-1.3/ACCEPTANCE_DEV3.json`. Установка в production требует отдельной приёмки.
+Версии сторонних аниматоров и наблюдавшееся поведение описаны в [справочнике совместимости](ANIMATION_COMPATIBILITY.md).
 
+## Схема 4. Скалярные кривые
 
-## Schema 4: exact scalar profile curves
+`SCALAR_CURVES` добавляет к Clip неизменяемые `ScalarTrack`. `AnimationMath.sampleScalars` вычисляет их на той же фазе, что и TRS, а `ClientAnimations.Sample.scalars()` отдаёт единый снимок кадра.
 
-`SCALAR_CURVES` adds bounded, immutable `ScalarTrack` values to `Clip`, evaluated by
-`AnimationMath.sampleScalars` on the same playback phase and clock as transform tracks.
-`ClientAnimations.Sample.scalars()` is the immutable per-frame result for a registered
-render profile. This is not a pose stream or a second playback engine.
+Трек задаёт путь, единицы, интерполяцию и строго упорядоченные ключи double. Время в миллисекундах, производные Эрмита в единицах за миллисекунду. Доступны STEP, LINEAR, кубическая SMOOTH, квинтическая SMOOTHER, MONOTONE_CUBIC и HERMITE. У монотонной кривой нулевые производные на концах, внутри взвешенные гармонические, при смене знака ноль. За границей ключей значение прижимается к концу. Оси, углы, единицы и итоговую матрицу определяет профиль.
 
-A scalar track declares its target path, unit (`UNITLESS`, `DEGREES`, `RADIANS`,
-`PIXELS`, `BLOCKS`), interpolation and strictly ordered double-precision keys.
-Times are milliseconds, explicit Hermite tangents are units per millisecond.
-`STEP`, `LINEAR`, cubic `SMOOTH`, quintic `SMOOTHER`, `MONOTONE_CUBIC` and
-explicit-tangent `HERMITE` are distinct algorithms. Monotone cubic uses zero endpoint
-tangents and weighted harmonic interior tangents, with zero at a sign change.
-No Euler wrapping, quaternion conversion or unit conversion happens in this sampler.
-Outside the authored keys it clamps to the endpoint. Rendering profiles own axes,
-source float conversion, clamping and final transform composition.
+У импортированного гуманоида пути вида `bone.<исходный ID>.<канал>`. rx/ry/rz в градусах, shiftX/height/shiftZ в исходных пикселях. Положительная height уменьшает Y источника. Углы остаются Euler до композиции Z–Y–X. Нестандартные пути и root motion требуют поддержки в профиле.
 
-For the imported humanoid profile, names are `bone.<original-id>.<channel>`:
-`rx/ry/rz` use degrees, `shiftX/height/shiftZ` use source pixels. Positive height
-subtracts source model Y. Rotations remain Euler until the profile's Z-Y-X matrix
-composition. Root-motion and non-bone targets require an explicitly supported profile.
-A consumer must not treat arbitrary scalar paths as supported renderer channels.
+Пределы базового расширения — 1024 трека, 20 000 ключей вместе с TRS, 600 000 мс, шаг от 0,000001 мс, модуль конечных значений и касательных до 1 000 000. Скалярный клип с встроенным mirror отклоняется. У LOOP сначала диапазон `[0, loopEndMs)`, затем `[loopStartMs, loopEndMs)` с фиксацией последней конечной точки. ONCE и HOLD используют полную длительность. Скалярные кривые схемы 4 передаются в формате ассета 3. Обычные клипы сохраняют формат 2.
 
-Limits: 1024 scalar tracks, 20000 keys shared with transform tracks, duration at most
-600000 ms, minimum scalar interval 0.000001 ms, finite values/tangents with absolute
-value at most 1000000. Rig/profile validation may impose tighter semantic bounds.
-Scalar clips cannot use the built-in mirror flag: profile-specific mirroring has not
-been defined. The server rejects that combination rather than rendering it incorrectly.
+### Скалярные снимки позы
 
-The extended Clip constructor includes `loopStartMs` and `loopEndMs`. For LOOP,
-the initial pass is `[0, loopEndMs)`, followed by repeated `[loopStartMs, loopEndMs)`;
-the final finite repetition holds `loopEndMs`. ONCE/HOLD still use full duration.
-Repeated ranges use the same server/client lifetime, seek, marker and pause machinery.
+`PoseFrame.full(revision, transforms, new ScalarPose(values))` атомарно отправляет TRS и скаляры. `ScalarValue` хранит единицы, значение и STEP, LINEAR, SMOOTH или SMOOTHER. Для флагов и ID используй STEP. Профиль проверяет пути, единицы и дискретные значения.
 
-Old Clip constructors and legacy clip asset bytes (format 2) are preserved. Extended
-clips use asset format 3, require negotiated schema 4, and are withheld from schema 2/3
-viewers. Schema 3 retains held-item support and its 128-clip cache. Per-frame scalar
-math and compilation tests do not establish live visual equivalence; profile rendering,
-external animator compatibility and final game scenes still need live acceptance.
+Скалярный снимок заменяет набор целиком, пустой очищает его. Старый full сбрасывает скаляры, старый delta оставляет. Каналы появляются и исчезают на границе снимка. Разные единицы не интерполируются. Скалярные сессии схемы 4 используют тип пакета 9 и тег роли SceneStart 2, включая очистку. Предел 1024 записи и 16 384 байта внутри общего бюджета. Для точных нелинейных траекторий используй авторские кривые или программу.
 
+## Схема 5. Процедурные скаляры
 
-### Scalar pose snapshots (schema 4)
+`SCALAR_EXPRESSIONS` добавляет `ScalarProgram(nodes, outputs)` как необязательную часть Clip. Программа использует фазу, часы, паузу, seek, скорость и цикл того же клипа. Каждый узел ссылается только на предыдущие. TIME_MS использует фазу в миллисекундах. Скалярные операции перечислены в `Animations.ScalarOp`. CLAMP принимает значение и две границы. SELECT использует второй аргумент при ненулевом первом, иначе третий. WRAP_DEGREES приводит к `[-180,180)`. FLOAT32 явно округляет через Java float. Обычная арифметика использует double.
 
-`PoseFrame.full(revision, transforms, new ScalarPose(values))` atomically publishes
-continuous Euler/scalar values with the ordinary transform snapshot. Each value is a
-`ScalarValue(unit, value, interpolation)` with STEP, LINEAR, SMOOTH or SMOOTHER.
-The registered profile validates paths, units and discrete channel semantics before
-admission. Flags and identifiers must use STEP and must not be numerically blended.
+Узлы, в том числе обе ветви SELECT, вычисляются по порядку. Деление на ноль, неверный CLAMP, бесконечность, NaN или выход за предел отклоняют сэмпл целиком. Модуль промежуточного значения до 10¹², на выходе до 10⁶, профиль может ужесточить пределы. `ScalarOutput(target, unit, node)` уникален по пути и не может совпадать с уже заданным треком.
 
-A provided ScalarPose replaces all scalar channels. An empty ScalarPose clears them.
-An old-style full PoseFrame resets scalar state; an old-style delta preserves it.
-Existing revision/baseline checks, scene start batching, buffering, stop/fade, owner
-cleanup and TTL apply unchanged. `Sample.scalars()` shares the ordinary sample clock.
-Channels appear/disappear at snapshot boundaries; incompatible units never interpolate.
+До 4096 узлов и 1024 выходов на программу. У зрителя общий бюджет 65 536 операций за кадр, включая копирование выходов. Сервер резервирует стоимость и проверяет обязательную аудиторию до старта сцены. Паузы и отправленные fade-out сохраняют резерв. Отказ даёт `AnimationCapacityException` с VIEWER_SCALAR_OPERATIONS или событие DeliveryRejected. Если бюджет превышен у обязательного зрителя, сцена закрывается с RENDER_BUDGET_EXCEEDED. Ошибка сэмпла останавливает playback. Формат программы 4 требует схему 5.
 
-Legacy pose packet type 0 remains byte-compatible. Scalar sessions use packet type 9
-and SceneStart role tag 2, only for schema 4 peers. Clearing an established scalar
-session remains type 9 even when the scalar map is empty. Snapshots are bounded to
-1024 entries and 16384 encoded scalar bytes, inside the existing message budget.
+`Owner.registerClips(List<Clip>)` проверяет и принимает набор атомарно. `releaseClipsIfUnused(Set<ActionId>)` освобождает весь набор, если ни одна версия не воспроизводится, не готовится и не передаётся. Старые активные версии после replace/release учитываются до последнего пользователя. Лимиты библиотеки 128 клипов, 32 МиБ кодированных и 64 МиБ декодированных данных. Пять секунд без успешно отправленной части завершают передачу. Следующая передача начинается с первой части.
 
-Snapshots capture exact submitted states, not arbitrary continuous source trajectories.
-Interpolating tick snapshots does not prove exact per-frame transition equivalence:
-use authored curves or a supported procedural envelope when the source trajectory
-contains nonlinear gait or pose-dependent geometry.
+Неотправленный Stop сохраняет delivery ID и длительность fade, пока транспорт не примет его или не сменится epoch. Новые доставки тому же зрителю ждут его. Повторы идут по кругу, до 40 за тик и не чаще одного раза в 250 мс на запись. Резерв fade отсчитывается от успешной отправки. Диагностика показывает `expiredTransfers`, `pendingStops`, `stopRetryAttempts` и `rejectedViewerDeliveries`. Привязку позы к полу после скалярной программы рассчитывает установленный профиль клиента. Сервер определяет игровые координаты.
 
+## Схема 9. Упакованное хранение
 
-## Schema 5: bounded procedural scalar expressions
+`ScalarTrack.keys()` сохраняет неизменяемый интерфейс списка. Внутри интерливинг double-троек timeMs, value и tangent. Знаковый ноль и исходные биты сохраняются. `keyCount()`, `keyTime(i)`, `keyValue(i)` и `keyTangent(i)` дают чтение без объектов на ключ. `ScalarTrack.fromPacked(..., triples)` валидирует и копирует массив.
 
-`SCALAR_EXPRESSIONS` adds optional `Clip.scalarProgram()`. Old Clip constructors remain
-available; a ninth constructor argument supplies `ScalarProgram(nodes, outputs)`.
-Programs use the existing clip phase, pause/seek/speed, loop, layer and asset lifecycle.
-They have no independent clock, external state, dynamic callbacks, source code or I/O.
+До 8 МиБ декодированных данных на клип и 2 МиБ на сетевой ассет. Бюджет хранения включает 4096 байт на клип, 1024 на кость, 384 на маркер, 512 на TRS-трек и 256 на его ключ, 512 на скалярный трек и 24 на ключ, 80 на узел и 384 на выход программы. Кэш ограничен 64 МиБ декодированных и 32 МиБ кодированных данных.
 
-A `ScalarNode(op, a, b, c, constant)` references only earlier nodes; unused indices are
--1 and unused constants are zero. Constructors `constant`, `time`, `unary`, `binary`
-and `ternary` make this explicit. TIME_MS is the bounded clip phase in milliseconds.
-Supported operators: CONSTANT, TIME_MS, ADD, SUBTRACT, MULTIPLY, DIVIDE, MIN, MAX,
-SIN, CEIL, FLOOR, CLAMP, WRAP_DEGREES, FLOAT32, LESS and SELECT. CLAMP inputs are
-value/lower/upper; SELECT chooses b when a is nonzero, otherwise c. WRAP_DEGREES is
-[-180,180). FLOAT32 performs an explicit Java float conversion, then returns double.
-All other arithmetic is double, so source float rounding must be encoded explicitly.
+У схемы 8 остаётся 200 000 компактных ключей и прежняя формула оценки. Абсолютный предел схемы 9 — 349 525 ключей до накладных расходов, отдельно не более 20 000 TRS-ключей и 65 535 ключей на скалярный или binary32-трек. В некомпактном клипе общий предел 20 000. Декодер проверяет суммарный бюджет, количество, доступность данных и размер общих временных векторов до выделения массивов. Временная память ограничена одной секцией векторов и одним массивом троек на трек.
 
-Programs are eagerly evaluated in topological order, including both SELECT branches.
-A division by zero, inverted clamp, nonfinite result or out-of-range result rejects
-the entire sample. No partially evaluated pose is returned. Intermediate magnitudes
-are limited to 1e12; output magnitudes to 1e6. Profile bounds can be tighter. Outputs
-are `ScalarOutput(target, unit, node)` and cannot duplicate another program output
-or an authored scalar track. The registered profile validates units and target names
-at asset admission and each resulting scalar value before rendering.
+Если клип превышает прежний предел или прежнюю оценку в 8 МиБ, `Clip.requiresPackedScalarStorage()` требует PACKED_SCALAR_STORAGE. Формат передачи сохраняется. Сервер оставляет самую высокую принятую схему в текущем epoch. Неподдерживаемый viewer не получает части и не может открыть готовность преждевременным ACK. Обязательная аудитория сцены ждёт совместимость до обычного тайм-аута. Необязательный наблюдатель пропускается.
 
-Limits are 4096 nodes and 1024 outputs per program. Node evaluation plus output copy
-counts toward a 65536-operation admission budget per viewer, across that viewer's
-owners, actors and layers, matching the shared client render-frame evaluation budget.
-The server manages delivery and clocks; it does not evaluate scalar programs and does
-not sum the work of unrelated viewers. It preflights current/required audiences before
-attaching any scene role, then rechecks new deliveries as audiences and bindings change.
-Paused/held layers and delivered fade-outs retain their reservations. A synchronous
-admission failure throws `AnimationCapacityException` with `VIEWER_SCALAR_OPERATIONS`.
-A newly exposed over-budget viewer gets a `DeliveryRejected` lifecycle event; existing
-viewers continue, and delivery retries when capacity is available. A required scene
-viewer that cannot be admitted ends the scene with `RENDER_BUDGET_EXCEEDED`.
-`diagnostics().rejectedViewerDeliveries` counts refusal episodes. Client-side budget
-exhaustion or invalid arithmetic still drops the whole affected sample and stops that
-playback rather than leaking NaN or partial transforms into the renderer.
+## Схема 10. Разреженные касательные
 
-`Owner.registerClips(List<Clip>)` validates and encodes the entire batch before an
-atomic cache admission. On failure no role is registered. `AnimationCapacityException`
-identifies registered-count, encoded-byte or decoded-byte pressure; malformed clips,
-duplicate IDs and other state errors are not cache-pressure signals.
-`Owner.releaseClipsIfUnused(Set<ActionId>)` releases the complete set or leaves it
-unchanged when any version is playing/preparing or transferring. Consumers can evict
-idle pairs and retry under actual pressure without touching live/preparing/observed
-catalog generations. Existing `releaseClip` and `replaceClip` keep pinned versions
-charged until the final playback/transfer pin ends. The limits remain 128 registered
-clips, 32 MiB encoded and 64 MiB decoded; `decodedClipBytes` reports decoded usage.
+`Clip.sparseScalarTangents` требует compactScalars и SPARSE_SCALAR_TANGENTS. Без явного выбора действуют прежние байты. `Clip.withSparseTangentsIfNeeded()` при импорте сохраняет исходный Clip, если формат 7 укладывается в 2 МиБ. Иначе выбирает разреженный формат 8 и отклоняет файл, если он всё ещё больше лимита. Выбор общий для клипа, до доставки конкретному зрителю.
 
-An unfinished asset transfer expires after five seconds without a successfully sent
-chunk, matching the client's partial-assembly timeout. Expiry releases the transfer
-pin, not the independent registration or active/preparing-playback pin. Abandoned
-retired assets are then reclaimed; later demand restarts at chunk zero. It never
-continues from an index belonging to an expired client assembly. `expiredTransfers`
-counts these expirations.
+В формате 8 бит 0 разрешает float32, если все значения представимы точно, включая знак нуля. Бит 1 означает double-касательную после каждого значения. Бит 2 означает маску из `ceil(keyCount/8)` байт младшим битом вперёд и касательную только при установленном бите. Пропущенная касательная — положительный ноль. Биты 1 и 2 несовместимы. Неизвестные биты и ненулевая набивка отклоняются. Отрицательный ноль и все ненулевые raw bits сохраняются. Маска выбирается при выигрыше в размере и занимает до 8192 байт на кривую. Внутренний учёт сохраняет 24 байта на ключ.
 
-A failed `Stop` send remains pending with its exact delivery ID and fade duration,
-even after its session or owner closes. Its scalar work remains reserved until the
-Stop is accepted by the transport or the viewer epoch is invalidated. Every new
-play/scene/stream delivery to that viewer waits behind pending Stops, preventing
-stale-binding duplicates and bounding the pending queue by previously delivered
-sessions, including zero-scalar-cost layers. Other viewers continue independently.
-Retries are round-robin, at most 40 per tick, and at least 250 ms apart per record.
-The fade reservation begins on the accepted send, not the failed attempt. A renewed
-heartbeat is not evidence that an old layer stopped; no heartbeat/lease timeout is
-used to release pending Stop work. `pendingStops` and `stopRetryAttempts` expose the
-cleanup state. Owner lifecycle close events still describe server-side closure,
-not client rendering acknowledgments. Disconnect/reconnect discards the old epoch's
-pending Stops and fades; old Stop IDs are never replayed into the new epoch.
+## Схема 11. Данные binary32
 
-Programs use asset format 4 and require schema 5; schema-4 finite curves retain asset
-format 3, while ordinary legacy clips retain asset format 2. The server never sends
-program assets to older peers. Unknown versions and malformed DAG references reject.
+`BINARY32_DATA` добавляет типизированные каналы исходного float. `Binary32Value` хранит raw bits, единицы и STEP, LINEAR или SMOOTH. `ScalarPose(values, binary32)` передаёт обычные и типизированные значения одним снимком. Путь должен быть уникален для обеих карт. Лимиты 1024 значения и 16 384 байта общие.
 
-Pose-dependent grounding is a second-stage operation of an installed render profile,
-not a server-supplied function. The segmented profile owns transition ground targets,
-source model scale and final pose floor queries; server gameplay coordinates remain
-authoritative. Source transitions can therefore express sine gait, staged easing,
-angle wrapping and explicit float rounding without streaming approximate 20Hz poses.
-
-Verification checkpoint: full actual API/core/Minecraft-common compilation and 401
-core tests passed. Independent source transition conversion compared 394548 values
-with zero error across ENTER/JOIN/LEAVE, fractional ages and distance/angle boundaries.
-These numeric checks do not establish complete live renderer or gameplay equivalence.
-
-## Packed scalar storage (schema 9 capability, unchanged wire format 7)
-
-`ScalarTrack` retains its record constructor and immutable `List<ScalarKey> keys()`
-contract. The list now owns an interleaved primitive double array containing exact
-`timeMs, value, tangent` triples. It retains no per-key objects. `keys().get(i)` and
-iteration materialize immutable values on demand; object identity of keys is not a
-contract. List equality/hash codes, signed zero, exact double tangents and source
-float-interpolation arithmetic are preserved. A track constructed from another
-track's immutable key list safely shares storage. Other lists are copied.
-
-`keyCount()`, `keyTime(i)`, `keyValue(i)` and `keyTangent(i)` provide allocation-free
-indexed reads. The core sampler and both scalar codecs use these primitives.
-`ScalarTrack.fromPacked(target, unit, interpolation, triples)` defensively copies
-its array and applies the same size, finite-number, unit, ordering and minimum-time-
-interval validation as the list constructor. No caller receives a mutable array.
-
-The conservative decoded cache charge is now based on actual retained storage:
-4096 bytes per clip, 1024 per rig bone, 384 per marker, 512 per transform track plus
-256 per transform key, 512 per scalar track plus 24 per scalar key, 80 per expression
-node and 384 per expression output. Fixed terms cover strings, object/array headers,
-list references and alignment for 64-bit HotSpot with references up to 8 bytes and
-alignment up to 16 bytes. Shared objects/arrays are deliberately charged again.
-This is a conservative admission estimate, not a process-heap or peak-GC guarantee.
-
-The 8 MiB per-clip, 64 MiB decoded-cache and 32 MiB encoded-cache limits are unchanged.
-`MAX_COMPACT_KEYS = 200,000` remains the historical schema-8 contract. Schema 9 uses
-`MAX_PACKED_SCALAR_KEYS = floor(8 MiB / 24) = 349,525` as an absolute aggregate
-allocation ceiling, derived from the minimum actual payload cost. This is not an
-admissible clip size by itself: the full charge above reserves all metadata and the
-higher transform-key cost. For example, one bone and six scalar tracks leave room
-for exactly 349,184 keys, whose full charge is exactly 8 MiB; one more key rejects.
-Noncompact clips still allow only 20,000 total keys shared by transform and scalar
-tracks. Every clip, including compact formats 7/8/9, also retains a separate
-20,000-key aggregate limit across all transform tracks. Compact storage does not
-expand transform-key admission. Transform keys still count toward the combined
-packed key ledger and their full decoded-byte charge.
-
-The 65,535 per-track limit applies only to scalar curves and typed binary32 data
-curves, not transform tracks. The 128 sampled-curve, 4096 node, 1024 output, 2 MiB
-asset and 65,536 scalar-operation limits remain unchanged.
-
-Compact decoding carries one cumulative count/byte ledger through direct and sampled
-curves. It charges every alias separately, counts existing transform/rig/program data,
-and reserves each track's 512-byte metadata plus payload before allocating. Counts,
-vector lengths and available bytes are checked before arrays; final Clip construction
-independently checks the complete graph. Time-vector count is bounded by the enclosing
-track limit (1024 direct, 128 sampled), and their summed lengths cannot exceed the
-remaining key/byte allowance. The absolute temporary ceiling is 349,525 doubles per
-section, with the 2 MiB input imposing a smaller actual wire-time payload ceiling.
-Only one section's vectors and one per-track scratch array (65,535 triples) are live
-in addition to retained decoded data and encoded input. The defensive factory's copy
-becomes the retained array. This bounds reachable scratch data, not total JVM heap or
-uncollected garbage from multiple decodes. No per-key ScalarKey is retained.
-Wire encoding shares exact time vectors without temporary boxed Double/ScalarKey
-lists. Existing schema/format bytes and float-only-when-exact rules are unchanged.
-
-Pure-Java verification includes immutable-list/array-input checks, bit-exact all-mode
-sampling against the previous sampler, byte-identical compact encoding against the
-previous encoder, malformed/truncated payload rejection, measured sampler allocation,
-and retained-graph measurement with compressed and uncompressed JVM references.
-Original-valid 523,995-byte and 517,175-byte stress files now retain about 4.3/4.5 MiB
-rather than failing the old object-per-key estimate. This addresses decoded storage,
-not every possible source-envelope bound or native visual/audio/network equivalence.
-
-### Packed-storage capability negotiation
-
-Schema 9 introduced the appended
-`PACKED_SCALAR_STORAGE` capability. Existing capability ordinals and all asset
-formats/bytes are unchanged. `COMPACT_SCALAR_CURVES` still starts at schema 8.
-`Clip.requiresPackedScalarStorage()` reproduces the former decoded-admission
-formula (4096 base, 256/track, 192/transform key, 48/scalar key, 64/node,
-160/output), and requires schema 9 if the old estimate exceeds 8 MiB or the
-aggregate count exceeds the historical 200,000 keys. An ordinary compact clip
-that fits both old admission predicates remains valid for schema 8.
-The compatibility charge is intentionally distinct from the current retained-size
-estimate; decreasing the latter cannot silently broaden an old peer's contract.
-
-The current client advertises supported schemas from `Animations.SCHEMA` down to
-`MIN_SCHEMA`. The server retains the highest valid schema within the same epoch;
-unknown versions and stale-epoch declarations do not grant capabilities. Therefore
-new clients also negotiate with old servers that ignore newer schemas and accept
-schema 8. A connection reset discards the previous peer's negotiated state.
-
-`AnimationDelivery.supports` and `deliver` reject packed-dependent clips before
-sending any asset chunk to a schema-8-or-older peer. Unsolicited ready ACKs cannot
-turn an unsent asset into a supported one. For scenes, an unsupported required
-viewer cannot start any role: normal preparation waits for compatible capability
-and readiness, then emits existing `VIEWER_TIMEOUT` at five seconds if absent.
-An unsupported optional observer is omitted without stopping supported required
-participants. Supported peers still must successfully decode and ACK; a missing
-or failed readiness ACK is not treated as success. Other cache/operation limits
-remain independent and are not waived by schema 9.
-
-### Count coverage is not full source-envelope coverage
-
-The production LovsPlayer compiler's non-overflowing source-duration domain has a
-conservative pre-reduction key ceiling of `(78 + 4) * 2048 + 25 * 4800 = 287,936`
-with face data, or `(112 + 4) * 2048 = 237,568` with representable items and no face.
-The 78 base curves are 72 body + 5 motion + 1 lead; native lead correction adds at
-most four curves. Face lowering adds 2 time metadata + 20 numeric before/after +
-3 flags. Item lowering adds 7 IDs + 3 attachments + 3 hidden + 21 numeric instead
-of face. Entry blending/clock inlining adds nodes, not duplicate sampled curves.
-
-These ceilings fit the absolute packed count bound. They do not prove wire, memory,
-node, output or work admission for every source. A strict-valid 438,368-byte / 85,129-
-node source still has 200,271 keys after exact body/face compaction; it now roundtrips
-at 902,889 encoded bytes and a 4,930,872-byte decoded charge. A strict-valid c1 variant
-of 467,786 bytes has 209,868 keys and a 5,161,200-byte decoded charge but exceeded the
-unchanged 2 MiB encoded limit in format 7. The explicit schema-10 repair below admits
-that exact fixture without raising the cap. Original parsing can also
-accept integer-overflowed duration or non-finite metadata; those are not covered by
-the useful finite-duration count argument. All these limits remain explicit rather
-than silently dropping channels or claiming complete original-source parity.
-
-### Explicit sparse tangents (schema 10, asset format 8)
-
-`SPARSE_SCALAR_TANGENTS` is appended to the capability enum; prior ordinals stay
-unchanged. `Clip.sparseScalarTangents` is an explicit opt-in and requires
-`compactScalars=true`. All existing constructors default the new field to false,
-retaining their format-7 bytes and schema-8/9 compatibility. Schema 9 continues to
-mean packed decoded storage/count admission, not support for new wire syntax.
-
-`Clip.withSparseTangentsIfNeeded()` is an API-only import-time selection helper.
-It returns the same Clip when its exact format-7 bytes fit the existing 2 MiB cap.
-Otherwise it selects one explicit sparse Clip, and rejects if that still exceeds
-the cap. Existing explicit sparse opt-ins are never downgraded. It does not register
-alternate assets, choose per-viewer payloads, or introduce another animation clock.
-The shared `CompactScalarEncoding` immutable layout plans exact time-vector indices,
-value/tangent flags and sizes without per-key objects or encoded buffers. Header
-sizing includes Java modified UTF, transforms, markers and program fields. The core
-writer consumes that layout, enforces the cap before buffer growth and verifies its
-final size equals the planner. An unplanned compact field fails closed. The single
-named cap is `Animations.MAX_CLIP_ENCODED_BYTES`; `AnimationWire.ASSET_BYTES` aliases it.
-
-Format 8 retains format 7's grammar except for the permitted tangent-mask flag:
-- Bit 0: values are float32 only if every value is exactly representable, including
-  signed zero. Otherwise values remain doubles.
-- Bit 1: a double tangent follows every value, as in format 7.
-- Bit 2: immediately after the curve header, exactly `ceil(keyCount/8)` bytes give
-  a tangent-presence mask, low bit first. Each value is followed by its double
-  tangent only when that key's bit is set. An absent tangent means positive zero.
-- Bits 1 and 2 cannot both be set. Unknown flags and nonzero final-mask padding
-  reject. Format 7 still rejects any flag above 3, so new syntax cannot be smuggled
-  into schema-8/9 assets. No caller-supplied mask length, count or index is allocated.
-
-The writer chooses a mask only when its exact cost is less than dense tangents.
-Every raw-bit-nonzero tangent is present, including negative zero, subnormals and
-rare nonzero doubles. All original double time bits and tangent bits are retained.
-Mask memory is at most 8192 bytes per curve. Payload availability is checked before
-allocating the key array; the existing cumulative decoded ledger reserves the same
-24 bytes per key plus all metadata, regardless of the compact wire size. The 8 MiB
-clip, 64 MiB decoded/32 MiB encoded caches, count, node and operation guards stay.
-
-`AnimationDelivery.supports`, detached `prepareClip`/`clipReady`, normal delivery,
-required scenes and optional observers all require schema 10 for opted-in clips,
-before any chunk. Schema-9 packed peers cannot obtain readiness with an unsolicited
-ACK. Supported peers still need the normal successful decode ACK. There is no
-silent format downgrade or data omission for older viewers.
-
-The exact strict-valid 467,786-byte c1 source regression retains 209,868 keys and
-5,161,200 decoded bytes. Format 7 requires 2,120,923 bytes; explicitly selected
-format 8 uses 960,283 bytes. All 645,690 source/raw-bit checks pass. This repairs that
-wire-expansion counterexample, not a proof of all original-valid content coverage
-or native visual/audio/network parity. Numeric-domain guards are unchanged.
+Программа может вычислять типизированные значения и сэмплировать `Binary32Track`. Клипы, которым нужен binary32, используют формат ассета 9. До отправки ассета или снимка Bridge проверяет схему 11. Физику и игровые решения продолжают выполнять серверные компоненты.

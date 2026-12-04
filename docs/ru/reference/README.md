@@ -34,9 +34,12 @@
 - [Текст и штатные элементы управления](UI_TEXT_PRESENTATION.md)
 - [Оформление окна](UI_STYLED_LAYOUT.md)
 - [Поле зрения камеры](CAMERA_FOV_API.md)
+- [Камера, выход из free-touch и завершение визуала](FREE_TOUCH_VIEW_LIFECYCLE.md)
 - [Исходная поза для программы участника](PEER_POSE_BASE_API.md)
 - [Программы реакций](REACTION_PROGRAM_API.md)
 - [Первое отображение скалярного потока](INITIAL_STREAM_GATE.md)
 - [Очистка владельца при сбое транспорта](SERVER_OWNER_CLEANUP.md)
+- [Декларативный Visual API](VISUAL_API.md)
+- [Точные кадры и локальные программы WorldVisuals](WORLD_VISUALS_API.md)
 
 [Справочник на английском](../../en/reference/README.md)

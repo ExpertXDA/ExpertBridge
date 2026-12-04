@@ -13,8 +13,10 @@ LINK = re.compile(r"\[[^\]\n]+\]\(([^\s()]+)\)")
 
 class DocumentationTests(unittest.TestCase):
     def test_language_guides_cover_the_same_pages(self):
-        english = {page.name for page in (ROOT / 'docs/en').glob('*.md')}
-        russian = {page.name for page in (ROOT / 'docs/ru').glob('*.md')}
+        english = {page.relative_to(ROOT / 'docs/en').as_posix()
+                   for page in (ROOT / 'docs/en').rglob('*.md')}
+        russian = {page.relative_to(ROOT / 'docs/ru').as_posix()
+                   for page in (ROOT / 'docs/ru').rglob('*.md')}
         required = {'README.md', 'INSTALL.md', 'CONFIGURATION.md', 'ARCHITECTURE.md', 'PROTOCOL.md',
                     'SDK.md', 'RESOURCES.md', 'PHYSICS.md', 'PHYSICS_ABI_V1.md', 'BUILD.md', 'RELEASE.md',
                     'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md', 'NOTICES.md', 'LICENSE.md',
