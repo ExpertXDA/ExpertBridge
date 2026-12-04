@@ -20,6 +20,7 @@ final class BridgeMultimediaScreen extends Screen {
 
     private final Screen parent;
     private Button share;
+    private Button shareQuality;
     private Button rawMicrophone;
     private boolean sideBySide;
     private boolean expanded;
@@ -77,11 +78,16 @@ final class BridgeMultimediaScreen extends Screen {
             else minecraft.setScreen(new BridgeVideoSourceScreen(this, ClientMultimedia.video()));
             button.setMessage(shareLabel());
         }).bounds(controlsLeft, 120, controlsWidth, 20).build());
+        int half = (controlsWidth - 4) / 2;
+        shareQuality = addRenderableWidget(Button.builder(Component.empty(), button -> {
+            ClientMultimediaVideo.cycleQuality();
+            tick();
+        }).bounds(controlsLeft + half + 4, 120, controlsWidth - half - 4, 20).build());
+        shareQuality.setTooltip(Tooltip.create(ClientBridge.text("media_capture_quality_hint")));
         addRenderableWidget(Button.builder(preference(), button -> {
             ClientMultimedia.cyclePreference();
             button.setMessage(preference());
         }).bounds(controlsLeft, 144, controlsWidth, 20).build());
-        int half = (controlsWidth - 4) / 2;
         addRenderableWidget(Button.builder(ClientBridge.text("media_voice_devices_short"), button ->
                 minecraft.setScreen(new BridgeVoiceDeviceScreen(this)))
                 .bounds(controlsLeft, 168, half, 20).build());
@@ -92,7 +98,7 @@ final class BridgeMultimediaScreen extends Screen {
     }
 
     private static Component shareLabel() {
-        return ClientBridge.text(ClientMultimediaVideo.sharing() ? "media_capture_stop" : "media_capture_choose");
+        return ClientBridge.text(ClientMultimediaVideo.sharing() ? "media_capture_stop_short" : "media_capture_choose");
     }
 
     private static Component overlayLabel() {
@@ -120,6 +126,10 @@ final class BridgeMultimediaScreen extends Screen {
         rawMicrophone.setMessage(state("media_raw", ClientMultimedia.share()));
         share.active = ClientMultimediaVideo.sharing() || ClientMultimediaVideo.canShare(ClientMultimedia.video());
         share.setMessage(shareLabel());
+        var quality = ClientMultimediaVideo.sharingQuality();
+        share.setWidth(quality == null ? controlsWidth : (controlsWidth - 4) / 2);
+        shareQuality.visible = shareQuality.active = quality != null;
+        if (quality != null) shareQuality.setMessage(ClientBridge.text("media_capture_live_quality", quality.height, quality.fps));
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {

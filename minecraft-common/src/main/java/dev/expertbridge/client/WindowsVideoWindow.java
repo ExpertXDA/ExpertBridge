@@ -54,16 +54,16 @@ record WindowsVideoWindow(HWND window, int processId, String title) implements V
 
     @Override public Component label() { return ClientBridge.text("media_source_window", title); }
 
-    @Override public void capture(VideoCapture.Quality quality, VideoCapture.Session session) throws Exception {
+    @Override public void capture(VideoCapture.Session session) throws Exception {
         if (!ACTIVE_CAPTURE.compareAndSet(false, true)) throw new IOException("Another window capture is still closing");
         try {
-            captureFrames(quality, session);
+            captureFrames(session);
         } finally {
             ACTIVE_CAPTURE.set(false);
         }
     }
 
-    private void captureFrames(VideoCapture.Quality quality, VideoCapture.Session session) throws Exception {
+    private void captureFrames(VideoCapture.Session session) throws Exception {
         var user = User32.INSTANCE;
         var process = new IntByReference();
         while (session.active()) {
@@ -80,7 +80,7 @@ record WindowsVideoWindow(HWND window, int processId, String title) implements V
             var image = captureWindow(width, height);
             if (user.GetWindowThreadProcessId(window, process) != 0 && process.getValue() == processId)
                 session.frame(image);
-            VideoCapture.waitForFrame(start, quality);
+            VideoCapture.waitForFrame(start, session.quality());
         }
     }
 

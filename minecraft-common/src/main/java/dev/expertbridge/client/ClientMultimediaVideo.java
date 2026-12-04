@@ -28,7 +28,7 @@ final class ClientMultimediaVideo {
         final UUID channel;
         final long grant;
         final VideoCapture.Source source;
-        final VideoCapture.Quality quality;
+        volatile VideoCapture.Quality quality;
         volatile long lastFrame = System.nanoTime();
         Thread worker;
         Process process;
@@ -47,6 +47,8 @@ final class ClientMultimediaVideo {
             return sharing == this && link.canPublishVideo(channel, grant, source.input());
         }
 
+        @Override public VideoCapture.Quality quality() { return quality; }
+
         @Override public boolean attach(Process process) {
             synchronized (ClientMultimediaVideo.class) {
                 if (!active()) return false;
@@ -56,20 +58,24 @@ final class ClientMultimediaVideo {
         }
 
         @Override public void frame(BufferedImage image) {
-            if (!active()) return;
+            frame(image, quality);
+        }
+
+        private void frame(BufferedImage image, VideoCapture.Quality profile) {
+            if (!active() || profile != quality) return;
             try {
                 lastFrame = System.nanoTime();
-                byte[] encoded = VideoCapture.jpeg(image, quality, 0.72f);
-                if (encoded.length > Format.JPEG.limit()) encoded = VideoCapture.jpeg(image, quality, 0.48f);
+                byte[] encoded = VideoCapture.jpeg(image, profile, 0.72f);
+                if (encoded.length > Format.JPEG.limit()) encoded = VideoCapture.jpeg(image, profile, 0.48f);
                 if (encoded.length > Format.JPEG.limit()) return;
                 synchronized (ClientMultimediaVideo.class) {
-                    if (!active()) return;
+                    if (!active() || profile != quality) return;
                     long now = System.nanoTime();
                     if (now - budgetStart >= 1_000_000_000L) {
                         budgetStart = now;
                         bytes = 0;
                     }
-                    if (bytes + encoded.length > quality.bytesPerSecond) return;
+                    if (bytes + encoded.length > profile.bytesPerSecond) return;
                     if (link.publishVideo(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), source.input()))
                         bytes += encoded.length;
                 }
@@ -80,7 +86,7 @@ final class ClientMultimediaVideo {
 
         void run() {
             try {
-                source.capture(quality, this);
+                source.capture(this);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (Exception | LinkageError failure) {
@@ -114,30 +120,31 @@ final class ClientMultimediaVideo {
             if (now - capture.lastFrame >= 8_000_000_000L) end(capture, true);
             return;
         }
+        var profile = capture.quality();
         if (!client.isWindowActive() || client.player == null || client.screen != null || client.getOverlay() != null
-                || now - captureAt < 1_000_000_000L / capture.quality.fps || !CAPTURING.compareAndSet(false, true)) return;
+                || now - captureAt < 1_000_000_000L / profile.fps || !CAPTURING.compareAndSet(false, true)) return;
         captureAt = now;
         try {
             Screenshot.takeScreenshot(client.getMainRenderTarget(), 1, image ->
-                    Thread.startVirtualThread(() -> encode(capture, image)));
+                    Thread.startVirtualThread(() -> encode(capture, profile, image)));
         } catch (RuntimeException failure) {
             CAPTURING.set(false);
             end(capture, true);
         }
     }
 
-    private static void encode(Capture capture, NativeImage image) {
+    private static void encode(Capture capture, VideoCapture.Quality profile, NativeImage image) {
         try (image) {
-            if (!capture.active()) return;
-            double scale = Math.min(1, Math.min(capture.quality.width / (double) image.getWidth(),
-                    capture.quality.height / (double) image.getHeight()));
+            if (!capture.active() || capture.quality() != profile) return;
+            double scale = Math.min(1, Math.min(profile.width / (double) image.getWidth(),
+                    profile.height / (double) image.getHeight()));
             int width = Math.max(1, (int) (image.getWidth() * scale));
             int height = Math.max(1, (int) (image.getHeight() * scale));
             var frame = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                     frame.setRGB(x, y, image.getPixel(x * image.getWidth() / width, y * image.getHeight() / height));
-            capture.frame(frame);
+            capture.frame(frame, profile);
         } catch (RuntimeException failure) {
             end(capture, true);
         } finally {
@@ -154,6 +161,18 @@ final class ClientMultimediaVideo {
 
     static boolean sharing() { return sharing != null; }
     static boolean captureFailed() { return captureFailed; }
+
+    static VideoCapture.Quality sharingQuality() {
+        var capture = sharing;
+        return capture == null ? null : capture.quality();
+    }
+
+    static synchronized void cycleQuality() {
+        var capture = sharing;
+        if (capture == null || !capture.active()) return;
+        capture.quality = capture.quality == VideoCapture.Quality.STANDARD ? VideoCapture.Quality.HIGH : VideoCapture.Quality.STANDARD;
+        capture.link.clearOutgoing();
+    }
 
     static synchronized boolean share(MultimediaClientLink link, UUID channel, VideoCapture.Source source,
                                       VideoCapture.Quality quality) {

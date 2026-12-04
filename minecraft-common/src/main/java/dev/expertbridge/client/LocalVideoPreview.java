@@ -22,7 +22,7 @@ final class LocalVideoPreview implements VideoCapture.Session, AutoCloseable {
 
     LocalVideoPreview(VideoCapture.Source source) {
         worker = Thread.startVirtualThread(() -> {
-            try { source.capture(VideoCapture.Quality.STANDARD, this); }
+            try { source.capture(this); }
             catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
             catch (Exception | LinkageError unavailable) { }
             finally { running = false; }
@@ -30,6 +30,7 @@ final class LocalVideoPreview implements VideoCapture.Session, AutoCloseable {
     }
 
     @Override public boolean active() { return active; }
+    @Override public VideoCapture.Quality quality() { return VideoCapture.Quality.STANDARD; }
 
     @Override public synchronized boolean attach(Process process) {
         if (!active) return false;

@@ -44,6 +44,7 @@ final class VideoCapture {
 
     interface Session {
         boolean active();
+        Quality quality();
         boolean attach(Process process);
         void frame(BufferedImage image);
     }
@@ -51,13 +52,13 @@ final class VideoCapture {
     interface Source {
         VideoInput input();
         Component label();
-        void capture(Quality quality, Session session) throws Exception;
+        void capture(Session session) throws Exception;
     }
 
     static final Source GAME = new Source() {
         @Override public VideoInput input() { return VideoInput.SCREEN; }
         @Override public Component label() { return ClientBridge.text("media_source_game"); }
-        @Override public void capture(Quality quality, Session session) {
+        @Override public void capture(Session session) {
             throw new IllegalStateException("Minecraft's framebuffer is captured on the render thread");
         }
     };
@@ -129,7 +130,7 @@ final class VideoCapture {
             return ClientBridge.text("media_source_monitor", number, bounds.width, bounds.height);
         }
 
-        @Override public void capture(Quality quality, Session session) throws Exception {
+        @Override public void capture(Session session) throws Exception {
             var bounds = device.getDefaultConfiguration().getBounds();
             var robot = new Robot(device);
             var environment = GraphicsEnvironment.getLocalGraphicsEnvironment();
@@ -139,7 +140,7 @@ final class VideoCapture {
                         || !bounds.equals(device.getDefaultConfiguration().getBounds()))
                     throw new IOException("The selected display changed");
                 session.frame(robot.createScreenCapture(bounds));
-                waitForFrame(start, quality);
+                waitForFrame(start, session.quality());
             }
         }
     }
@@ -148,7 +149,11 @@ final class VideoCapture {
         @Override public VideoInput input() { return VideoInput.CAMERA; }
         @Override public Component label() { return ClientBridge.text("media_source_camera", name); }
 
-        @Override public void capture(Quality quality, Session session) throws IOException {
+        @Override public void capture(Session session) throws IOException, InterruptedException {
+            while (session.active()) captureProfile(session.quality(), session);
+        }
+
+        private void captureProfile(Quality quality, Session session) throws IOException, InterruptedException {
             String width = Integer.toString(quality.width);
             String height = Integer.toString(quality.height);
             String filters = "fps=" + quality.fps + ",scale=" + width + ":" + height
@@ -162,16 +167,19 @@ final class VideoCapture {
                 var image = new BufferedImage(quality.width, quality.height, BufferedImage.TYPE_3BYTE_BGR);
                 byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
                 try (var stream = process.getInputStream()) {
-                    while (session.active()) {
+                    while (session.active() && session.quality() == quality) {
                         if (stream.readNBytes(pixels, 0, pixels.length) != pixels.length) {
-                            if (session.active()) throw new IOException("Camera stopped producing frames");
+                            if (session.active() && session.quality() == quality)
+                                throw new IOException("Camera stopped producing frames");
                             break;
                         }
-                        session.frame(image);
+                        if (session.quality() == quality) session.frame(image);
                     }
                 }
             } finally {
                 process.destroyForcibly();
+                if (!process.waitFor(2, TimeUnit.SECONDS) && session.active())
+                    throw new IOException("Camera process did not close");
             }
         }
     }
