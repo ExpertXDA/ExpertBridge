@@ -23,6 +23,10 @@ BRIDGE_LICENSES = {'META-INF/LICENSE.md': 'LICENSE.md', 'META-INF/LICENSE.ru.md'
 DISTRIBUTION_DOCS = (
     *BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE, IMAGE_CODEC_LICENSE,
     'docs/en/INSTALL.md', 'docs/ru/INSTALL.md',
+    'docs/en/MULTIMEDIA_API.md', 'docs/ru/MULTIMEDIA_API.md',
+    'docs/en/MULTIMEDIA_ARCHITECTURE.md', 'docs/ru/MULTIMEDIA_ARCHITECTURE.md',
+    'docs/en/VOICE_COMPATIBILITY.md', 'docs/ru/VOICE_COMPATIBILITY.md',
+    'docs/en/API_MIGRATION_3_TO_4.md', 'docs/ru/API_MIGRATION_3_TO_4.md',
     'docs/en/reference/COMMUNICATION_UI.md', 'docs/ru/reference/COMMUNICATION_UI.md',
 )
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}

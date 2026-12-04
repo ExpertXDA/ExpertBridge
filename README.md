@@ -23,4 +23,6 @@ Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertB
 - [Security](docs/en/SECURITY.md)
 - [License](LICENSE.md)
 
+For the 4.0 development branch, see the [Multimedia API](docs/en/MULTIMEDIA_API.md), [voice setup](docs/en/VOICE_COMPATIBILITY.md) and [SDK migration guide](docs/en/API_MIGRATION_3_TO_4.md). The published 3.0.0 JARs predate this API.
+
 See the [3.0.0 release notes](CHANGELOG.md#300) for changes and [notices](docs/en/NOTICES.md) for distribution information.

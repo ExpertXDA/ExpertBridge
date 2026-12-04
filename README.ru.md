@@ -23,4 +23,6 @@ Fabric Bridge включает ERP 1.2.1. Тот же артефакт дост�
 - [Безопасность](docs/ru/SECURITY.md)
 - [Лицензия](docs/ru/LICENSE.md)
 
+Для ветки разработки 4.0 доступны [Multimedia API](docs/ru/MULTIMEDIA_API.md), [настройка голоса](docs/ru/VOICE_COMPATIBILITY.md) и [миграция SDK](docs/ru/API_MIGRATION_3_TO_4.md). Опубликованные JAR 3.0.0 выпущены до появления этого API.
+
 Изменения перечислены в [заметках о версии 3.0.0](CHANGELOG.md#300). Условия распространения указаны в [уведомлениях](docs/ru/NOTICES.md).

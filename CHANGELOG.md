@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.0-dev.1
+
+- Adds audio and video channels to the Paper and Leaf SDK, including direct and spatial audio, programmatic sources, and explicit permissions per participant.
+- Routes one managed voice room across ExpertBridge, Simple Voice Chat and Plasmo Voice. Audio and video transports start on demand and use separate ports.
+- Adds client microphone controls, local video preview, and explicitly started Minecraft, monitor, window and camera capture on supported systems.
+- Adds room-specific permission for plugins to receive raw microphone PCM and runnable multimedia SDK examples.
+
 ## 3.0.0
 
 - Coordinates server resource catalogs and game reloads with the bundled standalone ERP 1.2.1 runtime on Fabric.

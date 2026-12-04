@@ -11,6 +11,7 @@ Start with [installation](INSTALL.md). Server owners can continue with [configur
 | Catalogs, ERP and native apply | [Resources](RESOURCES.md) |
 | Motion, snapshots and Wasm ABI | [Physics](PHYSICS.md), [ABI reference](PHYSICS_ABI_V1.md) |
 | Live voice, video and programmatic sources | [Multimedia API](MULTIMEDIA_API.md) |
+| Voice setup and 4.0 integration | [Voice compatibility](VOICE_COMPATIBILITY.md), [media architecture](MULTIMEDIA_ARCHITECTURE.md), [SDK migration](API_MIGRATION_3_TO_4.md) |
 | Consent, relay and session lifecycle | [Protocol](PROTOCOL.md) |
 | Build, tests and rollback | [Build](BUILD.md) |
 | Artifact selection and checksums | [Release](RELEASE.md) |

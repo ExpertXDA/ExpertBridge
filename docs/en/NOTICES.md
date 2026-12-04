@@ -8,4 +8,6 @@ The Paper and Fabric builds include Chicory 1.7.5 under the Apache License 2.0. 
 
 The Fabric, NeoForge and Forge clients include the TwelveMonkeys ImageIO WebP reader 3.15.3 and its support libraries under the BSD 3-Clause License. See the [license text](../licenses/TwelveMonkeys-LICENSE.txt) and the [upstream release source](https://github.com/haraldk/TwelveMonkeys/tree/twelvemonkeys-3.15.3).
 
+The 4.0 Paper JAR includes Bouncy Castle 1.86 for media certificates and Concentus 1.0.1 for Opus. Their MIT and BSD-style license notices are in `META-INF/licenses/BouncyCastle-LICENSE.md` and `META-INF/licenses/Concentus-LICENSE.txt` inside that JAR.
+
 Minecraft and platform APIs are governed by their respective projects. The build downloads the compile-only Spigot and Velocity API files separately and verifies their hashes. These files are excluded from source and binary distributions.
