@@ -3,21 +3,24 @@ package dev.expertbridge.client;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.VideoInput;
 import java.awt.Graphics2D;
-import java.awt.GraphicsDevice;
-import java.awt.GraphicsEnvironment;
-import java.awt.Robot;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.util.regex.Pattern;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -80,18 +83,17 @@ final class VideoCapture {
     private static final Pattern DEVICE_ID = Pattern.compile("^\\[[^]]+]\\s+Alternative name \"(@device_[^\"]+)\"$");
     private static final float[] JPEG_QUALITIES = { 0.72f, 0.48f, 0.24f, 0.10f, 0f };
     private static final int CAMERA_LIST_LIMIT = 64 * 1024;
+    private static Path displayWorkerJar;
     private VideoCapture() { }
 
     static List<Source> sources() {
         var sources = new ArrayList<Source>();
         sources.add(GAME);
-        if (!GraphicsEnvironment.isHeadless()) {
-            try {
-                GraphicsDevice[] displays = GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices();
-                for (int i = 0; i < displays.length; i++) sources.add(new Display(i + 1, displays[i]));
-            } catch (RuntimeException | java.awt.AWTError ignored) {
-                // The game framebuffer remains available on platforms without desktop capture.
-            }
+        try { sources.addAll(displays()); }
+        catch (IOException | RuntimeException | LinkageError unavailable) {
+            // Game framebuffer and application-window capture remain available.
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
         }
         if (com.sun.jna.Platform.isWindows()) {
             try { sources.addAll(WindowsVideoWindow.sources()); }
@@ -145,24 +147,106 @@ final class VideoCapture {
         if (remaining > 0) TimeUnit.NANOSECONDS.sleep(remaining);
     }
 
-    private record Display(int number, GraphicsDevice device) implements Source {
+    private static Process displayWorker(String command) throws IOException {
+        // Minecraft sets java.awt.headless=true in Main. Only this helper needs a desktop toolkit.
+        String executable = com.sun.jna.Platform.isWindows() ? "java.exe" : "java";
+        Path java = Path.of(System.getProperty("java.home"), "bin", executable);
+        return new ProcessBuilder(java.toString(), "-Djava.awt.headless=false", "-Xmx256m",
+                "-XX:ActiveProcessorCount=2", "-cp", displayWorkerClasspath().toString(),
+                DisplayCaptureWorker.class.getName(), command)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    }
+
+    private static synchronized Path displayWorkerClasspath() throws IOException {
+        if (displayWorkerJar != null) return displayWorkerJar;
+        // A child JVM cannot use the virtual class paths exposed by mod loaders.
+        Path archive = Files.createTempFile("expertbridge-display-", ".jar");
+        try {
+            try (var jar = new JarOutputStream(Files.newOutputStream(archive))) {
+                for (Class<?> type : List.of(DisplayCaptureWorker.class, DisplayCaptureWorker.Monitor.class)) {
+                    String resource = type.getName().replace('.', '/') + ".class";
+                    try (var bytes = type.getResourceAsStream("/" + resource)) {
+                        if (bytes == null) throw new IOException("Missing display capture helper class " + resource);
+                        jar.putNextEntry(new JarEntry(resource));
+                        bytes.transferTo(jar);
+                        jar.closeEntry();
+                    }
+                }
+            }
+            archive.toFile().deleteOnExit();
+            displayWorkerJar = archive;
+            return archive;
+        } catch (IOException | RuntimeException error) {
+            try { Files.deleteIfExists(archive); }
+            catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        }
+    }
+
+    private static List<Source> displays() throws IOException, InterruptedException {
+        Process process = displayWorker("list");
+        try {
+            var result = new FutureTask<List<Source>>(() -> {
+                try (var input = new DataInputStream(process.getInputStream())) {
+                    int count = input.readInt();
+                    if (count < 0 || count > DisplayCaptureWorker.MAX_DISPLAYS)
+                        throw new IOException("Invalid display count");
+                    var monitors = new ArrayList<Source>(count);
+                    for (int i = 1; i <= count; i++) monitors.add(new Display(i, DisplayCaptureWorker.Monitor.read(input)));
+                    return monitors;
+                }
+            });
+            Thread.startVirtualThread(result);
+            try { return result.get(4, TimeUnit.SECONDS); }
+            catch (ExecutionException | TimeoutException error) {
+                throw new IOException("The display list is unavailable", error);
+            }
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    private record Display(int number, DisplayCaptureWorker.Monitor monitor) implements Source {
         @Override public VideoInput input() { return VideoInput.SCREEN; }
         @Override public Component label() {
-            var bounds = device.getDefaultConfiguration().getBounds();
+            var bounds = monitor.bounds();
             return ClientBridge.text("media_source_monitor", number, bounds.width, bounds.height);
         }
 
-        @Override public void capture(Session session) throws Exception {
-            var bounds = device.getDefaultConfiguration().getBounds();
-            var robot = new Robot(device);
-            var environment = GraphicsEnvironment.getLocalGraphicsEnvironment();
-            while (session.active()) {
-                long start = System.nanoTime();
-                if (!Arrays.asList(environment.getScreenDevices()).contains(device)
-                        || !bounds.equals(device.getDefaultConfiguration().getBounds()))
-                    throw new IOException("The selected display changed");
-                session.frame(robot.createScreenCapture(bounds));
-                waitForFrame(start, session.quality());
+        @Override public void capture(Session session) throws IOException, InterruptedException {
+            Process process = displayWorker("capture");
+            try {
+                if (!session.attach(process)) return;
+                try (var request = new DataOutputStream(process.getOutputStream());
+                     var frames = process.getInputStream()) {
+                    monitor.write(request);
+                    var bounds = monitor.bounds();
+                    BufferedImage image = null;
+                    while (session.active()) {
+                        long start = System.nanoTime();
+                        Quality quality = session.quality();
+                        double scale = Math.min(1, Math.min(quality.width / (double) bounds.width,
+                                quality.height / (double) bounds.height));
+                        int width = Math.max(1, (int) (bounds.width * scale));
+                        int height = Math.max(1, (int) (bounds.height * scale));
+                        if (image == null || image.getWidth() != width || image.getHeight() != height)
+                            image = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
+                        request.writeShort(width);
+                        request.writeShort(height);
+                        request.flush();
+                        byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
+                        if (frames.readNBytes(pixels, 0, pixels.length) != pixels.length) {
+                            if (session.active()) throw new IOException("Display capture stopped producing frames");
+                            break;
+                        }
+                        if (session.active() && session.quality() == quality) session.frame(image);
+                        if (session.active()) waitForFrame(start, quality);
+                    }
+                }
+            } finally {
+                process.destroyForcibly();
+                if (!process.waitFor(2, TimeUnit.SECONDS) && session.active())
+                    throw new IOException("Display capture process did not close");
             }
         }
     }

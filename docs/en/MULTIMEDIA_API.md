@@ -37,6 +37,8 @@ While a Bridge-managed voice route is active, Bridge hands microphone capture to
 
 **Choose video source** lists Minecraft, available monitors and Windows application windows. Windows cameras require a local FFmpeg executable with DirectShow support on PATH. Select the granted video room and a 360p or 720p profile, then select **Start sharing**. The client shows the room identifier. Previewing a monitor, window or camera displays one frame locally without sending it. Select **Stop sharing** to end capture without leaving the audio room. A single source can be shared at a time. Window capture uses the selected application's client area. The client stops on loss of publishing permission or connection. Video capture publishes no application audio.
 
+Monitor detection and capture run in a separate Java process. Unplugging or reconfiguring the selected display stops the share.
+
 While sharing, the quality button beside **Stop sharing** switches between 360p at up to 6 FPS and 720p at up to 10 FPS in the same room. The selected source and its permission stay in effect. A DirectShow camera may pause briefly while its capture process switches profiles.
 
 The selected profile is the quality limit for that share. If the video send queue stays full or the network stops accepting frames promptly, Bridge lowers video quality to 360p or 180p (up to 4 FPS) and returns toward the selected profile once sending stabilizes. The quality button shows both the selected and current resolution when they differ. Audio has its own connection and the share stays in the same room.
