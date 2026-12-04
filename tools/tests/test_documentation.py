@@ -1,10 +1,13 @@
 import pathlib
 import re
+import sys
 import unittest
 from urllib.parse import unquote, urlsplit
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from package import distribution_doc
 LINK = re.compile(r"\[[^\]\n]+\]\(([^\s()]+)\)")
 
 
@@ -14,8 +17,10 @@ class DocumentationTests(unittest.TestCase):
         russian = {page.name for page in (ROOT / 'docs/ru').glob('*.md')}
         required = {'README.md', 'INSTALL.md', 'CONFIGURATION.md', 'ARCHITECTURE.md', 'PROTOCOL.md',
                     'SDK.md', 'RESOURCES.md', 'PHYSICS.md', 'PHYSICS_ABI_V1.md', 'BUILD.md', 'RELEASE.md',
-                    'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md', 'NOTICES.md', 'LICENSE.md'}
-        self.assertEqual(required, english)
+                    'COMPATIBILITY.md', 'TROUBLESHOOTING.md', 'SECURITY.md', 'NOTICES.md', 'LICENSE.md',
+                    'API_MIGRATION_3_TO_4.md', 'DEPENDENT_PROJECTS.md', 'ECOSYSTEM_COMPATIBILITY.md',
+                    'MULTIMEDIA_API.md', 'MULTIMEDIA_ARCHITECTURE.md', 'VOICE_COMPATIBILITY.md'}
+        self.assertEqual(set(), required - english)
         self.assertEqual(english, russian)
 
     def test_readme_opens_in_english_and_links_russian(self):
@@ -28,6 +33,20 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual({'README.md'}, {page.name for page in docs.glob('*.md')})
         text = (docs / 'README.md').read_text(encoding='utf-8')
         self.assertLess(text.index('en/README.md'), text.index('ru/README.md'))
+
+    def test_binary_documentation_keeps_link_targets(self):
+        documents = sorted((ROOT / 'docs').rglob('*.md')) + sorted(ROOT.glob('*.md'))
+        for document in documents:
+            name = document.relative_to(ROOT).as_posix()
+            if not distribution_doc(name):
+                continue
+            for link in LINK.findall(document.read_text(encoding='utf-8-sig')):
+                url = urlsplit(link)
+                if url.scheme or url.netloc or not url.path:
+                    continue
+                target = (document.parent / unquote(url.path)).resolve().relative_to(ROOT).as_posix()
+                with self.subTest(path=name, link=link):
+                    self.assertTrue(distribution_doc(target))
 
     def test_relative_documentation_links_resolve(self):
         documents = sorted((ROOT / 'docs').rglob('*.md')) + sorted(ROOT.glob('*.md'))

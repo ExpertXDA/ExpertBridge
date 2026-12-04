@@ -20,7 +20,11 @@ OPTIONAL_ROLES = ('neoforge', 'forge')
 CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
 IMAGE_CODEC_LICENSE = 'docs/licenses/TwelveMonkeys-LICENSE.txt'
 BRIDGE_LICENSES = {'META-INF/LICENSE.md': 'LICENSE.md', 'META-INF/LICENSE.ru.md': 'docs/ru/LICENSE.md'}
-DISTRIBUTION_DOCS = (
+REQUIRED_DISTRIBUTION_DOCS = (
+    'README.md', 'README.ru.md', 'CHANGELOG.md', 'SECURITY.md', 'docs/README.md',
+    'examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java',
+    'examples/visual-examples/src/main/resources/physics/spring-chain.wat',
+    'examples/ui-example/src/main/java/dev/expertbridge/uiexample/ChatUiExample.java',
     *BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE, IMAGE_CODEC_LICENSE,
     'docs/en/INSTALL.md', 'docs/ru/INSTALL.md',
     'docs/en/MULTIMEDIA_API.md', 'docs/ru/MULTIMEDIA_API.md',
@@ -40,6 +44,10 @@ def source_member(path):
     return (path.parts[0] not in {'labs', 'lab-forge', 'camera-probe', 'verification'}
             and not IGNORED.intersection(path.parts)
             and path.parts[:2] != ('tools', 'lib'))
+
+
+def distribution_doc(name):
+    return name in REQUIRED_DISTRIBUTION_DOCS or name.startswith(('docs/en/', 'docs/ru/', 'docs/licenses/'))
 
 
 def write_member(archive, name, data):
@@ -126,7 +134,7 @@ def main():
         write_tracked_source_zip(source_zip, ROOT, source_member, date_time=ZIP_TIME,
                                  executable_names=('gradlew', 'forge/gradlew'),
                                  required_names=('README.md', 'build.gradle', 'settings.gradle', 'gradlew',
-                                                 'gradle/bridge-version.txt', *DISTRIBUTION_DOCS))
+                                                 'gradle/bridge-version.txt', *REQUIRED_DISTRIBUTION_DOCS))
         inventory_path = directory / 'INVENTORY.json'
         inventory_path.write_text(json.dumps(audit, indent=2) + '\n', encoding='utf-8')
         binary = directory / (stem + '-binary.zip')
@@ -138,8 +146,9 @@ def main():
                 write_member(archive, f'jars/erp/{args.erp_standalone.name}', standalone_data)
             for role, path in inputs.items():
                 write_member(archive, f'jars/{role}/{path.name}', path.read_bytes())
-            for name in DISTRIBUTION_DOCS:
-                write_member(archive, name, sources.read(name))
+            for name in sources.namelist():
+                if distribution_doc(name):
+                    write_member(archive, name, sources.read(name))
             write_member(archive, 'INVENTORY.json', inventory_path.read_bytes())
         with zipfile.ZipFile(binary) as archive:
             if archive.testzip() is not None:
