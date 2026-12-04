@@ -847,7 +847,9 @@ public final class BridgeServer implements ExpertBridgeApi {
             return;
         }
 
-        session.contexts = compatible(session.version, "1.1.0");
+        // The 2.x and later release lines kept the input features introduced in 1.1.
+        session.contexts = compatible(session.version, "1.1.0")
+                || compatible(session.version, "2.0.0");
         session.wheel = wheelVersion(session.version);
         session.state = ClientState.CONSENT_PENDING;
         transport.send(
@@ -960,7 +962,8 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     static boolean wheelVersion(String version) {
-        if (version.equals("1.1.0") || compatible(version, "1.1.1")) return true;
+        if (version.equals("1.1.0") || compatible(version, "1.1.1")
+                || compatible(version, "2.0.0")) return true;
         var matcher =
                 java.util.regex.Pattern.compile("1\\.1\\.0-dev\\.([0-9]+)(?:\\+.*)?")
                         .matcher(version);

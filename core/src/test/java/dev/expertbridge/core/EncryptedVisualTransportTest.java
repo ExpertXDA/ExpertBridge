@@ -29,7 +29,8 @@ class EncryptedVisualTransportTest {
         bridge.receive(player, Wire.encode(new Wire.Hello(Wire.PROTOCOL, ModVersion.clientHelloVersion("3.0.0-dev.30"))));
         long epoch = ((Wire.Welcome) packets.getFirst()).epoch();
         bridge.receive(player, Wire.encode(new Wire.Consent(epoch, true)));
-        var manifest = (Wire.Manifest) packets.getLast();
+        var manifest = packets.reversed().stream().filter(Wire.Manifest.class::isInstance)
+                .map(Wire.Manifest.class::cast).findFirst().orElseThrow();
         bridge.receive(player, Wire.encode(new Wire.Ack(epoch, manifest.revision())));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 12)));
         bridge.receive(player, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
