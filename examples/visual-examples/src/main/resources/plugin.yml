@@ -15,7 +15,7 @@ commands:
   bridgemedia:
     description: Run standalone media API examples
     permission: expertbridge.examples.visual
-    usage: /bridgemedia <clip player|hud player|tone player|spatial player|room viewer publisher|stop>
+    usage: /bridgemedia <clip player|hud player|screen player [width height]|tone player|spatial player|room viewer publisher|stop>
 permissions:
   expertbridge.examples.visual:
     default: op

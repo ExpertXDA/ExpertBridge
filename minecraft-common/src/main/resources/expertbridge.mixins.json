@@ -21,6 +21,7 @@
     "BridgeKeyBindsScreenMixin",
     "EditBoxAccessor",
     "VisualFrameMixin",
+    "WorldVideoScreensMixin",
     "LivingRendererAccess",
     "DisplayAccess",
     "ItemDisplayAccess",

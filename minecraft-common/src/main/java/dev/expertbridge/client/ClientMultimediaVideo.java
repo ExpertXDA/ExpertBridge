@@ -181,5 +181,6 @@ final class ClientMultimediaVideo {
         stopSharing();
         captureFailed = false;
         VIEWS.reset();
+        ClientWorldVideoScreens.reset();
     }
 }

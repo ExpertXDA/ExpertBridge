@@ -252,8 +252,20 @@ final class ClientVideoViews {
     void renderEmbedded(GuiGraphics graphics, UiLiveVideo view, String fallback, boolean visible,
                         int x, int y, int width, int height, int background, int textColor) {
         graphics.fill(x, y, x + width, y + height, background);
+        var tile = visible ? request(view) : null;
+        if (tile != null) {
+            if (view.overlayOnClose() && tile.key().equals(overlay)) overlay = null;
+            draw(graphics, tile, x, y, width, height);
+            return;
+        }
+        var font = Minecraft.getInstance().font;
+        graphics.drawString(font, font.plainSubstrByWidth(fallback, Math.max(0, width - 8)),
+                x + 4, y + Math.max(0, (height - font.lineHeight) / 2), textColor);
+    }
+
+    Tile request(UiLiveVideo view) {
         var link = ClientMultimedia.video();
-        if (visible && link != null && link.canReceive(view.channel(), link.grantGeneration(view.channel()))
+        if (link != null && link.canReceive(view.channel(), link.grantGeneration(view.channel()))
                 && !ClientMultimediaVideo.sharing()) {
             synchronized (inbox) {
                 if (requests.containsKey(view) || requests.size() < MAX_REQUESTS) {
@@ -262,16 +274,10 @@ final class ClientVideoViews {
                 }
             }
             for (var tile : tiles.values()) {
-                if (matches(view, tile.key()) && current(tile.key(), link)) {
-                    if (view.overlayOnClose() && tile.key().equals(overlay)) overlay = null;
-                    draw(graphics, tile, x, y, width, height);
-                    return;
-                }
+                if (matches(view, tile.key()) && current(tile.key(), link)) return tile;
             }
         }
-        var font = Minecraft.getInstance().font;
-        graphics.drawString(font, font.plainSubstrByWidth(fallback, Math.max(0, width - 8)),
-                x + 4, y + Math.max(0, (height - font.lineHeight) / 2), textColor);
+        return null;
     }
 
     static void draw(GuiGraphics graphics, Tile tile, int x, int y, int width, int height) {

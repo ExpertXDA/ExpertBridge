@@ -22,6 +22,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private static final int MAX_MEMBERS = 128;
     private static final int MAX_SOURCES = 32;
     private static final int MAX_LISTENERS = 8;
+    private static final int MAX_SCREENS_PER_CHANNEL = 8;
     private static final long WINDOW = 1_000_000_000L;
 
     public record Delivery(UUID channel, Publication publication, Category category,
@@ -38,6 +39,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             grant(channel, legacyVideoAccess(access, allowed), Format.JPEG);
         }
         default void revokeVideoSource(UUID channel, UUID source, Access access, Format format) { }
+        default void blockScreens(List<MultimediaData.Screen> screens) { }
     }
 
     private static final Set<VideoInput> EVERY_VIDEO_INPUT = Set.of(VideoInput.values());
@@ -211,6 +213,22 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (channel.policy.format().medium() == medium && channel.members.containsKey(player))
                 channel.sendGrant(player, channel.members.get(player), endpoint);
         }
+        if (medium == Medium.VIDEO) sendBlockScreens(player, endpoint);
+    }
+
+    private void sendBlockScreens(UUID viewer, Endpoint endpoint) {
+        var visible = new ArrayList<MultimediaData.Screen>();
+        for (var channel : channels.values()) {
+            if (!channel.members.getOrDefault(viewer, Access.NONE).receive()) continue;
+            for (var screen : channel.screens.values()) {
+                visible.add(screen.description);
+                if (visible.size() == MultimediaData.MAX_BLOCK_SCREENS) {
+                    endpoint.blockScreens(List.copyOf(visible));
+                    return;
+                }
+            }
+        }
+        endpoint.blockScreens(List.copyOf(visible));
     }
 
     public synchronized void disconnect(UUID player, Medium medium, Endpoint endpoint) {
@@ -368,6 +386,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final Map<UUID, Audience> audiences = new HashMap<>();
         final Map<UUID, Set<VideoInput>> videoLimits = new HashMap<>();
         final Map<UUID, LiveSource> sources = new HashMap<>();
+        final Map<UUID, LiveScreen> screens = new LinkedHashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
         long revision;
 
@@ -452,7 +471,10 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 else videoLimits.put(player, newInputs);
                 if (!newInputs.containsAll(oldInputs) && channels.containsKey(id)) revokeVideoSource(player);
             }
-            if (endpoint != null) sendGrant(player, access, endpoint);
+            if (endpoint != null) {
+                sendGrant(player, access, endpoint);
+                if (!screens.isEmpty() && previous.receive() != access.receive()) sendBlockScreens(player, endpoint);
+            }
         }
 
         private void sendGrant(UUID player, Access access, Endpoint endpoint) {
@@ -483,6 +505,27 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
         }
 
+        @Override public Screen screen(BlockScreen placement, UUID source) {
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (policy.format().medium() != Medium.VIDEO) throw new IllegalArgumentException("Not a video channel");
+                if (screens.size() == MAX_SCREENS_PER_CHANNEL) throw new IllegalStateException("Channel block screen budget");
+                var screen = new LiveScreen(this, new MultimediaData.Screen(id, UUID.randomUUID(), source,
+                        Objects.requireNonNull(placement)));
+                screens.put(screen.id(), screen);
+                refreshBlockScreens();
+                return screen;
+            }
+        }
+
+        private void refreshBlockScreens() {
+            members.forEach((viewer, access) -> {
+                var state = players.get(viewer);
+                var endpoint = state == null ? null : state.endpoints.get(Medium.VIDEO);
+                if (access.receive() && endpoint != null) sendBlockScreens(viewer, endpoint);
+            });
+        }
+
         @Override public Subscription subscribe(Consumer<Publication> consumer) {
             synchronized (MultimediaRouter.this) {
                 ensureOpen();
@@ -497,6 +540,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             synchronized (MultimediaRouter.this) {
                 if (!channels.remove(id, this)) return;
                 for (var player : List.copyOf(members.keySet())) setAccess(player, Access.NONE);
+                screens.clear();
                 sources.clear();
                 listeners.clear();
                 owner.owned.remove(this);
@@ -539,6 +583,24 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
         private void ensureOpen() {
             if (!channels.containsKey(id)) throw new IllegalStateException("Multimedia channel closed");
+        }
+    }
+
+    private final class LiveScreen implements Screen {
+        final LiveChannel channel;
+        final MultimediaData.Screen description;
+
+        LiveScreen(LiveChannel channel, MultimediaData.Screen description) {
+            this.channel = channel;
+            this.description = description;
+        }
+
+        @Override public UUID id() { return description.id(); }
+
+        @Override public void close() {
+            synchronized (MultimediaRouter.this) {
+                if (channel.screens.remove(id(), this)) channel.refreshBlockScreens();
+            }
         }
     }
 

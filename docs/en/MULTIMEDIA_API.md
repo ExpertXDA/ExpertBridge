@@ -60,6 +60,22 @@ A schema 35 window can opt in to floating playback with `new UiLiveVideo(channel
 
 Try /bridgemedia hud <player> with the visual-examples plugin to see the SDK's programmatic video source.
 
+## Live video on blocks
+
+Attach a screen to an existing JPEG channel. Pass the lower-left backing block as seen from the front, then the face, width and height in blocks.
+
+~~~java
+var placement = new Multimedia.BlockScreen("minecraft:overworld", 10, 64, 20,
+        Multimedia.ScreenFace.SOUTH, 3, 2);
+var screen = channel.screen(placement, source.id());
+// When the screen is removed:
+screen.close();
+~~~
+
+The client fits the video to the rectangle, preserves its aspect ratio and uses the world's depth buffer. Viewers need receive access to the channel and a client that supports block screens. Near the front of the screen, within 64 blocks of its center, the client can show video while the backing faces form a loaded rectangle on the configured plane. For a thinner block, pass its outward depth as the last constructor argument. The default `1` is the outer face of a full block. A null source selects the first visible publisher. Closing the channel or revoking access removes the screen from the affected client. The placement shares the channel's existing transport and starts no capture device.
+
+With the visual-examples plugin installed, look at the lower-left face of a wall and run `/bridgemedia screen <player> 3 2`. `/bridgemedia screen <player>` uses one block. The example plays a short clip. A consuming plugin can save its own placements and recreate them when it opens its video channels.
+
 The development verification record identifies which loader, provider and media scenarios ran on production-form JARs.
 
 On an isolated server, install the visual-examples plugin to try the compiled media SDK example. Use /bridgemedia clip <player> for a JPEG source, /bridgemedia tone <player> for direct audio, /bridgemedia spatial <player> for a source anchored three blocks from the listener, and /bridgemedia room <viewer> <publisher> for an explicitly granted video room and two-way voice. /bridgemedia stop closes the current example.

@@ -15,6 +15,49 @@ public interface Multimedia {
     enum Provider { NATIVE, SIMPLE_VOICE_CHAT, PLASMO_VOICE }
     enum Category { SPEECH, MUSIC, EFFECT, PRESENTATION }
 
+    enum ScreenFace {
+        NORTH, SOUTH, EAST, WEST, UP, DOWN;
+
+        /** Direction toward the viewer's right when looking at the front of the screen. */
+        public ScreenFace right() {
+            return switch (this) {
+                case NORTH -> WEST;
+                case EAST -> NORTH;
+                case WEST -> SOUTH;
+                case SOUTH, UP, DOWN -> EAST;
+            };
+        }
+
+        public ScreenFace up() {
+            return switch (this) {
+                case UP -> NORTH;
+                case DOWN -> SOUTH;
+                default -> UP;
+            };
+        }
+    }
+
+    /**
+     * The origin is the lower-left backing block, seen from the front. Width and height
+     * are measured along the face's right and up directions. Depth is measured across
+     * each block along its outward normal. Use 1 for a full block's outer face.
+     */
+    record BlockScreen(String dimension, int x, int y, int z, ScreenFace face,
+                       int width, int height, double depth) {
+        public BlockScreen(String dimension, int x, int y, int z, ScreenFace face, int width, int height) {
+            this(dimension, x, y, z, face, width, height, 1);
+        }
+
+        public BlockScreen {
+            Objects.requireNonNull(face);
+            Visuals.resource(dimension);
+            if (Math.abs((long) x) > 30_000_000 || Math.abs((long) z) > 30_000_000 || y < -4096 || y > 4096
+                    || width < 1 || height < 1 || width > 32 || height > 32 || width * height > 256
+                    || !Double.isFinite(depth) || depth < 0 || depth > 1)
+                throw new IllegalArgumentException("Invalid block screen");
+        }
+    }
+
     enum Format {
         PCM_16K_MONO(Medium.AUDIO, 640),
         JPEG(Medium.VIDEO, 192 * 1024);
@@ -100,6 +143,14 @@ public interface Multimedia {
         Source source();
 
         /**
+         * Presents this video channel on blocks. A null source selects the first visible
+         * publisher. Presentation does not change grants. Closing the channel removes the screen.
+         */
+        default Screen screen(BlockScreen placement, UUID source) {
+            throw new UnsupportedOperationException("Block screens unavailable on this adapter");
+        }
+
+        /**
          * Receives programmatic frames and frames explicitly shared by their author for this channel.
          * The callback runs on the publishing thread. Queue slow work and schedule all world access
          * on the platform's owning thread.
@@ -112,6 +163,11 @@ public interface Multimedia {
         UUID id();
         void position(Position position);
         boolean publish(Frame frame);
+        @Override void close();
+    }
+
+    interface Screen extends AutoCloseable {
+        UUID id();
         @Override void close();
     }
 

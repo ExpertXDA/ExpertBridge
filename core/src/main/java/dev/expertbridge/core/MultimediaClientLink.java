@@ -12,6 +12,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -46,6 +47,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile SSLSocket socket;
     private volatile boolean connected;
     private volatile boolean typedVideo;
+    private volatile List<MultimediaData.Screen> blockScreens = List.of();
     private long nextGrant;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
@@ -63,6 +65,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean connected() { return connected && !closed.get(); }
+    public List<MultimediaData.Screen> blockScreens() { return blockScreens; }
     public Access access(UUID channel) {
         var grant = grants.get(channel);
         return grant == null ? Access.NONE : grant.access();
@@ -160,6 +163,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 if (offer.medium() == Format.JPEG.medium() && revokedVideoSource != null) {
                     var parameters = connection.getSSLParameters();
                     parameters.setApplicationProtocols(new String[] {
+                            MultimediaData.BLOCK_SCREEN_PROTOCOL,
                             MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                     connection.setSSLParameters(parameters);
                 }
@@ -168,7 +172,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
                 String protocol = connection.getApplicationProtocol();
-                typedVideo = MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
+                boolean supportsBlockScreens = MultimediaData.BLOCK_SCREEN_PROTOCOL.equals(protocol);
+                typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
                 boolean scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
                 var in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
@@ -199,6 +204,10 @@ public final class MultimediaClientLink implements AutoCloseable {
                             if (!scopedVideoRevocation) throw new IOException("Unexpected video revocation");
                             revokedVideoSource.accept(MultimediaData.readId(in), MultimediaData.readId(in));
                         }
+                        case MultimediaData.BLOCK_SCREENS -> {
+                            if (!supportsBlockScreens) throw new IOException("Unexpected block screens");
+                            blockScreens = MultimediaData.readScreens(in);
+                        }
                         default -> throw new IOException("Unexpected server media message");
                     }
                 }
@@ -207,6 +216,7 @@ public final class MultimediaClientLink implements AutoCloseable {
         } finally {
             close();
             grants.clear();
+            blockScreens = List.of();
             ended.run();
         }
     }

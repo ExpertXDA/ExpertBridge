@@ -16,6 +16,8 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.bukkit.Bukkit;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -50,6 +52,7 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
         Player viewer = Bukkit.getPlayerExact(arguments[1]);
         Player publisher = arguments.length == 3 ? Bukkit.getPlayerExact(arguments[2]) : null;
         String example = arguments[0];
+        boolean blockScreen = example.equals("screen");
         if (viewer == null) {
             sender.sendMessage("The target player must be online.");
             return true;
@@ -58,13 +61,24 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             sender.sendMessage("Select distinct online players for a room.");
             return true;
         }
-        if (!example.equals("room") && arguments.length != 2) return false;
-        if (!java.util.Set.of("room", "tone", "spatial", "clip", "hud").contains(example)) return false;
-        boolean video = example.equals("clip") || example.equals("hud");
+        if (!example.equals("room") && arguments.length != 2 && !(blockScreen && arguments.length == 4)) return false;
+        if (!java.util.Set.of("room", "tone", "spatial", "clip", "hud", "screen").contains(example)) return false;
+        boolean video = blockScreen || example.equals("clip") || example.equals("hud");
         var capabilities = media.capabilities(viewer.getUniqueId());
         if (video ? !capabilities.video() : capabilities.availableAudio().isEmpty()) {
             sender.sendMessage("The target has no compatible media provider.");
             return true;
+        }
+        BlockScreen placement = null;
+        if (blockScreen) {
+            try {
+                int width = arguments.length == 4 ? Integer.parseInt(arguments[2]) : 1;
+                int height = arguments.length == 4 ? Integer.parseInt(arguments[3]) : 1;
+                placement = screenPlacement(viewer, width, height);
+            } catch (IllegalArgumentException invalid) {
+                sender.sendMessage(invalid.getMessage());
+                return true;
+            }
         }
         close();
         owner = media.owner(plugin.getName());
@@ -85,6 +99,7 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
                 spatial ? 24 : 0, 1));
         room.access(viewer.getUniqueId(), new Access(false, true));
         Source source = room.source();
+        if (placement != null) room.screen(placement, source.id());
         if (example.equals("hud") && !showHud(viewer, room, source)) {
             close();
             sender.sendMessage("The target does not support live video in its HUD.");
@@ -94,12 +109,60 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             var origin = viewer.getLocation().add(3, 0, 0);
             source.position(new Position(viewer.getWorld().getKey().toString(), origin.getX(), origin.getY(), origin.getZ()));
         }
-        expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * 8);
-        worker = Thread.startVirtualThread(() -> generate(source, video));
+        expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * (blockScreen ? 15 : 8));
+        worker = Thread.startVirtualThread(() -> generate(source, video, blockScreen));
         sender.sendMessage(example.equals("clip")
                 ? "Media example started. Open Audio and video on the target client to view the clip."
                 : "Media example started.");
         return true;
+    }
+
+    private static BlockScreen screenPlacement(Player player, int width, int height) {
+        var hit = player.rayTraceBlocks(8);
+        if (hit == null || hit.getHitBlock() == null || hit.getHitBlockFace() == null)
+            throw new IllegalArgumentException("Look at the lower-left block face within 8 blocks.");
+        var block = hit.getHitBlock();
+        var face = ScreenFace.valueOf(hit.getHitBlockFace().name());
+        var right = BlockFace.valueOf(face.right().name());
+        var up = BlockFace.valueOf(face.up().name());
+        double depth = outerDepth(block, face);
+        var placement = new BlockScreen(block.getWorld().getKey().toString(), block.getX(), block.getY(), block.getZ(),
+                face, width, height, depth);
+        for (int h = 0; h < height; h++) {
+            for (int w = 0; w < width; w++) {
+                int x = block.getX() + right.getModX() * w + up.getModX() * h;
+                int y = block.getY() + right.getModY() * w + up.getModY() * h;
+                int z = block.getZ() + right.getModZ() * w + up.getModZ() * h;
+                if (!block.getWorld().isChunkLoaded(x >> 4, z >> 4))
+                    throw new IllegalArgumentException("The whole screen must be in loaded chunks.");
+                var cell = block.getWorld().getBlockAt(x, y, z);
+                var box = cell.getBoundingBox();
+                if (Math.abs(outerDepth(cell, face) - depth) > 1.0 / 1024
+                        || extent(box, face.right()) < 1 - 1.0 / 1024 || extent(box, face.up()) < 1 - 1.0 / 1024)
+                    throw new IllegalArgumentException("The backing faces must form a continuous rectangle on one plane.");
+            }
+        }
+        return placement;
+    }
+
+    private static double outerDepth(Block block, ScreenFace face) {
+        var box = block.getBoundingBox();
+        return switch (face) {
+            case NORTH -> block.getZ() + 1 - box.getMinZ();
+            case SOUTH -> box.getMaxZ() - block.getZ();
+            case WEST -> block.getX() + 1 - box.getMinX();
+            case EAST -> box.getMaxX() - block.getX();
+            case DOWN -> block.getY() + 1 - box.getMinY();
+            case UP -> box.getMaxY() - block.getY();
+        };
+    }
+
+    private static double extent(org.bukkit.util.BoundingBox box, ScreenFace direction) {
+        return switch (direction) {
+            case NORTH, SOUTH -> box.getWidthZ();
+            case EAST, WEST -> box.getWidthX();
+            case UP, DOWN -> box.getHeight();
+        };
     }
 
     private boolean showHud(Player player, Channel channel, Source source) {
@@ -112,17 +175,17 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
         return huds.hud(id, document);
     }
 
-    private void generate(Source source, boolean video) {
+    private void generate(Source source, boolean video, boolean blockScreen) {
         try {
             TimeUnit.SECONDS.sleep(1);
             long start = System.nanoTime();
-            int count = video ? 25 : 120;
+            int count = video ? (blockScreen ? 60 : 25) : 120;
             long period = video ? 200_000_000L : 20_000_000L;
             Format format = video ? Format.JPEG : Format.PCM_16K_MONO;
             for (int frame = 0; frame < count; frame++) {
                 long wait = start + period * frame - System.nanoTime();
                 if (wait > 0) TimeUnit.NANOSECONDS.sleep(wait);
-                source.publish(new Frame(format, frame, video ? picture(frame) : tone(frame)));
+                source.publish(new Frame(format, frame, video ? picture(frame % 25) : tone(frame)));
             }
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
