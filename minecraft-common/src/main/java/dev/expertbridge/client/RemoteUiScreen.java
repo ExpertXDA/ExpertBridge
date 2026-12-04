@@ -154,7 +154,11 @@ public final class RemoteUiScreen extends Screen {
     private final Map<String, Integer> viewHeights = new HashMap<>();
 
     private boolean flatWindow() {
-        return snapshot.document().root().tooltip().equals("bridge.window/flat/1");
+        return compactWindow() || snapshot.document().root().tooltip().equals("bridge.window/flat/1");
+    }
+
+    private boolean compactWindow() {
+        return snapshot.document().root().tooltip().equals("bridge.window/flat/compact/1");
     }
 
     private UiPresentation presentation() {
@@ -837,11 +841,12 @@ public final class RemoteUiScreen extends Screen {
                 int flow = root.children().stream().mapToInt(child -> (int) child.bounds().height() + 4).sum() - 4;
                 content = Math.max(content, flow);
             }
-            top = Math.max(32, (height - content - 10) / 2 + 7);
+            boolean compact = compactWindow();
+            top = Math.max(32, compact ? (height - content + 16) / 2 : (height - content - 10) / 2 + 7);
             surfaceX = Math.max(3, left - 5);
             surfaceY = top - 23;
             surfaceWidth = Math.min(width - 3 - surfaceX, (int) root.bounds().width() + 10);
-            surfaceHeight = Math.min(height - 6 - surfaceY, content + 44);
+            surfaceHeight = Math.min(height - 6 - surfaceY, content + (compact ? 30 : 44));
         } else {
             surfaceX = left - 10;
             surfaceY = top - 26;

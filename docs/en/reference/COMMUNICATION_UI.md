@@ -29,6 +29,6 @@ The [Paper SDK example](../../../examples/ui-example/src/main/java/dev/expertbri
 
 ## Borderless windows and conversation bubbles
 
-A window can opt into a compact title bar and flat actions with `bridge.window/flat/1` in its root tooltip. A measured list can opt into message bubbles with `bridge.measured/bubbles/1:` followed by one digit per row in its tooltip. Use `0` for left-aligned incoming messages and `1` for right-aligned outgoing messages. The row text can contain a caption on the first line and the message below it. An incorrect row map uses the standard measured-list layout.
+A window can opt into a compact title bar and flat actions with `bridge.window/flat/1` in its root tooltip. Use `bridge.window/flat/compact/1` for a short dialog with a smaller bottom margin. A measured list can opt into message bubbles with `bridge.measured/bubbles/1:` followed by one digit per row in its tooltip. Use `0` for left-aligned incoming messages and `1` for right-aligned outgoing messages. The row text can contain a caption on the first line and the message below it. An incorrect row map uses the standard measured-list layout.
 
 These are optional presentation hints on schema 33. The server continues to send the same measured list, media leases and actions. Earlier clients use their standard window and list layout. Set the digits from the viewer and message author recorded on the server.
