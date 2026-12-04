@@ -5,6 +5,19 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class UiWireTest {
     @Test
+    void floatingVideoRequiresSchema35AndPreservesThePlainViewer() {
+        var view = new UiLiveVideo(UUID.randomUUID(), null, true);
+        var node = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).size(72, 40).liveVideo(view).build();
+        var template = new ActionId("demo:live_video");
+        var doc = new UiDocument(template, 35, node);
+        var snapshot = new UiWire.Snapshot(UUID.randomUUID(), 42, 1, doc);
+        assertEquals(35, doc.minimumSchema());
+        assertEquals(snapshot, UiWire.decode(UiWire.encode(snapshot)));
+        assertThrows(IllegalArgumentException.class, () -> UiWire.encode(snapshot, 34));
+        assertThrows(IllegalArgumentException.class, () -> new UiDocument(template, 34, node));
+    }
+
+    @Test
     void liveVideoUsesSchema34WithoutChangingSchema33Controls() {
         var view = new UiLiveVideo(UUID.randomUUID(), UUID.randomUUID());
         var node = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).size(72, 40)

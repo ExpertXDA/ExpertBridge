@@ -255,7 +255,7 @@ public final class UiWire {
             for (var format : input.formats()) formats |= 1 << format.ordinal();
             out.writeByte(formats);
         } else if (node.control() instanceof UiLiveVideo video) {
-            out.writeByte(40);
+            out.writeByte(video.overlayOnClose() ? 41 : 40);
             out.writeLong(video.channel().getMostSignificantBits());
             out.writeLong(video.channel().getLeastSignificantBits());
             out.writeBoolean(video.source() != null);
@@ -343,8 +343,9 @@ public final class UiWire {
         ActionId action = bool(in) ? new ActionId(text(in, 128)) : null;
         boolean enabled = bool(in);
         String tooltip = text(in, 1024);
+        int tag = in.readUnsignedByte();
         UiDocument.Control control =
-                switch (in.readUnsignedByte()) {
+                switch (tag) {
                     case 0 -> new UiDocument.Plain();
                     case 1 -> new UiDocument.Toggle(bool(in));
                     case 2 ->
@@ -420,8 +421,8 @@ public final class UiWire {
                     case 37 -> attachment(in);
                     case 38 -> itemGrid(in);
                     case 39 -> windowEffects(in);
-                    case 40 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
-                            bool(in) ? new UUID(in.readLong(), in.readLong()) : null);
+                    case 40, 41 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
+                            bool(in) ? new UUID(in.readLong(), in.readLong()) : null, tag == 41);
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();

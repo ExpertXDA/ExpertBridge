@@ -50,6 +50,8 @@ var hud = new UiDocument(new ActionId("myplugin:video"), 34, video, UiDocument.S
 
 A viewer needs receive access to the channel for both the window and the HUD. The node displays its text before the first frame and after the stream expires or access is revoked. Showing it never starts a camera, a screen share or a microphone. The client decodes visible streams off the render thread. Close the UI session when the viewer leaves and close the channel when its owner no longer needs it.
 
+A schema 35 window can opt in to floating playback with `new UiLiveVideo(channel.id(), source.id(), true)`. The client can keep an already visible and authorized stream in a small overlay when the window closes. Opening that video inline again replaces the overlay. Closing the channel or revoking receive access ends playback.
+
 Try /bridgemedia hud <player> with the visual-examples plugin to see the SDK's programmatic video source.
 
 The development verification record identifies which loader, provider and media scenarios ran on production-form JARs.

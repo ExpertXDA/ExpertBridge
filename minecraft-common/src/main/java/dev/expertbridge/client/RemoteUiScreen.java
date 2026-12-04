@@ -1889,6 +1889,8 @@ public final class RemoteUiScreen extends Screen {
                             dt);
             g.disableScissor();
         }
+        if (!minecraft.options.hideGui && !ClientMultimediaVideo.sharing())
+            ClientMultimediaVideo.VIEWS.renderOverlayInMargin(g, surfaceY, surfaceY + surfaceHeight);
         for (var entry : scrollRects.entrySet()) {
             var r = entry.getValue();
             var node = nodes.get(entry.getKey());
@@ -2097,6 +2099,10 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void removed() {
+        if (ClientBridge.active()) for (var label : labels) {
+            if (label.node.control() instanceof UiLiveVideo video && enabled.contains(label.node.key())
+                    && ClientMultimediaVideo.VIEWS.floatVideo(video)) break;
+        }
         glassRefraction.clear();
         clearInlineMedia();
         mediaResources.values().forEach(RemoteMediaView.Resource::clear);

@@ -171,6 +171,24 @@ final class ClientVideoViews {
         refreshViewing();
     }
 
+    boolean floatVideo(UiLiveVideo view) {
+        if (!view.overlayOnClose() || ClientMultimediaVideo.sharing()) return false;
+        var link = ClientMultimedia.video();
+        if (link == null) return false;
+        synchronized (inbox) {
+            var lastViewed = requests.get(view);
+            if (lastViewed == null || System.nanoTime() - lastViewed >= REQUEST_TIMEOUT) return false;
+        }
+        for (var tile : tiles.values()) {
+            if (matches(view, tile.key()) && current(tile.key(), link)) {
+                overlay = tile.key();
+                refreshViewing();
+                return true;
+            }
+        }
+        return false;
+    }
+
     void renderOverlay(GuiGraphics graphics) {
         var tile = tiles.get(overlay);
         if (tile == null || !current(tile.key(), tile.key().link())) return;
@@ -178,6 +196,23 @@ final class ClientVideoViews {
         int height = Math.max(1, (int) (width * Math.min(.60, tile.height() / (double) tile.width())));
         int x = graphics.guiWidth() - width - 8;
         int y = Math.max(8, graphics.guiHeight() - 55 - height);
+        drawOverlay(graphics, tile, x, y, width, height);
+    }
+
+    void renderOverlayInMargin(GuiGraphics graphics, int contentTop, int contentBottom) {
+        var tile = tiles.get(overlay);
+        if (tile == null || !current(tile.key(), tile.key().link())) return;
+        int bottomMargin = graphics.guiHeight() - contentBottom;
+        int available = Math.max(contentTop, bottomMargin) - 12;
+        if (available < 24) return;
+        double aspect = tile.width() / (double) tile.height();
+        int width = Math.max(1, Math.min(Math.min(140, graphics.guiWidth() / 3), (int) (available * aspect)));
+        int height = Math.max(1, Math.min(available, (int) (width / aspect)));
+        int y = contentTop >= bottomMargin ? 6 : graphics.guiHeight() - height - 6;
+        drawOverlay(graphics, tile, graphics.guiWidth() - width - 8, y, width, height);
+    }
+
+    private static void drawOverlay(GuiGraphics graphics, Tile tile, int x, int y, int width, int height) {
         graphics.fill(x - 2, y - 2, x + width + 2, y + height + 2, 0xee101827);
         draw(graphics, tile, x, y, width, height);
     }
@@ -196,6 +231,7 @@ final class ClientVideoViews {
             }
             for (var tile : tiles.values()) {
                 if (matches(view, tile.key()) && current(tile.key(), link)) {
+                    if (view.overlayOnClose() && tile.key().equals(overlay)) overlay = null;
                     draw(graphics, tile, x, y, width, height);
                     return;
                 }

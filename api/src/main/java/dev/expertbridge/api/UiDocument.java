@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = 34, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = 35, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
 
     public static boolean validOpaqueKey(String value) {
@@ -508,6 +508,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Media view requires UI schema 33");
         if (node.kind() == Kind.LIVE_VIDEO && schema < 34)
             throw new IllegalArgumentException("Live video requires UI schema 34");
+        if (node.control() instanceof UiLiveVideo video && video.overlayOnClose() && schema < 35)
+            throw new IllegalArgumentException("Floating video requires UI schema 35");
         if (node.control() instanceof UiPresentation presentation && presentation.extended() && schema < 33)
             throw new IllegalArgumentException("Window effects require UI schema 33");
         if(node.control() instanceof UiHudProgram p){if(schema<32||depth!=1||p.contact()!=null&&!p.contact().owner().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("HUD program schema/ownership/root");}
@@ -646,6 +648,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                                                                         VirtualPage
                                                                                 ? 10
                                                                                 : MIN_SCHEMA);
+        if (node.control() instanceof UiLiveVideo video && video.overlayOnClose()) required = Math.max(required, 35);
         for (var child : node.children()) required = Math.max(required, minimumSchema(child));
         return required;
     }
