@@ -122,6 +122,7 @@
   "expertbridge.media_capture_room": "Video room: %s",
   "expertbridge.media_capture_quality": "%sp · up to %s FPS",
   "expertbridge.media_capture_live_quality": "%sp · %s FPS",
+  "expertbridge.media_capture_live_quality_reduced": "%sp → %sp",
   "expertbridge.media_capture_quality_hint": "Change the current stream's video quality.",
   "expertbridge.media_capture_audio_off": "Video only. Microphone is controlled separately.",
   "expertbridge.media_capture_source_blocked": "The server has restricted this video source.",

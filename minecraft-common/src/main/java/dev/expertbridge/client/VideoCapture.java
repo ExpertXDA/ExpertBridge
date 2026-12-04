@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.VideoInput;
 import java.awt.Graphics2D;
 import java.awt.GraphicsDevice;
@@ -27,6 +28,7 @@ import net.minecraft.network.chat.Component;
 /** Local-only discovery and video capture. Opening the picker never opens a device for streaming. */
 final class VideoCapture {
     enum Quality {
+        LOW(320, 180, 4, 90_000),
         STANDARD(640, 360, 6, 240_000),
         HIGH(1280, 720, 10, 600_000);
 
@@ -39,6 +41,17 @@ final class VideoCapture {
             this.height = height;
             this.fps = fps;
             this.bytesPerSecond = bytesPerSecond;
+        }
+
+        Quality lower() {
+            return switch (this) {
+                case HIGH -> STANDARD;
+                case STANDARD, LOW -> LOW;
+            };
+        }
+
+        Quality higher() {
+            return this == LOW ? STANDARD : HIGH;
         }
     }
 
@@ -65,6 +78,7 @@ final class VideoCapture {
 
     private static final Pattern CAMERA = Pattern.compile("^\\[[^]]+] \"([^\"]+)\" \\(video(?:, audio)?\\)$");
     private static final Pattern DEVICE_ID = Pattern.compile("^\\[[^]]+]\\s+Alternative name \"(@device_[^\"]+)\"$");
+    private static final float[] JPEG_QUALITIES = { 0.72f, 0.48f, 0.24f, 0.10f, 0f };
     private static final int CAMERA_LIST_LIMIT = 64 * 1024;
     private VideoCapture() { }
 
@@ -92,7 +106,8 @@ final class VideoCapture {
         return List.copyOf(sources);
     }
 
-    static byte[] jpeg(BufferedImage original, Quality quality, float compression) throws IOException {
+    static byte[] jpeg(BufferedImage original, Quality quality) throws IOException {
+        int targetBytes = Math.min(Format.JPEG.limit(), quality.bytesPerSecond / quality.fps);
         double scale = Math.min(1, Math.min(quality.width / (double) original.getWidth(),
                 quality.height / (double) original.getHeight()));
         BufferedImage image = original;
@@ -106,12 +121,19 @@ final class VideoCapture {
         }
         var writer = ImageIO.getImageWritersByFormatName("JPEG").next();
         var bytes = new ByteArrayOutputStream();
-        try (var output = new MemoryCacheImageOutputStream(bytes)) {
-            writer.setOutput(output);
+        var frame = new IIOImage(image, null, null);
+        try {
             var options = writer.getDefaultWriteParam();
             options.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-            options.setCompressionQuality(compression);
-            writer.write(null, new IIOImage(image, null, null), options);
+            for (float compression : JPEG_QUALITIES) {
+                bytes.reset();
+                try (var output = new MemoryCacheImageOutputStream(bytes)) {
+                    writer.setOutput(output);
+                    options.setCompressionQuality(compression);
+                    writer.write(null, frame, options);
+                }
+                if (bytes.size() <= targetBytes) break;
+            }
         } finally {
             writer.dispose();
         }

@@ -8,6 +8,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Minecraft;
@@ -22,32 +23,38 @@ final class ClientMultimediaVideo {
     private static volatile boolean captureFailed;
     private static long captureAt;
     private static long indicatorAt;
+    private static final long LOWER_AFTER = TimeUnit.MILLISECONDS.toNanos(750);
+    private static final long RAISE_AFTER = TimeUnit.SECONDS.toNanos(5);
+
+    record QualityStatus(VideoCapture.Quality requested, VideoCapture.Quality effective) { }
 
     private static final class Capture implements VideoCapture.Session {
         final MultimediaClientLink link;
         final UUID channel;
         final long grant;
         final VideoCapture.Source source;
-        volatile VideoCapture.Quality quality;
+        volatile QualityStatus profile;
         volatile long lastFrame = System.nanoTime();
         Thread worker;
         Process process;
         long budgetStart;
         int bytes;
+        long pressureSince;
+        long clearSince;
 
         Capture(MultimediaClientLink link, UUID channel, VideoCapture.Source source, VideoCapture.Quality quality) {
             this.link = link;
             this.channel = channel;
             this.grant = link.videoGrantGeneration(channel, source.input());
             this.source = source;
-            this.quality = quality;
+            this.profile = new QualityStatus(quality, quality);
         }
 
         @Override public boolean active() {
             return sharing == this && link.canPublishVideo(channel, grant, source.input());
         }
 
-        @Override public VideoCapture.Quality quality() { return quality; }
+        @Override public VideoCapture.Quality quality() { return profile.effective(); }
 
         @Override public boolean attach(Process process) {
             synchronized (ClientMultimediaVideo.class) {
@@ -58,30 +65,58 @@ final class ClientMultimediaVideo {
         }
 
         @Override public void frame(BufferedImage image) {
-            frame(image, quality);
+            frame(image, quality());
         }
 
-        private void frame(BufferedImage image, VideoCapture.Quality profile) {
-            if (!active() || profile != quality) return;
+        private void frame(BufferedImage image, VideoCapture.Quality attempted) {
+            synchronized (ClientMultimediaVideo.class) {
+                if (!active() || attempted != quality()) return;
+                long now = System.nanoTime();
+                lastFrame = now;
+                adapt(now, link.videoBacklogged(now));
+                if (attempted != quality()) return;
+            }
             try {
-                lastFrame = System.nanoTime();
-                byte[] encoded = VideoCapture.jpeg(image, profile, 0.72f);
-                if (encoded.length > Format.JPEG.limit()) encoded = VideoCapture.jpeg(image, profile, 0.48f);
+                byte[] encoded = VideoCapture.jpeg(image, attempted);
                 if (encoded.length > Format.JPEG.limit()) return;
                 synchronized (ClientMultimediaVideo.class) {
-                    if (!active() || profile != quality) return;
+                    if (!active() || attempted != quality()) return;
                     long now = System.nanoTime();
                     if (now - budgetStart >= 1_000_000_000L) {
                         budgetStart = now;
                         bytes = 0;
                     }
-                    if (bytes + encoded.length > profile.bytesPerSecond) return;
+                    if (bytes + encoded.length > attempted.bytesPerSecond) return;
                     if (link.publishVideo(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), source.input()))
                         bytes += encoded.length;
                 }
             } catch (IOException | RuntimeException failure) {
                 end(this, true);
             }
+        }
+
+        private void adapt(long now, boolean backlogged) {
+            var current = profile;
+            if (backlogged) {
+                clearSince = 0;
+                if (pressureSince == 0) pressureSince = now;
+                if (now - pressureSince >= LOWER_AFTER && quality() != VideoCapture.Quality.LOW) {
+                    setProfile(new QualityStatus(current.requested(), current.effective().lower()));
+                    pressureSince = now;
+                }
+            } else {
+                pressureSince = 0;
+                if (clearSince == 0) clearSince = now;
+                if (now - clearSince >= RAISE_AFTER && current.effective() != current.requested()) {
+                    setProfile(new QualityStatus(current.requested(), current.effective().higher()));
+                    clearSince = now;
+                }
+            }
+        }
+
+        private void setProfile(QualityStatus next) {
+            profile = next;
+            link.clearOutgoing();
         }
 
         void run() {
@@ -162,16 +197,18 @@ final class ClientMultimediaVideo {
     static boolean sharing() { return sharing != null; }
     static boolean captureFailed() { return captureFailed; }
 
-    static VideoCapture.Quality sharingQuality() {
+    static QualityStatus sharingQuality() {
         var capture = sharing;
-        return capture == null ? null : capture.quality();
+        return capture == null ? null : capture.profile;
     }
 
     static synchronized void cycleQuality() {
         var capture = sharing;
         if (capture == null || !capture.active()) return;
-        capture.quality = capture.quality == VideoCapture.Quality.STANDARD ? VideoCapture.Quality.HIGH : VideoCapture.Quality.STANDARD;
-        capture.link.clearOutgoing();
+        var next = capture.profile.requested() == VideoCapture.Quality.STANDARD
+                ? VideoCapture.Quality.HIGH : VideoCapture.Quality.STANDARD;
+        capture.setProfile(new QualityStatus(next, next));
+        capture.pressureSince = capture.clearSince = 0;
     }
 
     static synchronized boolean share(MultimediaClientLink link, UUID channel, VideoCapture.Source source,

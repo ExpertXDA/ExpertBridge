@@ -39,6 +39,8 @@ While a Bridge-managed voice route is active, Bridge hands microphone capture to
 
 While sharing, the quality button beside **Stop sharing** switches between 360p at up to 6 FPS and 720p at up to 10 FPS in the same room. The selected source and its permission stay in effect. A DirectShow camera may pause briefly while its capture process switches profiles.
 
+The selected profile is the quality limit for that share. If the video send queue stays full or the network stops accepting frames promptly, Bridge lowers video quality to 360p or 180p (up to 4 FPS) and returns toward the selected profile once sending stabilizes. The quality button shows both the selected and current resolution when they differ. Audio has its own connection and the share stays in the same room.
+
 **Expand video** opens a grid of up to four received streams. Click a stream to focus it, and click it again to return to the grid. The viewer removes revoked and expired streams. With an already enabled native microphone, you can speak while the expanded viewer is open.
 
 **Watch in game** keeps the focused stream as an overlay while you play. Open Audio and video again to close the overlay. It disappears when the stream ends or your access is revoked.

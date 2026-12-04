@@ -122,6 +122,7 @@
   "expertbridge.media_capture_room": "Видеоканал: %s",
   "expertbridge.media_capture_quality": "%sp · до %s FPS",
   "expertbridge.media_capture_live_quality": "%sp · %s FPS",
+  "expertbridge.media_capture_live_quality_reduced": "%sp → %sp",
   "expertbridge.media_capture_quality_hint": "Сменить качество текущей демонстрации.",
   "expertbridge.media_capture_audio_off": "Только видео. Микрофон настраивается отдельно.",
   "expertbridge.media_capture_source_blocked": "Сервер ограничил публикацию этого источника видео.",

@@ -48,6 +48,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile boolean connected;
     private volatile boolean typedVideo;
     private volatile List<MultimediaData.Screen> blockScreens = List.of();
+    private volatile long videoWriteStarted;
     private long nextGrant;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
@@ -116,6 +117,12 @@ public final class MultimediaClientLink implements AutoCloseable {
                 && canPublishVideo(channel, generation, input) && enqueue(new Publish(channel, generation, null, frame, input));
     }
 
+    public boolean videoBacklogged(long now) {
+        long writing = videoWriteStarted;
+        return offer.medium() == Format.JPEG.medium() && (outbound.remainingCapacity() == 0
+                || writing != 0 && now - writing >= TimeUnit.MILLISECONDS.toNanos(200));
+    }
+
     private boolean enqueue(Publish publication) {
         if (outbound.offerLast(publication)) return true;
         outbound.pollFirst();
@@ -168,6 +175,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                     connection.setSSLParameters(parameters);
                 }
                 connection.setTcpNoDelay(true);
+                // Keep old video frames from accumulating behind a slow receiver.
+                if (offer.medium() == Format.JPEG.medium()) connection.setSendBufferSize(32 * 1024);
                 connection.connect(new InetSocketAddress(host, offer.port()), 4_000);
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
@@ -251,6 +260,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 }
                 if (publish != null && (publish.input() == null ? canPublish(publish.channel(), publish.generation())
                         : canPublishVideo(publish.channel(), publish.generation(), publish.input()))) {
+                    if (offer.medium() == Format.JPEG.medium()) videoWriteStarted = System.nanoTime();
                     out.writeByte(MultimediaData.PUBLISH);
                     MultimediaData.writeId(out, publish.channel());
                     out.writeBoolean(publish.consent() != null && publish.consent() == rawMicConsent);
@@ -260,11 +270,13 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.writeByte(MultimediaData.KEEPALIVE);
                 }
                 out.flush();
+                videoWriteStarted = 0;
             }
         } catch (IOException ignored) {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
+            videoWriteStarted = 0;
             close();
         }
     }

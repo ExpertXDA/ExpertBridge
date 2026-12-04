@@ -129,7 +129,12 @@ final class BridgeMultimediaScreen extends Screen {
         var quality = ClientMultimediaVideo.sharingQuality();
         share.setWidth(quality == null ? controlsWidth : (controlsWidth - 4) / 2);
         shareQuality.visible = shareQuality.active = quality != null;
-        if (quality != null) shareQuality.setMessage(ClientBridge.text("media_capture_live_quality", quality.height, quality.fps));
+        if (quality != null) {
+            var actual = quality.effective();
+            shareQuality.setMessage(actual == quality.requested()
+                    ? ClientBridge.text("media_capture_live_quality", actual.height, actual.fps)
+                    : ClientBridge.text("media_capture_live_quality_reduced", quality.requested().height, actual.height));
+        }
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
