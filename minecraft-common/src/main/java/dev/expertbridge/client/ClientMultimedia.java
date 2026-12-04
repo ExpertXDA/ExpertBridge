@@ -22,7 +22,6 @@ final class ClientMultimedia {
     private static long epoch;
     private static volatile boolean microphone;
     private static volatile boolean listen = true;
-    private static volatile boolean share;
     private static volatile String playbackError;
     private static String playbackDevice;
     private static volatile String microphoneError;
@@ -102,7 +101,7 @@ final class ClientMultimedia {
                         VoiceInput.amplify(data, settings.gain());
                         synchronized (this) {
                             if (capturing(channel, generation))
-                                link.publish(channel, new Frame(Format.PCM_16K_MONO, sequence.getAndIncrement(), data), share);
+                                link.publish(channel, new Frame(Format.PCM_16K_MONO, sequence.getAndIncrement(), data), true);
                         }
                     }
                 }
@@ -277,7 +276,6 @@ final class ClientMultimedia {
         epoch = 0;
         microphone = false;
         listen = true;
-        share = false;
         microphoneError = null;
         playbackError = null;
         playbackDevice = null;
@@ -350,7 +348,14 @@ final class ClientMultimedia {
 
     static boolean microphone() { return microphone; }
     static boolean listen() { return listen; }
-    static boolean share() { return share; }
+    static boolean shareAvailable() {
+        var lane = LANES.get(Medium.AUDIO);
+        return lane != null && activeProvider == Provider.NATIVE && lane.publisher() != null;
+    }
+    static boolean share() {
+        var lane = LANES.get(Medium.AUDIO);
+        return lane != null && lane.link.sharesMicrophone(lane.publisher());
+    }
     static String error() { return microphoneError == null ? playbackError : microphoneError; }
 
     static VoiceInput.Settings inputSettings() {
@@ -381,9 +386,8 @@ final class ClientMultimedia {
         updateControls();
     }
     static void share(boolean value) {
-        share = value;
         var lane = LANES.get(Medium.AUDIO);
-        if (!value && lane != null) lane.link.clearOutgoing();
+        if (lane != null) lane.link.shareMicrophone(value && activeProvider == Provider.NATIVE ? lane.publisher() : null);
     }
     private static void updateControls() {
         var lane = LANES.get(Medium.AUDIO);

@@ -23,7 +23,8 @@ import javax.net.ssl.SSLSocket;
 public final class MultimediaClientLink implements AutoCloseable {
     public record Output(UUID channel, UUID source, Category category, float gain, Coordinates position, Frame frame) { }
     public record Coordinates(double x, double y, double z) { }
-    private record Publish(UUID channel, boolean share, Frame frame) { }
+    private record RawMicConsent(UUID channel) { }
+    private record Publish(UUID channel, RawMicConsent consent, Frame frame) { }
     private record Controls(boolean muted, boolean deafened) { }
 
     private final MultimediaControl.Endpoint offer;
@@ -35,6 +36,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile Controls controls = new Controls(false, false);
+    private volatile RawMicConsent rawMicConsent;
     private volatile SSLSocket socket;
     private volatile boolean connected;
 
@@ -56,7 +58,8 @@ public final class MultimediaClientLink implements AutoCloseable {
 
     public boolean publish(UUID channel, Frame frame, boolean shareWithPlugin) {
         if (!connected() || frame.format().medium() != offer.medium() || !access(channel).publish()) return false;
-        var publication = new Publish(channel, shareWithPlugin, frame);
+        var consent = rawMicConsent;
+        var publication = new Publish(channel, shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame);
         if (outbound.offerLast(publication)) return true;
         outbound.pollFirst();
         return outbound.offerLast(publication);
@@ -64,6 +67,25 @@ public final class MultimediaClientLink implements AutoCloseable {
 
     public void controls(boolean muted, boolean deafened) { controls = new Controls(muted, deafened); }
     public void clearOutgoing() { outbound.clear(); }
+
+    public synchronized void shareMicrophone(UUID channel) {
+        rawMicConsent = channel != null && connected() && offer.medium() == Format.PCM_16K_MONO.medium() && access(channel).publish()
+                ? new RawMicConsent(channel) : null;
+    }
+
+    public boolean sharesMicrophone(UUID channel) {
+        var current = rawMicConsent;
+        return current != null && current.channel().equals(channel);
+    }
+
+    private synchronized void applyGrant(UUID channel, Access access) throws IOException {
+        if (!access.publish() && sharesMicrophone(channel)) rawMicConsent = null;
+        if (access.equals(Access.NONE)) grants.remove(channel);
+        else {
+            if (grants.size() >= 128 && !grants.containsKey(channel)) throw new IOException("Media grant limit");
+            grants.put(channel, access);
+        }
+    }
 
     private void read() {
         try {
@@ -91,11 +113,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                             UUID channel = MultimediaData.readId(in);
                             var access = new Access(in.readBoolean(), in.readBoolean());
                             MultimediaData.readFormat(in, offer.medium());
-                            if (access.equals(Access.NONE)) grants.remove(channel);
-                            else {
-                                if (grants.size() >= 128 && !grants.containsKey(channel)) throw new IOException("Media grant limit");
-                                grants.put(channel, access);
-                            }
+                            applyGrant(channel, access);
                         }
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
@@ -144,7 +162,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 if (publish != null && access(publish.channel()).publish()) {
                     out.writeByte(MultimediaData.PUBLISH);
                     MultimediaData.writeId(out, publish.channel());
-                    out.writeBoolean(publish.share());
+                    out.writeBoolean(publish.consent() != null && publish.consent() == rawMicConsent);
                     MultimediaData.writeFrame(out, publish.frame());
                 } else {
                     out.writeByte(MultimediaData.KEEPALIVE);

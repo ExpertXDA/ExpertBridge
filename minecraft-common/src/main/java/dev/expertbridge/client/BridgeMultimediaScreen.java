@@ -4,6 +4,7 @@ import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
@@ -11,6 +12,7 @@ import net.minecraft.network.chat.Component;
 final class BridgeMultimediaScreen extends Screen {
     private final Screen parent;
     private Button share;
+    private Button rawMicrophone;
     private boolean sideBySide;
     private int controlsLeft;
     private int controlsWidth;
@@ -20,9 +22,9 @@ final class BridgeMultimediaScreen extends Screen {
         this.parent = parent;
     }
 
-    private void toggle(int y, String label, java.util.function.BooleanSupplier value,
+    private Button toggle(int y, String label, java.util.function.BooleanSupplier value,
                         java.util.function.Consumer<Boolean> action) {
-        addRenderableWidget(Button.builder(state(label, value.getAsBoolean()), button -> {
+        return addRenderableWidget(Button.builder(state(label, value.getAsBoolean()), button -> {
             action.accept(!value.getAsBoolean());
             button.setMessage(state(label, value.getAsBoolean()));
         }).bounds(controlsLeft, y, controlsWidth, 20).build());
@@ -39,7 +41,8 @@ final class BridgeMultimediaScreen extends Screen {
         controlsLeft = sideBySide ? 12 : (width - controlsWidth) / 2;
         toggle(48, "media_mic", ClientMultimedia::microphone, ClientMultimedia::microphone);
         toggle(72, "media_output", ClientMultimedia::listen, ClientMultimedia::listen);
-        toggle(96, "media_raw", ClientMultimedia::share, ClientMultimedia::share);
+        rawMicrophone = toggle(96, "media_raw", ClientMultimedia::share, ClientMultimedia::share);
+        rawMicrophone.setTooltip(Tooltip.create(ClientBridge.text("media_raw_hint")));
         share = addRenderableWidget(Button.builder(shareLabel(), button -> {
             if (ClientMultimediaVideo.sharing()) ClientMultimediaVideo.stopSharing();
             else minecraft.setScreen(new BridgeVideoSourceScreen(this, ClientMultimedia.video()));
@@ -74,6 +77,8 @@ final class BridgeMultimediaScreen extends Screen {
     }
 
     @Override public void tick() {
+        rawMicrophone.active = ClientMultimedia.shareAvailable();
+        rawMicrophone.setMessage(state("media_raw", ClientMultimedia.share()));
         share.active = ClientMultimediaVideo.sharing() || ClientMultimediaVideo.canShare(ClientMultimedia.video());
         share.setMessage(shareLabel());
     }
