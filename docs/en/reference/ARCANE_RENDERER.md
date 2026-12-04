@@ -1,12 +1,12 @@
 # Arcane Renaissance client renderer
 
-Development package: `1.3.0-dev.16`, Minecraft 1.21.11 / Java 21. Visual wire protocol v10 negotiates the larger resource budget and hash-checked bundled audio bank. Existing v9 clients retain their original 64-resource / 4 MiB encoded budget; v10 clients accept 256 resources / 16 MiB encoded. The server checks pending and cached resources before accepting a definition. A rejected definition remains available for the caller's legacy fallback.
+Introduced in `1.3.0-dev.16` for Minecraft 1.21.11 and Java 21. Visual wire protocol v10 negotiates the larger resource budget and hash-checked bundled audio bank. Existing v9 clients retain their original 64-resource / 4 MiB encoded budget; v10 clients accept 256 resources / 16 MiB encoded. The server checks pending and cached resources before accepting a definition. A rejected definition remains available for the caller's legacy fallback.
 
 The existing `Visuals` transport supplies immutable textured meshes, hierarchical nodes, transform clips, surface light modulation, tint, material, generation, source age and bounded leases. Gameplay is never sent to or executed by this renderer. The new quality policy is opt-in for resource paths beginning with `arcane/`; existing casting assets keep their original rendering policy.
 
 ## Quality and accessibility
 
-F8 → Settings → «Магические эффекты» opens local quality controls. Values are stored atomically in `config/expertbridge/arcane-vfx.properties`:
+Open [ExpertBridge Controls](UI_USAGE.md) from Minecraft key bindings and choose Settings → «Магические эффекты» for local quality controls. Values are stored atomically in `config/expertbridge/arcane-vfx.properties`:
 
 ```properties
 quality=HIGH

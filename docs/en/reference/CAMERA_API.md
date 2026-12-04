@@ -90,17 +90,17 @@ This is distinct from `Orbit`, which intentionally manages third-person look. A 
 
 ### Compatibility / change log
 
-- New client advertisement: `ADVERTISED_VERSION = PERSPECTIVE_VERSION = 6`.
-- `VERSION` and `LEGACY_VERSION` remain 4; `CONTROL_VERSION` remains 5. New servers accept feature versions 4, 5 and 6.
+- Schema 6 introduced the perspective feature. Current clients advertise schema 7.
+- `VERSION` and `LEGACY_VERSION` remain 4; `CONTROL_VERSION` remains 5. Current servers accept feature versions 4–7.
 - `perspectiveSupported(viewer)` is false for versions 4/5 and for API implementations that do not implement the extension. `supported(viewer)` alone is insufficient for a scoped feature.
 - Legacy wire set tags 1 and 4 retain their exact payload bytes for `ALL`. New scoped poses use tag 5 with a bounded perspective enum, optional existing control payload, and an optional local-look policy. The unpublished schema 6 includes this full layout; there is no compatibility promise for intermediate development-only tag 5 layouts. Unknown/truncated scopes or look policies fail closed.
 - Scoped start on an older peer rejects without sending a scoped frame. Scoped update of an incompatible session stops it and returns false. Downgrades, unknown feature versions and epoch changes retire previous state.
-- Older servers that reject advertisement 6 will not negotiate cameras with the new client; there is no silent scope-stripping fallback. Deploy matching updated Bridge server and client artifacts for features requiring this policy.
+- For scoped poses, deploy matching updated Bridge server and client artifacts. A server that rejects the client's feature advertisement leaves this camera extension unavailable.
 - The accompanying Together walk/carry consumer now requires schema 6 for **both** participants and opts in on initial and renewal poses. Older clients must update; do not offer an unscoped substitute or an Orbit substitute.
 
 Focused tests cover legacy constructor binary linkage, exact old wire golden bytes, scoped wire rejection, negotiated server admission, actual mapped client scope/advertisement bytecode, and existing reset/orbit behavior. Full fresh aggregate builds and native first-/rear-/front-person acceptance remain separate requirements. The local-look extension below supplies recipient look bounds; neither unit tests nor this API establish full original visual parity.
 
-## Local bounded view offset (same unpublished schema 6)
+## Local bounded view offset (schema 6)
 
 `localLookSupported(viewer)` independently advertises this extension. It is false by default and on schema 4/5. A pose may opt into `LocalLook(sensitivity, minimumYaw, maximumYaw, minimumPitch, maximumPitch, inputPerspective)` only with an explicit local actor and `FIRST_PERSON_ONLY` camera output. It cannot combine with `Orbit`, held `Control`, or pointer capture. The server rejects a different actor; the client independently requires its existing online/offline/profile identity resolver and rejects forged capture. No Lovs-specific branch is present in Bridge.
 
@@ -123,3 +123,7 @@ On a perspective transition or teardown, only input already owned/consumed by Lo
 All six earlier Pose constructors (8 through 13 arguments, including the earlier scoped constructor) remain available, and default LocalLook to null. Legacy tag 1/4 byte layouts remain unchanged; tag 5 appends a boolean and, when present, five floats plus input-scope byte. The Together consumer opts into `.13f / ±60 / ±45 / ALL-input` only for the carried recipient, both initially and on renewal. Walk participants and the carrier do not acquire LocalLook, so their native steering remains available.
 
 Verification includes malformed wire/bounds, source float ordering, rolled quaternion and token reset tests; actual mapped Mouse/Options targets on all three loaders; and independent actual pointer/full-frame adapter execution with fake native endpoints. Live Mixin application, rendering and gameplay acceptance remain separate and required before claiming visual equivalence.
+
+## Nameplate alignment (schema 7)
+
+Check `nameplateAlignmentSupported(viewer)` before using `Pose.withNameplateAlignment(Cameras.NameplateAlignment.VIEW_ROLL_ALIGNED)`. The client removes view roll from the billboard facing when the current first-person camera frame came from the exact active token and revision. The camera itself keeps its roll. Other frames and default `SCREEN_ALIGNED` poses keep native nameplate facing. Tag 6 carries the new alignment. Earlier constructors default to `SCREEN_ALIGNED`, and tags 1, 4 and 5 preserve their layouts.

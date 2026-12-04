@@ -9,7 +9,7 @@
 | Java API и рабочий пример | [Java SDK](API.md), [Spring-chain](../../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) |
 | Готовность ресурсов до запуска эффекта | [ResourceProfiles](RESOURCE_PROFILES.md), [подготовка пакета](RESOURCE_PREPARATION.md), [каталог моделей](AUTHORED_MESH_CATALOG.md), [GUI-ресурсы](GUI_RESOURCE_BUNDLES.md) |
 | Переносимый модуль движения | [Physics ABI v1](PHYSICS_ABI_V1.md) |
-| Анимации, камера и аватары | [Animations](ANIMATION_API.md), [Camera](../../en/reference/CAMERA_API.md), [управление актёром](ACTOR_CONTROL_API.md), [Avatar Contacts](AVATAR_CONTACTS_API.md) |
+| Анимации, камера и аватары | [Animations](ANIMATION_API.md), [Камера](CAMERA_API.md), [управление актёром](ACTOR_CONTROL_API.md), [Avatar Contacts](AVATAR_CONTACTS_API.md) |
 | Интерфейсы и действия | [UI](UI_API.md), [HUD](HUD_PROGRAM_API.md), [UI quickstart](PLUGIN_QUICKSTART.md), [уведомления клиентского чата](CLIENT_NOTICES_API.md) |
 | Звуки и локальные сцены | [Scene Media](SCENE_MEDIA_API.md), [Casting Visuals](CAST_VISUALS_API.md) |
 | Версии транспорта | [Протокол](PROTOCOL.md) |
@@ -19,6 +19,8 @@
 ## Дополнительные разделы
 
 - [Сторонние аниматоры и кастомизация](ANIMATION_COMPATIBILITY.md)
+- [Рендерер Arcane Renaissance](ARCANE_RENDERER.md)
+- [Подготовка аватара и активация в free-touch](AVATAR_ACTIVATION_POLICY.md)
 - [Подготовка клипов пробуждения](AWAKENING_PROFILES.md)
 - [Предметные данные: реализованный код и границы](ITEM_STORAGE.md)
 - [Mesh lighting — ExpertBridge 1.3.0-dev.13](MESH_MATERIALS_API.md)
