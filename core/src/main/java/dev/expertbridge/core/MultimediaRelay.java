@@ -4,6 +4,7 @@ import dev.expertbridge.api.Multimedia.Access;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
+import dev.expertbridge.api.Multimedia.VideoInput;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.Closeable;
@@ -35,7 +36,7 @@ public final class MultimediaRelay implements Closeable {
     private static final long TICKET_LIFETIME = Duration.ofSeconds(15).toNanos();
     private static final int CLIENT_LIMIT = 128;
     private record Permit(UUID player, long expires) { }
-    private record Grant(Access access, Format format, boolean resetReceive) { }
+    private record Grant(Access access, Format format, boolean resetReceive, int videoInputs, int continuousInputs) { }
     private record VideoSource(UUID channel, UUID source) { }
 
     private final MultimediaRouter router;
@@ -59,7 +60,8 @@ public final class MultimediaRelay implements Closeable {
             listener.setEnabledProtocols(new String[] { "TLSv1.3" });
             if (medium == Medium.VIDEO) {
                 var parameters = listener.getSSLParameters();
-                parameters.setApplicationProtocols(new String[] { MultimediaData.VIDEO_REVOKE_PROTOCOL });
+                parameters.setApplicationProtocols(new String[] {
+                        MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                 listener.setSSLParameters(parameters);
             }
             listener.bind(bind, 32);
@@ -183,6 +185,7 @@ public final class MultimediaRelay implements Closeable {
         final Map<UUID, Grant> grants = new LinkedHashMap<>();
         final Set<VideoSource> revokedSources = new LinkedHashSet<>();
         final boolean scopedVideoRevocation;
+        final boolean typedVideo;
         final Semaphore ready = new Semaphore(0, false);
         final AtomicBoolean signalled = new AtomicBoolean();
         final LinkedBlockingDeque<MultimediaRouter.Delivery> frames =
@@ -193,23 +196,33 @@ public final class MultimediaRelay implements Closeable {
             this.socket = socket;
             this.in = in;
             this.out = out;
-            scopedVideoRevocation = MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(socket.getApplicationProtocol());
+            String protocol = socket.getApplicationProtocol();
+            typedVideo = MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
+            scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
         }
 
         @Override public Provider provider() { return Provider.NATIVE; }
         @Override public void grant(UUID channel, Access access, Format format) {
-            queueGrant(channel, access, format, medium == Medium.VIDEO && !access.receive());
+            queueGrant(channel, access, format, false, 0);
         }
 
-        private void queueGrant(UUID channel, Access access, Format format, boolean resetReceive) {
+        @Override public void videoGrant(UUID channel, Access access, Set<VideoInput> allowed) {
+            int inputs = MultimediaData.videoMask(allowed);
+            var presented = new Access(access.publish() && (typedVideo ? inputs != 0 : inputs == MultimediaData.ALL_VIDEO_INPUTS),
+                    access.receive());
+            queueGrant(channel, presented, Format.JPEG, !access.receive(), inputs);
+        }
+
+        private void queueGrant(UUID channel, Access access, Format format, boolean resetReceive, int inputs) {
             synchronized (grants) {
                 var previous = grants.get(channel);
                 // Disconnect a link whose control stream cannot keep up with membership changes.
                 if (grants.size() >= 128 && previous == null) {
                     stopped.set(true);
                 } else {
+                    int continuous = previous == null ? inputs : previous.continuousInputs() & inputs;
                     grants.put(channel, new Grant(access, format,
-                            resetReceive || previous != null && previous.resetReceive()));
+                            resetReceive || previous != null && previous.resetReceive(), inputs, continuous));
                 }
             }
             signal();
@@ -218,7 +231,7 @@ public final class MultimediaRelay implements Closeable {
         @Override public void revokeVideoSource(UUID channel, UUID source, Access access, Format format) {
             if (!scopedVideoRevocation) {
                 // Older viewers discard cached video on a receive-grant change.
-                queueGrant(channel, access, format, true);
+                queueGrant(channel, access, format, true, 0);
                 return;
             }
             var revoked = new VideoSource(channel, source);
@@ -260,8 +273,12 @@ public final class MultimediaRelay implements Closeable {
                         case MultimediaData.PUBLISH -> {
                             UUID channel = MultimediaData.readId(in);
                             boolean share = in.readBoolean();
+                            var input = typedVideo ? MultimediaData.readVideoInput(in) : null;
                             var frame = MultimediaData.readFrame(in, medium);
-                            if (!stopped.get()) router.publishPlayer(player, this, channel, frame, share);
+                            if (!stopped.get()) {
+                                if (typedVideo) router.publishVideo(player, this, channel, frame, share, input);
+                                else router.publishPlayer(player, this, channel, frame, share);
+                            }
                         }
                         case MultimediaData.CONTROLS -> {
                             if (medium != Medium.AUDIO) throw new IOException("Unexpected video control");
@@ -280,6 +297,11 @@ public final class MultimediaRelay implements Closeable {
                 stop();
                 synchronized (MultimediaRelay.this) { links.remove(player, this); }
             }
+        }
+
+        private void writeGrant(UUID channel, Access access, Format format, int inputs) throws IOException {
+            MultimediaData.writeGrant(out, channel, access, format);
+            if (typedVideo) out.writeByte(inputs);
         }
 
         void write() {
@@ -301,9 +323,13 @@ public final class MultimediaRelay implements Closeable {
                     }
                     for (var entry : pending.entrySet()) {
                         var grant = entry.getValue();
-                        if (grant.resetReceive() && grant.access().receive())
-                            MultimediaData.writeGrant(out, entry.getKey(), new Access(grant.access().publish(), false), grant.format());
-                        MultimediaData.writeGrant(out, entry.getKey(), grant.access(), grant.format());
+                        boolean resetReceive = grant.resetReceive() && grant.access().receive();
+                        if (resetReceive || typedVideo && grant.continuousInputs() != grant.videoInputs()) {
+                            var interim = new Access(typedVideo ? grant.continuousInputs() != 0 : grant.access().publish(),
+                                    !resetReceive && grant.access().receive());
+                            writeGrant(entry.getKey(), interim, grant.format(), grant.continuousInputs());
+                        }
+                        writeGrant(entry.getKey(), grant.access(), grant.format(), grant.videoInputs());
                     }
                     for (var source : revoked) MultimediaData.writeVideoRevocation(out, source.channel(), source.source());
                     if (frame != null && !stopped.get() && router.canDeliver(player, this, frame))

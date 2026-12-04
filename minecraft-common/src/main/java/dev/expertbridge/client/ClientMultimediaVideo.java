@@ -38,13 +38,13 @@ final class ClientMultimediaVideo {
         Capture(MultimediaClientLink link, UUID channel, VideoCapture.Source source, VideoCapture.Quality quality) {
             this.link = link;
             this.channel = channel;
-            this.grant = link.grantGeneration(channel);
+            this.grant = link.videoGrantGeneration(channel, source.input());
             this.source = source;
             this.quality = quality;
         }
 
         @Override public boolean active() {
-            return sharing == this && link.canPublish(channel, grant);
+            return sharing == this && link.canPublishVideo(channel, grant, source.input());
         }
 
         @Override public boolean attach(Process process) {
@@ -70,7 +70,7 @@ final class ClientMultimediaVideo {
                         bytes = 0;
                     }
                     if (bytes + encoded.length > quality.bytesPerSecond) return;
-                    if (link.publish(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), false))
+                    if (link.publishVideo(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), source.input()))
                         bytes += encoded.length;
                 }
             } catch (IOException | RuntimeException failure) {
@@ -157,9 +157,9 @@ final class ClientMultimediaVideo {
 
     static synchronized boolean share(MultimediaClientLink link, UUID channel, VideoCapture.Source source,
                                       VideoCapture.Quality quality) {
-        if (sharing != null || link == null || channel == null || !link.connected() || !link.access(channel).publish())
-            return false;
+        if (sharing != null || link == null || channel == null) return false;
         var capture = new Capture(link, channel, source, quality);
+        if (!link.canPublishVideo(channel, capture.grant, source.input())) return false;
         captureFailed = false;
         sharing = capture;
         if (source != VideoCapture.GAME) capture.worker = Thread.startVirtualThread(capture::run);

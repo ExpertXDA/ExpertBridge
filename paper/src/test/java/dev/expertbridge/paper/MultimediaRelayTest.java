@@ -7,6 +7,7 @@ import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Policy;
 import dev.expertbridge.api.Multimedia.Routing;
+import dev.expertbridge.api.Multimedia.VideoInput;
 import dev.expertbridge.core.MultimediaClientLink;
 import dev.expertbridge.core.MultimediaControl;
 import dev.expertbridge.core.MultimediaRelay;
@@ -174,6 +175,52 @@ class MultimediaRelayTest {
                 assertEquals(3, visible.poll(4, TimeUnit.SECONDS).frame().sequence());
                 assertNull(other.poll(150, TimeUnit.MILLISECONDS));
                 assertNull(revoked.poll());
+            }
+        }
+    }
+
+    @Test void typedVideoGrantsAreIndependentAndSurviveOnlyWhileAuthorized() throws Exception {
+        var received = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var revoked = new LinkedBlockingQueue<UUID>();
+        var cert = PaperMediaCertificate.generate();
+        try (var router = new MultimediaRouter(medium -> {}, error -> fail(error));
+             var owner = router.owner("Example");
+             var video = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+             var relay = new MultimediaRelay(router, Medium.VIDEO, cert.context(), cert.fingerprint(),
+                     new InetSocketAddress(LOOPBACK, 0))) {
+            video.access(SENDER, Access.BOTH);
+            video.access(OUTSIDER, Access.BOTH);
+            video.access(VIEWER, new Access(false, true));
+            var id = video.id();
+            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 4, 0), LOOPBACK, ignored -> {}, () -> {}, (channel, input) -> {});
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 4, 0), LOOPBACK, received::offer, () -> {},
+                         (channel, source) -> revoked.offer(source));
+                 var legacy = client(relay.offer(OUTSIDER, 4, 0), new LinkedBlockingQueue<>())) {
+                sender.start();
+                viewer.start();
+                await(() -> sender.access(id).publish() && viewer.access(id).receive() && legacy.access(id).publish());
+                long camera = sender.videoGrantGeneration(id, VideoInput.CAMERA);
+                long screen = sender.videoGrantGeneration(id, VideoInput.SCREEN);
+                assertTrue(sender.publishVideo(id, camera, jpeg(1), VideoInput.CAMERA));
+                assertEquals(1, received.poll(4, TimeUnit.SECONDS).frame().sequence());
+
+                video.videoAccess(SENDER, Access.BOTH, Set.of(VideoInput.SCREEN), Set.of());
+                video.videoAccess(OUTSIDER, Access.BOTH, Set.of(VideoInput.SCREEN), Set.of());
+                await(() -> !sender.canPublishVideo(id, camera, VideoInput.CAMERA) && !legacy.access(id).publish());
+                assertEquals(SENDER, revoked.poll(4, TimeUnit.SECONDS));
+                assertEquals(OUTSIDER, revoked.poll(4, TimeUnit.SECONDS));
+                assertTrue(legacy.access(id).receive());
+                assertFalse(sender.publishVideo(id, camera, jpeg(2), VideoInput.CAMERA));
+                assertFalse(sender.publishVideo(id, screen, jpeg(2), VideoInput.OTHER));
+                assertTrue(sender.publishVideo(id, screen, jpeg(2), VideoInput.SCREEN));
+                assertEquals(2, received.poll(4, TimeUnit.SECONDS).frame().sequence());
+
+                video.videoAccess(SENDER, Access.BOTH, Set.of(VideoInput.values()), Set.of());
+                await(() -> sender.videoGrantGeneration(id, VideoInput.CAMERA) != 0);
+                assertEquals(screen, sender.videoGrantGeneration(id, VideoInput.SCREEN));
+                assertFalse(sender.publishVideo(id, camera, jpeg(3), VideoInput.CAMERA));
+                assertTrue(sender.publishVideo(id, sender.videoGrantGeneration(id, VideoInput.CAMERA), jpeg(3), VideoInput.CAMERA));
+                assertEquals(3, received.poll(4, TimeUnit.SECONDS).frame().sequence());
             }
         }
     }

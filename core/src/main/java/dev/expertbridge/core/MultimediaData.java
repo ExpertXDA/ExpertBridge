@@ -5,18 +5,34 @@ import dev.expertbridge.api.Multimedia.Category;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Medium;
+import dev.expertbridge.api.Multimedia.VideoInput;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Set;
 import java.util.UUID;
 
 /** The dedicated TLS stream contains bounded binary media frames, never arbitrary objects. */
 public final class MultimediaData {
     public static final int MAGIC = 0x45424d31;
     static final String VIDEO_REVOKE_PROTOCOL = "expertbridge-video-revoke/1";
+    static final String VIDEO_INPUT_PROTOCOL = "expertbridge-video-input/2";
+    static final int ALL_VIDEO_INPUTS = (1 << VideoInput.values().length) - 1;
     public static final int PUBLISH = 1, GRANT = 2, OUTPUT = 3, CONTROLS = 4, KEEPALIVE = 5, REVOKE_VIDEO_SOURCE = 6;
 
     private MultimediaData() { }
+
+    static int videoMask(Set<VideoInput> allowed) {
+        int mask = 0;
+        for (var input : allowed) mask |= 1 << input.ordinal();
+        return mask;
+    }
+
+    static VideoInput readVideoInput(DataInputStream in) throws IOException {
+        int index = in.readUnsignedByte() - 1;
+        if (index >= VideoInput.values().length) throw new IOException("Invalid video input");
+        return index < 0 ? null : VideoInput.values()[index];
+    }
 
     public static void writeId(DataOutputStream out, UUID id) throws IOException {
         out.writeLong(id.getMostSignificantBits());

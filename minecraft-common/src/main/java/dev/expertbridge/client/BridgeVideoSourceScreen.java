@@ -73,9 +73,13 @@ final class BridgeVideoSourceScreen extends Screen {
         if (preview != null) preview.tick(minecraft);
         boolean preparing = preview != null && preview.running();
         previewButton.active = sources.get(sourceIndex) != VideoCapture.GAME && !preparing;
-        start.active = channel != null && link == ClientMultimedia.video() && !preparing;
+        start.active = channel != null && link == ClientMultimedia.video() && allowedSource() && !preparing;
         sourceButton.setMessage(sourceLabel());
         channelButton.setMessage(channelLabel());
+    }
+
+    private boolean allowedSource() {
+        return channel != null && link.videoGrantGeneration(channel, sources.get(sourceIndex).input()) != 0;
     }
 
     private Component sourceLabel() {
@@ -126,14 +130,14 @@ final class BridgeVideoSourceScreen extends Screen {
         graphics.drawCenteredString(font, title, width / 2, 14, 0xffffffff);
         if (discovering)
             graphics.drawCenteredString(font, ClientBridge.text("media_capture_searching"), width / 2, 35, 0xffaaaaaa);
-        graphics.drawCenteredString(font, ClientBridge.text("media_capture_audio_off"), width / 2, 149, 0xffcccccc);
+        String notice = "media_capture_audio_off";
         if (link != ClientMultimedia.video() || !ClientMultimediaVideo.canShare(link))
-            graphics.drawCenteredString(font, ClientBridge.text("media_capture_no_access"), width / 2, 163, 0xffffaaaa);
-        if (preview == null) return;
-        if (preview.failed()) {
-            graphics.drawCenteredString(font, ClientBridge.text("media_capture_preview_failed"), width / 2, 163, 0xffffaaaa);
-            return;
-        }
+            notice = "media_capture_no_access";
+        else if (channel != null && !allowedSource()) notice = "media_capture_source_blocked";
+        else if (preview != null && preview.failed()) notice = "media_capture_preview_failed";
+        graphics.drawCenteredString(font, ClientBridge.text(notice), width / 2, 149,
+                notice.equals("media_capture_audio_off") ? 0xffcccccc : 0xffffaaaa);
+        if (preview == null || preview.failed()) return;
         int viewHeight = height - 201;
         if (preview.width() == 0 || viewHeight < 12) return;
         double scale = Math.min(panelWidth / (double) preview.width(), viewHeight / (double) preview.height());

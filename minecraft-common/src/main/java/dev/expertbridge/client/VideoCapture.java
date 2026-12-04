@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.Multimedia.VideoInput;
 import java.awt.Graphics2D;
 import java.awt.GraphicsDevice;
 import java.awt.GraphicsEnvironment;
@@ -48,11 +49,13 @@ final class VideoCapture {
     }
 
     interface Source {
+        VideoInput input();
         Component label();
         void capture(Quality quality, Session session) throws Exception;
     }
 
     static final Source GAME = new Source() {
+        @Override public VideoInput input() { return VideoInput.SCREEN; }
         @Override public Component label() { return ClientBridge.text("media_source_game"); }
         @Override public void capture(Quality quality, Session session) {
             throw new IllegalStateException("Minecraft's framebuffer is captured on the render thread");
@@ -120,6 +123,7 @@ final class VideoCapture {
     }
 
     private record Display(int number, GraphicsDevice device) implements Source {
+        @Override public VideoInput input() { return VideoInput.SCREEN; }
         @Override public Component label() {
             var bounds = device.getDefaultConfiguration().getBounds();
             return ClientBridge.text("media_source_monitor", number, bounds.width, bounds.height);
@@ -141,6 +145,7 @@ final class VideoCapture {
     }
 
     private record Camera(Path executable, String name, String id) implements Source {
+        @Override public VideoInput input() { return VideoInput.CAMERA; }
         @Override public Component label() { return ClientBridge.text("media_source_camera", name); }
 
         @Override public void capture(Quality quality, Session session) throws IOException {

@@ -34,7 +34,16 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         default boolean ready() { return true; }
         void offer(Delivery delivery);
         void grant(UUID channel, Access access, Format format);
+        default void videoGrant(UUID channel, Access access, Set<VideoInput> allowed) {
+            grant(channel, legacyVideoAccess(access, allowed), Format.JPEG);
+        }
         default void revokeVideoSource(UUID channel, UUID source, Access access, Format format) { }
+    }
+
+    private static final Set<VideoInput> EVERY_VIDEO_INPUT = Set.of(VideoInput.values());
+
+    private static Access legacyVideoAccess(Access access, Set<VideoInput> allowed) {
+        return new Access(access.publish() && allowed.equals(EVERY_VIDEO_INPUT), access.receive());
     }
 
     private final Map<UUID, LiveChannel> channels = new LinkedHashMap<>();
@@ -200,7 +209,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         state.inbound.remove(medium);
         for (var channel : channels.values()) {
             if (channel.policy.format().medium() == medium && channel.members.containsKey(player))
-                endpoint.grant(channel.id, channel.members.get(player), channel.policy.format());
+                channel.sendGrant(player, channel.members.get(player), endpoint);
         }
     }
 
@@ -245,16 +254,22 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     }
 
     public boolean publishPlayer(UUID player, Endpoint endpoint, UUID channelId, Frame frame, boolean shareWithPlugin) {
-        return publishPlayer(player, endpoint, channelId, frame, shareWithPlugin, 0);
+        return publishPlayer(player, endpoint, channelId, frame, shareWithPlugin, 0, null);
+    }
+
+    public boolean publishVideo(UUID player, Endpoint endpoint, UUID channelId, Frame frame,
+                                boolean shareWithPlugin, VideoInput input) {
+        if (frame.format().medium() != Medium.VIDEO) return false;
+        return publishPlayer(player, endpoint, channelId, frame, shareWithPlugin, 0, input);
     }
 
     public boolean publishExternalVoice(UUID player, Endpoint endpoint, UUID channelId, Frame frame, long consent) {
         if (frame.format().medium() != Medium.AUDIO || endpoint.provider() == Provider.NATIVE) return false;
-        return publishPlayer(player, endpoint, channelId, frame, false, consent);
+        return publishPlayer(player, endpoint, channelId, frame, false, consent, null);
     }
 
     private boolean publishPlayer(UUID player, Endpoint endpoint, UUID channelId, Frame frame,
-                                  boolean shareWithPlugin, long consent) {
+                                  boolean shareWithPlugin, long consent, VideoInput input) {
         List<Consumer<Publication>> listeners;
         Publication publication;
         synchronized (this) {
@@ -264,6 +279,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (channel == null || state == null || channel.policy.format() != frame.format()
                     || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
                     || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
+            if (medium == Medium.VIDEO && !channel.permitsVideoInput(player, input)) return false;
             if (endpoint.provider() != Provider.NATIVE && !channelId.equals(selectedAudioChannel(player, endpoint)))
                 return false;
             if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
@@ -350,6 +366,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final Policy policy;
         final Map<UUID, Access> members = new HashMap<>();
         final Map<UUID, Audience> audiences = new HashMap<>();
+        final Map<UUID, Set<VideoInput>> videoLimits = new HashMap<>();
         final Map<UUID, LiveSource> sources = new HashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
         long revision;
@@ -371,22 +388,54 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             synchronized (MultimediaRouter.this) {
                 ensureOpen();
                 setAccess(Objects.requireNonNull(player), Objects.requireNonNull(access));
-                if (!access.receive()) return;
-                var audience = audiences.getOrDefault(player, Audience.DEFAULT);
-                if (audience.excluded().equals(excluded)) return;
-                audiences.put(player, new Audience(excluded, audience.revision() + 1));
-                if (policy.format().medium() == Medium.VIDEO) {
-                    members.forEach((sender, grant) -> {
-                        if (grant.publish() && excluded.contains(sender) && !audience.excluded().contains(sender))
-                            revokeVideoSource(player, sender, access);
-                    });
-                }
+                updateAudience(player, access, excluded);
             }
         }
 
+        @Override public void videoAccess(UUID player, Access access, Set<VideoInput> allowedInputs, Set<UUID> excludedPublishers) {
+            Objects.requireNonNull(player);
+            Objects.requireNonNull(access);
+            var allowed = Set.copyOf(allowedInputs);
+            var excluded = Set.copyOf(excludedPublishers);
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (policy.format().medium() != Medium.VIDEO) throw new IllegalArgumentException("Not a video channel");
+                setAccess(player, access, allowed);
+                updateAudience(player, access, excluded);
+            }
+        }
+
+        private void updateAudience(UUID player, Access access, Set<UUID> excluded) {
+            if (!access.receive()) return;
+            var audience = audiences.getOrDefault(player, Audience.DEFAULT);
+            if (audience.excluded().equals(excluded)) return;
+            audiences.put(player, new Audience(excluded, audience.revision() + 1));
+            if (policy.format().medium() == Medium.VIDEO) {
+                members.forEach((sender, grant) -> {
+                    if (grant.publish() && excluded.contains(sender) && !audience.excluded().contains(sender))
+                        revokeVideoSource(player, sender, access);
+                });
+            }
+        }
+
+        private Set<VideoInput> videoInputs(UUID player) {
+            return videoLimits.getOrDefault(player, EVERY_VIDEO_INPUT);
+        }
+
+        private boolean permitsVideoInput(UUID player, VideoInput input) {
+            var allowed = videoInputs(player);
+            return input == null ? allowed.equals(EVERY_VIDEO_INPUT) : allowed.contains(input);
+        }
+
         void setAccess(UUID player, Access access) {
+            setAccess(player, access, videoInputs(player));
+        }
+
+        private void setAccess(UUID player, Access access, Set<VideoInput> allowed) {
             var previous = members.getOrDefault(player, Access.NONE);
-            if (previous.equals(access)) return;
+            var oldInputs = previous.publish() ? videoInputs(player) : Set.<VideoInput>of();
+            var newInputs = access.publish() ? allowed : Set.<VideoInput>of();
+            if (previous.equals(access) && oldInputs.equals(newInputs)) return;
             if (!access.receive()) audiences.remove(player);
             if (access.equals(Access.NONE)) members.remove(player);
             else {
@@ -398,9 +447,18 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             var state = players.get(player);
             if (state != null && !access.publish() && id.equals(state.voiceRoom)) revokeExternalVoice(player);
             var endpoint = state == null ? null : state.endpoints.get(policy.format().medium());
-            if (endpoint != null) endpoint.grant(id, access, policy.format());
-            if (previous.publish() && !access.publish() && policy.format().medium() == Medium.VIDEO
-                    && channels.containsKey(id)) revokeVideoSource(player);
+            if (policy.format().medium() == Medium.VIDEO) {
+                if (!access.publish() || newInputs.equals(EVERY_VIDEO_INPUT)) videoLimits.remove(player);
+                else videoLimits.put(player, newInputs);
+                if (!newInputs.containsAll(oldInputs) && channels.containsKey(id)) revokeVideoSource(player);
+            }
+            if (endpoint != null) sendGrant(player, access, endpoint);
+        }
+
+        private void sendGrant(UUID player, Access access, Endpoint endpoint) {
+            if (policy.format().medium() == Medium.VIDEO)
+                endpoint.videoGrant(id, access, access.publish() ? videoInputs(player) : Set.of());
+            else endpoint.grant(id, access, policy.format());
         }
 
         void revokeVideoSource(UUID source) {
@@ -411,7 +469,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (!access.receive() || viewer.equals(source)) return;
             var state = players.get(viewer);
             var endpoint = state == null ? null : state.endpoints.get(Medium.VIDEO);
-            if (endpoint != null) endpoint.revokeVideoSource(id, source, access, policy.format());
+            if (endpoint != null) endpoint.revokeVideoSource(id, source,
+                    legacyVideoAccess(access, videoInputs(viewer)), policy.format());
         }
 
         @Override public Source source() {

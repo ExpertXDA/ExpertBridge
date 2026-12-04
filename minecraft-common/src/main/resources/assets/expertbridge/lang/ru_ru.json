@@ -110,6 +110,7 @@
   "expertbridge.media_capture_room": "Видеоканал: %s",
   "expertbridge.media_capture_quality": "%sp · до %s FPS",
   "expertbridge.media_capture_audio_off": "Только видео. Микрофон настраивается отдельно.",
+  "expertbridge.media_capture_source_blocked": "Сервер ограничил публикацию этого источника видео.",
   "expertbridge.media_capture_no_access": "Публикация видео в этом подключении недоступна.",
   "expertbridge.media_capture_failed": "Выбранный источник видео отключился или недоступен.",
   "expertbridge.media_source_game": "Экран Minecraft",

@@ -110,6 +110,7 @@
   "expertbridge.media_capture_room": "Video room: %s",
   "expertbridge.media_capture_quality": "%sp · up to %s FPS",
   "expertbridge.media_capture_audio_off": "Video only. Microphone is controlled separately.",
+  "expertbridge.media_capture_source_blocked": "The server has restricted this video source.",
   "expertbridge.media_capture_no_access": "Video publishing is unavailable for this connection.",
   "expertbridge.media_capture_failed": "The selected video source stopped or is unavailable.",
   "expertbridge.media_source_game": "Minecraft view",

@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.Multimedia.VideoInput;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.GDI32;
@@ -48,6 +49,8 @@ record WindowsVideoWindow(HWND window, int processId, String title) implements V
         }, null);
         return windows;
     }
+
+    @Override public VideoInput input() { return VideoInput.SCREEN; }
 
     @Override public Component label() { return ClientBridge.text("media_source_window", title); }
 

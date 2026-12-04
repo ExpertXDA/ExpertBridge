@@ -8,6 +8,9 @@ import java.util.function.Consumer;
 /** Live media managed by a server plugin. Published payloads are defensive copies. */
 public interface Multimedia {
     enum Medium { AUDIO, VIDEO }
+
+    /** Declared by the client. A server cannot inspect the client's capture device. */
+    enum VideoInput { CAMERA, SCREEN, OTHER }
     enum Routing { DIRECT, SPATIAL, BROADCAST }
     enum Provider { NATIVE, SIMPLE_VOICE_CHAT, PLASMO_VOICE }
     enum Category { SPEECH, MUSIC, EFFECT, PRESENTATION }
@@ -88,6 +91,12 @@ public interface Multimedia {
             if (!excludedPublishers.isEmpty()) throw new UnsupportedOperationException("Publisher exclusion unavailable");
             access(player, access);
         }
+        /** Atomically sets video permissions and the viewer's exclusions. */
+        default void videoAccess(UUID player, Access access, Set<VideoInput> allowedInputs, Set<UUID> excludedPublishers) {
+            access(player, new Access(access.publish() && Set.copyOf(allowedInputs).equals(Set.of(VideoInput.values())),
+                    access.receive()), excludedPublishers);
+        }
+
         Source source();
 
         /**

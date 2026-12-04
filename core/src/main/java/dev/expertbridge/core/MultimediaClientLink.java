@@ -4,6 +4,7 @@ import dev.expertbridge.api.Multimedia.Access;
 import dev.expertbridge.api.Multimedia.Category;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Frame;
+import dev.expertbridge.api.Multimedia.VideoInput;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -24,9 +25,11 @@ import javax.net.ssl.SSLSocket;
 public final class MultimediaClientLink implements AutoCloseable {
     public record Output(UUID channel, UUID source, Category category, float gain, Coordinates position, Frame frame) { }
     public record Coordinates(double x, double y, double z) { }
-    private record Grant(Access access, long generation) { }
+    private record Grant(Access access, long generation, long[] videoGenerations) {
+        long videoGeneration(VideoInput input) { return videoGenerations[input.ordinal()]; }
+    }
     private record RawMicConsent(UUID channel) { }
-    private record Publish(UUID channel, long generation, RawMicConsent consent, Frame frame) { }
+    private record Publish(UUID channel, long generation, RawMicConsent consent, Frame frame, VideoInput input) { }
     private record Controls(boolean muted, boolean deafened) { }
 
     private final MultimediaControl.Endpoint offer;
@@ -42,6 +45,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile RawMicConsent rawMicConsent;
     private volatile SSLSocket socket;
     private volatile boolean connected;
+    private volatile boolean typedVideo;
     private long nextGrant;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
@@ -78,6 +82,15 @@ public final class MultimediaClientLink implements AutoCloseable {
         var grant = grants.get(channel);
         return connected() && grant != null && grant.generation() == generation && grant.access().publish();
     }
+    public long videoGrantGeneration(UUID channel, VideoInput input) {
+        var grant = grants.get(channel);
+        return grant == null ? 0 : grant.videoGeneration(input);
+    }
+
+    public boolean canPublishVideo(UUID channel, long generation, VideoInput input) {
+        return connected() && generation != 0 && generation == videoGrantGeneration(channel, input);
+    }
+
     public java.util.Set<UUID> channels() { return java.util.Set.copyOf(grants.keySet()); }
 
     public void start() {
@@ -91,8 +104,16 @@ public final class MultimediaClientLink implements AutoCloseable {
     public boolean publish(UUID channel, long generation, Frame frame, boolean shareWithPlugin) {
         if (frame.format().medium() != offer.medium() || !canPublish(channel, generation)) return false;
         var consent = rawMicConsent;
-        var publication = new Publish(channel, generation,
-                shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame);
+        return enqueue(new Publish(channel, generation,
+                shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame, null));
+    }
+
+    public boolean publishVideo(UUID channel, long generation, Frame frame, VideoInput input) {
+        return offer.medium() == Format.JPEG.medium() && frame.format() == Format.JPEG
+                && canPublishVideo(channel, generation, input) && enqueue(new Publish(channel, generation, null, frame, input));
+    }
+
+    private boolean enqueue(Publish publication) {
         if (outbound.offerLast(publication)) return true;
         outbound.pollFirst();
         return outbound.offerLast(publication);
@@ -111,13 +132,21 @@ public final class MultimediaClientLink implements AutoCloseable {
         return current != null && current.channel().equals(channel);
     }
 
-    private synchronized void applyGrant(UUID channel, Access access) throws IOException {
+    private synchronized void applyGrant(UUID channel, Access access, int videoInputs) throws IOException {
         if (!access.publish() && sharesMicrophone(channel)) rawMicConsent = null;
         if (access.equals(Access.NONE)) grants.remove(channel);
         else {
             if (grants.size() >= 128 && !grants.containsKey(channel)) throw new IOException("Media grant limit");
             var previous = grants.get(channel);
-            if (previous == null || !previous.access().equals(access)) grants.put(channel, new Grant(access, ++nextGrant));
+            long generation = previous != null && previous.access().equals(access) ? previous.generation() : ++nextGrant;
+            var inputs = VideoInput.values();
+            var videoGenerations = new long[inputs.length];
+            for (var input : inputs) {
+                if ((videoInputs & 1 << input.ordinal()) == 0) continue;
+                long prior = previous == null ? 0 : previous.videoGeneration(input);
+                videoGenerations[input.ordinal()] = prior != 0 ? prior : ++nextGrant;
+            }
+            grants.put(channel, new Grant(access, generation, videoGenerations));
         }
     }
 
@@ -130,14 +159,17 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.setEnabledProtocols(new String[] { "TLSv1.3" });
                 if (offer.medium() == Format.JPEG.medium() && revokedVideoSource != null) {
                     var parameters = connection.getSSLParameters();
-                    parameters.setApplicationProtocols(new String[] { MultimediaData.VIDEO_REVOKE_PROTOCOL });
+                    parameters.setApplicationProtocols(new String[] {
+                            MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                     connection.setSSLParameters(parameters);
                 }
                 connection.setTcpNoDelay(true);
                 connection.connect(new InetSocketAddress(host, offer.port()), 4_000);
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
-                boolean scopedVideoRevocation = MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(connection.getApplicationProtocol());
+                String protocol = connection.getApplicationProtocol();
+                typedVideo = MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
+                boolean scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
                 var in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
                 out.writeInt(MultimediaData.MAGIC);
@@ -153,7 +185,11 @@ public final class MultimediaClientLink implements AutoCloseable {
                             UUID channel = MultimediaData.readId(in);
                             var access = new Access(in.readBoolean(), in.readBoolean());
                             MultimediaData.readFormat(in, offer.medium());
-                            applyGrant(channel, access);
+                            int inputs = typedVideo ? in.readUnsignedByte()
+                                    : offer.medium() == Format.JPEG.medium() && access.publish() ? MultimediaData.ALL_VIDEO_INPUTS : 0;
+                            if ((inputs & ~MultimediaData.ALL_VIDEO_INPUTS) != 0 || typedVideo && (inputs != 0) != access.publish())
+                                throw new IOException("Invalid video input grant");
+                            applyGrant(channel, access, inputs);
                         }
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
@@ -203,10 +239,12 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.writeBoolean(current.deafened());
                     sent = current;
                 }
-                if (publish != null && canPublish(publish.channel(), publish.generation())) {
+                if (publish != null && (publish.input() == null ? canPublish(publish.channel(), publish.generation())
+                        : canPublishVideo(publish.channel(), publish.generation(), publish.input()))) {
                     out.writeByte(MultimediaData.PUBLISH);
                     MultimediaData.writeId(out, publish.channel());
                     out.writeBoolean(publish.consent() != null && publish.consent() == rawMicConsent);
+                    if (typedVideo) out.writeByte(publish.input() == null ? 0 : publish.input().ordinal() + 1);
                     MultimediaData.writeFrame(out, publish.frame());
                 } else {
                     out.writeByte(MultimediaData.KEEPALIVE);

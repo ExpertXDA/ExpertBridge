@@ -103,6 +103,31 @@ class ExternalVoiceConsentTest {
         }
     }
 
+    @Test void restrictedVideoKindsAreDeniedBeforeDistribution() {
+        var publisher = UUID.randomUUID();
+        var viewer = UUID.randomUUID();
+        var sender = new Endpoint(Provider.NATIVE);
+        var receiver = new Endpoint(Provider.NATIVE);
+        try (var router = new MultimediaRouter(unused -> {}, error -> fail(error))) {
+            var room = router.owner("VideoDemo").open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+            router.connect(publisher, Medium.VIDEO, sender);
+            router.connect(viewer, Medium.VIDEO, receiver);
+            room.access(publisher, Access.BOTH);
+            room.access(viewer, Access.BOTH);
+            var frame = new Frame(Format.JPEG, 1, new byte[] {1});
+            assertTrue(router.publishVideo(publisher, sender, room.id(), frame, false, VideoInput.CAMERA));
+            var queued = receiver.received.getLast();
+            room.videoAccess(publisher, Access.BOTH, Set.of(VideoInput.SCREEN), Set.of());
+            assertFalse(router.canDeliver(viewer, receiver, queued));
+            var next = new Frame(Format.JPEG, 2, new byte[] {1});
+            assertFalse(router.publishPlayer(publisher, sender, room.id(), next, false));
+            assertFalse(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.CAMERA));
+            assertFalse(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.OTHER));
+            assertTrue(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.SCREEN));
+            assertEquals(2, receiver.received.size());
+        }
+    }
+
     private static Frame frame(long sequence) {
         return new Frame(Format.PCM_16K_MONO, sequence, new byte[640]);
     }
