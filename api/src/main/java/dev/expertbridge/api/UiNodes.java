@@ -81,6 +81,11 @@ public final class UiNodes {
             return this;
         }
 
+        public Builder liveVideo(UiLiveVideo video) {
+            control = Objects.requireNonNull(video);
+            return this;
+        }
+
         public Builder attachment(AttachmentInput input) {
             control = Objects.requireNonNull(input);
             return this;

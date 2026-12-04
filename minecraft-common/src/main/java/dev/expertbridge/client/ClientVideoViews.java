@@ -1,6 +1,7 @@
 package dev.expertbridge.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import dev.expertbridge.api.UiLiveVideo;
 import dev.expertbridge.core.MultimediaClientLink;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -19,17 +20,20 @@ import net.minecraft.resources.Identifier;
 /** Keeps one recent frame per visible source. Decoding runs off-thread, textures live on the render thread. */
 final class ClientVideoViews {
     private static final int MAX_VIEWS = 4;
+    private static final int MAX_REQUESTS = 8;
+    private static final long REQUEST_TIMEOUT = 350_000_000L;
     private static final long VIEW_TIMEOUT = 2_000_000_000L;
     private final Object inbox = new Object();
     private final LinkedHashMap<Key, Pending> pending = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Picture> ready = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Long> admitted = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Tile> tiles = new LinkedHashMap<>();
+    private final LinkedHashMap<UiLiveVideo, Long> requests = new LinkedHashMap<>();
     private boolean viewing;
     private boolean decoding;
     private long generation;
-    private boolean screen;
-    private Key overlay;
+    private volatile boolean screen;
+    private volatile Key overlay;
 
     record Key(MultimediaClientLink link, UUID channel, UUID source, long grant) { }
 
@@ -42,9 +46,9 @@ final class ClientVideoViews {
     void offer(MultimediaClientLink link, MultimediaClientLink.Output output) {
         var key = new Key(link, output.channel(), output.source(), link.grantGeneration(output.channel()));
         synchronized (inbox) {
-            if (!viewing || !current(key, link)) return;
-            if (!admitted.containsKey(key) && admitted.size() >= MAX_VIEWS) return;
             long now = System.nanoTime();
+            if (!wanted(key, now) || !current(key, link)) return;
+            if (!admitted.containsKey(key) && admitted.size() >= MAX_VIEWS) return;
             admitted.put(key, now);
             pending.put(key, new Pending(output.frame().payload(), now, generation));
             if (!decoding) {
@@ -100,18 +104,31 @@ final class ClientVideoViews {
             if (!current(tile.key(), link) || now - tile.received() >= VIEW_TIMEOUT) release(client, tile.key());
         }
         List<Picture> decoded;
+        List<Key> obsolete;
         synchronized (inbox) {
-            admitted.entrySet().removeIf(entry -> !current(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
+            requests.values().removeIf(last -> now - last >= REQUEST_TIMEOUT);
+            admitted.entrySet().removeIf(entry -> !wanted(entry.getKey(), now)
+                    || !current(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
+            obsolete = tiles.keySet().stream().filter(key -> !admitted.containsKey(key)).toList();
             pending.keySet().retainAll(admitted.keySet());
             ready.keySet().retainAll(admitted.keySet());
             decoded = new ArrayList<>(ready.values());
             ready.clear();
         }
+        for (var key : obsolete) release(client, key);
         for (var picture : decoded) if (now - picture.received() < VIEW_TIMEOUT && current(picture.key(), link)) upload(client, picture);
-        if (overlay != null && !tiles.containsKey(overlay)) {
-            overlay = null;
-            viewing(screen);
-        }
+        if (overlay != null && !tiles.containsKey(overlay)) overlay = null;
+        refreshViewing();
+    }
+
+    private boolean wanted(Key key, long now) {
+        if (screen || key.equals(overlay)) return true;
+        return requests.entrySet().stream().anyMatch(entry ->
+                now - entry.getValue() < REQUEST_TIMEOUT && matches(entry.getKey(), key));
+    }
+
+    private static boolean matches(UiLiveVideo video, Key key) {
+        return video.channel().equals(key.channel()) && (video.source() == null || video.source().equals(key.source()));
     }
 
     private static boolean current(Key key, MultimediaClientLink link) {
@@ -144,14 +161,14 @@ final class ClientVideoViews {
 
     void screen(boolean open) {
         screen = open;
-        viewing(screen || overlay != null);
+        refreshViewing();
     }
 
     boolean hasOverlay() { return overlay != null; }
 
     void toggleOverlay(Key wanted) {
         overlay = overlay == null && tiles.containsKey(wanted) ? wanted : null;
-        viewing(screen || overlay != null);
+        refreshViewing();
     }
 
     void renderOverlay(GuiGraphics graphics) {
@@ -163,6 +180,30 @@ final class ClientVideoViews {
         int y = Math.max(8, graphics.guiHeight() - 55 - height);
         graphics.fill(x - 2, y - 2, x + width + 2, y + height + 2, 0xee101827);
         draw(graphics, tile, x, y, width, height);
+    }
+
+    void renderEmbedded(GuiGraphics graphics, UiLiveVideo view, String fallback, boolean visible,
+                        int x, int y, int width, int height, int background, int textColor) {
+        graphics.fill(x, y, x + width, y + height, background);
+        var link = ClientMultimedia.video();
+        if (visible && link != null && link.canReceive(view.channel(), link.grantGeneration(view.channel()))
+                && !ClientMultimediaVideo.sharing()) {
+            synchronized (inbox) {
+                if (requests.containsKey(view) || requests.size() < MAX_REQUESTS) {
+                    requests.put(view, System.nanoTime());
+                    viewing(true);
+                }
+            }
+            for (var tile : tiles.values()) {
+                if (matches(view, tile.key()) && current(tile.key(), link)) {
+                    draw(graphics, tile, x, y, width, height);
+                    return;
+                }
+            }
+        }
+        var font = Minecraft.getInstance().font;
+        graphics.drawString(font, font.plainSubstrByWidth(fallback, Math.max(0, width - 8)),
+                x + 4, y + Math.max(0, (height - font.lineHeight) / 2), textColor);
     }
 
     static void draw(GuiGraphics graphics, Tile tile, int x, int y, int width, int height) {
@@ -177,7 +218,16 @@ final class ClientVideoViews {
     void reset() {
         screen = false;
         overlay = null;
-        viewing(false);
+        synchronized (inbox) {
+            requests.clear();
+            viewing(false);
+        }
+    }
+
+    private void refreshViewing() {
+        synchronized (inbox) {
+            viewing(screen || overlay != null || !requests.isEmpty());
+        }
     }
 
     private void viewing(boolean value) {

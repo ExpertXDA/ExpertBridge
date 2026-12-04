@@ -254,6 +254,15 @@ public final class UiWire {
             int formats = 0;
             for (var format : input.formats()) formats |= 1 << format.ordinal();
             out.writeByte(formats);
+        } else if (node.control() instanceof UiLiveVideo video) {
+            out.writeByte(40);
+            out.writeLong(video.channel().getMostSignificantBits());
+            out.writeLong(video.channel().getLeastSignificantBits());
+            out.writeBoolean(video.source() != null);
+            if (video.source() != null) {
+                out.writeLong(video.source().getMostSignificantBits());
+                out.writeLong(video.source().getLeastSignificantBits());
+            }
         } else if (node.control() instanceof MediaView view) {
             out.writeByte(36);
             media(out, view);
@@ -411,6 +420,8 @@ public final class UiWire {
                     case 37 -> attachment(in);
                     case 38 -> itemGrid(in);
                     case 39 -> windowEffects(in);
+                    case 40 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
+                            bool(in) ? new UUID(in.readLong(), in.readLong()) : null);
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();

@@ -4,5 +4,22 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class UiWireTest {
+    @Test
+    void liveVideoUsesSchema34WithoutChangingSchema33Controls() {
+        var view = new UiLiveVideo(UUID.randomUUID(), UUID.randomUUID());
+        var node = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).size(72, 40)
+                .text("Waiting for video").liveVideo(view).build();
+        var template = new ActionId("demo:live_video");
+        for (var surface : List.of(UiDocument.Surface.WINDOW, UiDocument.Surface.HUD)) {
+            var doc = new UiDocument(template, 34, node, surface);
+            var expected = new UiWire.Snapshot(UUID.randomUUID(), 42, 1, doc);
+            assertEquals(expected, UiWire.decode(UiWire.encode(expected)));
+            assertThrows(IllegalArgumentException.class, () -> UiWire.encode(expected, 33));
+            assertFalse(UiSupport.components(surface, 33).contains(UiDocument.Kind.LIVE_VIDEO));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new UiDocument(template, 33, node));
+        assertThrows(IllegalArgumentException.class, () ->
+                UiSupport.validate(new UiDocument(template, 34, node, UiDocument.Surface.PLAYER_INVENTORY)));
+    }
  @Test void snapshotRoundTripAndEveryTruncation(){var doc=new UiDocument(new ActionId("demo:window"),UiDocument.SCHEMA,UiDocument.Node.leaf("label",UiDocument.Kind.TEXT,new UiDocument.Bounds(2,4,90,20),"Привет / Hello"));var snapshot=new UiWire.Snapshot(UUID.randomUUID(),42,1,doc);byte[] bytes=UiWire.encode(snapshot);assertEquals(snapshot,UiWire.decode(bytes));for(int i=0;i<bytes.length;i++){byte[] cut=Arrays.copyOf(bytes,i);assertThrows(IllegalArgumentException.class,()->UiWire.decode(cut));}assertThrows(IllegalArgumentException.class,()->UiWire.decode(Arrays.copyOf(bytes,bytes.length+1)));assertThrows(IllegalArgumentException.class,()->UiWire.decode(new byte[UiWire.MAX_BYTES+1]));}
 }

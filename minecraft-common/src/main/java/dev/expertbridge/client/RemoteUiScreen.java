@@ -1172,6 +1172,7 @@ public final class RemoteUiScreen extends Screen {
                 labels.add(new Placed(node, x, y, w, h, visible));
             } else if (node.kind() == UiDocument.Kind.TEXT
                     || node.kind() == UiDocument.Kind.PROGRESS
+                    || node.kind() == UiDocument.Kind.LIVE_VIDEO
                     || node.kind() == UiDocument.Kind.ICON
                     || node.kind() == UiDocument.Kind.PREVIEW_EDITOR
                     || node.kind() == UiDocument.Kind.MESH
@@ -1817,6 +1818,9 @@ public final class RemoteUiScreen extends Screen {
                         p.x + (int) (p.width * Double.parseDouble(p.node.text())),
                         p.y + p.height,
                         theme.interactive());
+            } else if (p.node.control() instanceof UiLiveVideo video) {
+                ClientMultimediaVideo.VIEWS.renderEmbedded(g, video, p.node.text(),
+                        enabled.contains(p.node.key()), p.x, p.y, p.width, p.height, theme.background(), theme.muted());
             } else if (p.node.control() instanceof UiItemGrid itemGrid) {
                 var stacks = itemGrids.getOrDefault(p.node.key(), List.of());
                 for (int i = 0; i < stacks.size(); i++) {

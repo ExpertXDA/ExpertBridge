@@ -41,6 +41,7 @@ public final class UiSupport {
                             UiDocument.Kind.LOCAL_DRAFT,
                             UiDocument.Kind.MEASURED_LIST,
                             UiDocument.Kind.MEDIA_VIEW,
+                            UiDocument.Kind.LIVE_VIDEO,
                             UiDocument.Kind.ATTACHMENT_INPUT,
                             UiDocument.Kind.ITEM_GRID,
                             UiDocument.Kind.DROPDOWN,
@@ -56,7 +57,8 @@ public final class UiSupport {
                             UiDocument.Kind.COLUMN,
                             UiDocument.Kind.TEXT,
                             UiDocument.Kind.PROGRESS,
-                            UiDocument.Kind.ICON);
+                            UiDocument.Kind.ICON,
+                            UiDocument.Kind.LIVE_VIDEO);
             case PLAYER_INVENTORY ->
                     Set.of(
                             UiDocument.Kind.PANEL,
@@ -84,7 +86,7 @@ public final class UiSupport {
                 previews = 0,
                 portraits = 0,
                 meshFaces = 0;
-        int media = 0, inlineMedia = 0, attachments = 0, displayedItems = 0;
+        int media = 0, liveVideos = 0, inlineMedia = 0, attachments = 0, displayedItems = 0;
         long mediaPixels = 0;
         var index = document.index();
         if (document.root().control() instanceof UiStyledWindow styled) {
@@ -119,6 +121,8 @@ public final class UiSupport {
             if (node.control() instanceof MediaView view
                     && (++media > 4 || (mediaPixels += (long) view.content().width() * view.content().height()) > 8 * 1024 * 1024))
                 throw new IllegalArgumentException("Window media budget");
+            if (node.control() instanceof UiLiveVideo && ++liveVideos > 4)
+                throw new IllegalArgumentException("Live video document budget");
             if (node.control() instanceof AttachmentInput && ++attachments > 2)
                 throw new IllegalArgumentException("Window attachment slot budget");
             if(node.control() instanceof UiLocalFolder && !(document.root().control() instanceof UiStyledWindow))throw new IllegalArgumentException("Local folder requires styled root");
