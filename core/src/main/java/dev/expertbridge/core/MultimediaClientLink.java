@@ -12,7 +12,9 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -48,6 +50,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile boolean connected;
     private volatile boolean typedVideo;
     private volatile List<MultimediaData.Screen> blockScreens = List.of();
+    private volatile Map<UUID, Map<String, MultimediaData.MeshView>> meshScreens = Map.of();
     private volatile long videoWriteStarted;
     private long nextGrant;
 
@@ -67,6 +70,11 @@ public final class MultimediaClientLink implements AutoCloseable {
 
     public boolean connected() { return connected && !closed.get(); }
     public List<MultimediaData.Screen> blockScreens() { return blockScreens; }
+    public MultimediaData.MeshView meshScreen(UUID instance, String node) {
+        var nodes = meshScreens.get(instance);
+        return nodes == null ? null : nodes.get(node);
+    }
+
     public Access access(UUID channel) {
         var grant = grants.get(channel);
         return grant == null ? Access.NONE : grant.access();
@@ -170,7 +178,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 if (offer.medium() == Format.JPEG.medium() && revokedVideoSource != null) {
                     var parameters = connection.getSSLParameters();
                     parameters.setApplicationProtocols(new String[] {
-                            MultimediaData.BLOCK_SCREEN_PROTOCOL,
+                            MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
                             MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                     connection.setSSLParameters(parameters);
                 }
@@ -181,7 +189,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
                 String protocol = connection.getApplicationProtocol();
-                boolean supportsBlockScreens = MultimediaData.BLOCK_SCREEN_PROTOCOL.equals(protocol);
+                boolean supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
+                boolean supportsMeshScreens = MultimediaData.MESH_SCREEN_PROTOCOL.equals(protocol);
                 typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
                 boolean scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
@@ -217,6 +226,16 @@ public final class MultimediaClientLink implements AutoCloseable {
                             if (!supportsBlockScreens) throw new IOException("Unexpected block screens");
                             blockScreens = MultimediaData.readScreens(in);
                         }
+                        case MultimediaData.MESH_SCREENS -> {
+                            if (!supportsMeshScreens) throw new IOException("Unexpected mesh screens");
+                            var indexed = new HashMap<UUID, Map<String, MultimediaData.MeshView>>();
+                            for (var screen : MultimediaData.readMeshScreens(in)) {
+                                var target = screen.target();
+                                indexed.computeIfAbsent(target.instance(), ignored -> new HashMap<>())
+                                        .putIfAbsent(target.node(), screen);
+                            }
+                            meshScreens = indexed;
+                        }
                         default -> throw new IOException("Unexpected server media message");
                     }
                 }
@@ -226,6 +245,7 @@ public final class MultimediaClientLink implements AutoCloseable {
             close();
             grants.clear();
             blockScreens = List.of();
+            meshScreens = Map.of();
             ended.run();
         }
     }

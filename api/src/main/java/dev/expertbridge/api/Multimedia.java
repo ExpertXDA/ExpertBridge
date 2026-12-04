@@ -58,6 +58,14 @@ public interface Multimedia {
         }
     }
 
+    /** A model node of an existing authored Visuals instance, rendered with its mesh UVs. */
+    record MeshScreen(UUID instance, String node) {
+        public MeshScreen {
+            Objects.requireNonNull(instance);
+            Visuals.key(node);
+        }
+    }
+
     enum Format {
         PCM_16K_MONO(Medium.AUDIO, 640),
         JPEG(Medium.VIDEO, 192 * 1024);
@@ -148,6 +156,15 @@ public interface Multimedia {
          */
         default Screen screen(BlockScreen placement, UUID source) {
             throw new UnsupportedOperationException("Block screens unavailable on this adapter");
+        }
+
+        /**
+         * Replaces the authored texture on one rendered mesh node while video is available.
+         * A null source selects the first visible publisher. Presentation does not change grants.
+         * Closing the returned handle or its channel restores the authored texture.
+         */
+        default Screen meshScreen(MeshScreen target, UUID source) {
+            throw new UnsupportedOperationException("Mesh screens unavailable on this adapter");
         }
 
         /**

@@ -7,12 +7,16 @@ import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiLiveVideo;
 import dev.expertbridge.api.UiNodes;
 import dev.expertbridge.api.Uis;
+import dev.expertbridge.api.VisualMesh;
+import dev.expertbridge.api.Visuals;
 import dev.expertbridge.api.Multimedia.*;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.bukkit.Bukkit;
@@ -28,17 +32,25 @@ import org.bukkit.scheduler.BukkitTask;
 final class MultimediaExample implements CommandExecutor, AutoCloseable {
     private final VisualExamplesPlugin plugin;
     private static final ActionId MEDIA_HUD = new ActionId("expertbridgeexamples:video");
+    private static final ActionId VIDEO_MESH = new ActionId("expertbridgeexamples:video_panel_mesh");
+    private static final ActionId VIDEO_ASSET = new ActionId("expertbridgeexamples:video_panel");
+    private static final String PANEL = "panel";
     private final Multimedia media;
+    private final Visuals visuals;
     private final Uis uis;
     private Uis.Owner huds;
     private Owner owner;
     private BukkitTask expiration;
     private Thread worker;
+    private UUID panelInstance;
+    private List<UUID> panelViewers = List.of();
+    private Screen panelVideo;
 
     MultimediaExample(VisualExamplesPlugin plugin, ExpertBridgeApi bridge) {
         this.plugin = plugin;
         this.media = bridge.multimedia();
         this.uis = bridge.uis();
+        this.visuals = bridge.visuals();
         Objects.requireNonNull(plugin.getCommand("bridgemedia")).setExecutor(this);
     }
 
@@ -48,11 +60,18 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             sender.sendMessage("Multimedia example stopped.");
             return true;
         }
+        if (arguments.length == 1 && arguments[0].equals("mesh-off") && panelVideo != null) {
+            panelVideo.close();
+            panelVideo = null;
+            sender.sendMessage("The mesh uses its original texture.");
+            return true;
+        }
         if (arguments.length < 2) return false;
         Player viewer = Bukkit.getPlayerExact(arguments[1]);
         Player publisher = arguments.length == 3 ? Bukkit.getPlayerExact(arguments[2]) : null;
         String example = arguments[0];
         boolean blockScreen = example.equals("screen");
+        boolean meshScreen = example.equals("mesh");
         if (viewer == null) {
             sender.sendMessage("The target player must be online.");
             return true;
@@ -61,9 +80,14 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             sender.sendMessage("Select distinct online players for a room.");
             return true;
         }
-        if (!example.equals("room") && arguments.length != 2 && !(blockScreen && arguments.length == 4)) return false;
-        if (!java.util.Set.of("room", "tone", "spatial", "clip", "hud", "screen").contains(example)) return false;
-        boolean video = blockScreen || example.equals("clip") || example.equals("hud");
+        if (meshScreen && arguments.length == 3 && (publisher == null || publisher.equals(viewer))) {
+            sender.sendMessage("The optional observer must be another online player.");
+            return true;
+        }
+        if (!example.equals("room") && arguments.length != 2
+                && !(blockScreen && arguments.length == 4) && !(meshScreen && arguments.length == 3)) return false;
+        if (!java.util.Set.of("room", "tone", "spatial", "clip", "hud", "screen", "mesh").contains(example)) return false;
+        boolean video = blockScreen || meshScreen || example.equals("clip") || example.equals("hud");
         var capabilities = media.capabilities(viewer.getUniqueId());
         if (video ? !capabilities.video() : capabilities.availableAudio().isEmpty()) {
             sender.sendMessage("The target has no compatible media provider.");
@@ -100,6 +124,11 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
         room.access(viewer.getUniqueId(), new Access(false, true));
         Source source = room.source();
         if (placement != null) room.screen(placement, source.id());
+        if (meshScreen && !showMesh(viewer, publisher, room, source)) {
+            close();
+            sender.sendMessage("Could not place the authored video mesh.");
+            return true;
+        }
         if (example.equals("hud") && !showHud(viewer, room, source)) {
             close();
             sender.sendMessage("The target does not support live video in its HUD.");
@@ -109,11 +138,52 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             var origin = viewer.getLocation().add(3, 0, 0);
             source.position(new Position(viewer.getWorld().getKey().toString(), origin.getX(), origin.getY(), origin.getZ()));
         }
-        expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * (blockScreen ? 15 : 8));
-        worker = Thread.startVirtualThread(() -> generate(source, video, blockScreen));
+        boolean worldVideo = blockScreen || meshScreen;
+        expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * (worldVideo ? 15 : 8));
+        worker = Thread.startVirtualThread(() -> generate(source, video, worldVideo));
         sender.sendMessage(example.equals("clip")
                 ? "Media example started. Open Audio and video on the target client to view the clip."
                 : "Media example started.");
+        return true;
+    }
+
+    private boolean showMesh(Player viewer, Player observer, Channel room, Source source) {
+        UUID instanceId = UUID.randomUUID();
+        try {
+            var fallback = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+            for (int x = 0; x < 2; x++)
+                for (int y = 0; y < 2; y++) fallback.setRGB(x, y, 0xffffc030);
+            var bytes = new ByteArrayOutputStream();
+            if (!ImageIO.write(fallback, "PNG", bytes)) return false;
+            var surface = new VisualMesh.Part(PANEL, List.of(
+                    new VisualMesh.Vertex(-1.3f, -.7f, 0, 0, 1),
+                    new VisualMesh.Vertex(1.3f, -.7f, 0, 1, 1),
+                    new VisualMesh.Vertex(1.1f, .7f, 0, 1, 0),
+                    new VisualMesh.Vertex(-1.1f, .7f, 0, 0, 0)),
+                    List.of(new VisualMesh.Triangle(0, 1, 2), new VisualMesh.Triangle(0, 2, 3)));
+            if (!visuals.registerMesh(new VisualMesh.Asset(VIDEO_MESH, List.of(surface),
+                    new VisualMesh.Png(2, 2, bytes.toByteArray())))) return false;
+        } catch (IOException invalid) {
+            return false;
+        }
+        panelInstance = instanceId;
+        panelViewers = observer == null ? List.of(viewer.getUniqueId()) : List.of(viewer.getUniqueId(), observer.getUniqueId());
+        var model = new Visuals.Model(VIDEO_MESH.value(), 1, Visuals.Vec.ZERO, PANEL);
+        visuals.register(new Visuals.Asset(VIDEO_ASSET, List.of(new Visuals.Part(PANEL, "", Visuals.Bone.INHERIT,
+                Visuals.Kind.MODEL, Visuals.Transform.IDENTITY, List.of(model), 1, Visuals.View.ALWAYS, 0, 0))));
+        var eye = viewer.getEyeLocation();
+        var position = eye.clone().add(eye.getDirection().multiply(4));
+        double halfYaw = Math.toRadians(-eye.getYaw()) / 2;
+        var rotate = new Visuals.Rotation(0, (float) Math.sin(halfYaw), 0, (float) Math.cos(halfYaw));
+        var origin = new Visuals.Vec(position.getX(), position.getY(), position.getZ());
+        var anchor = Visuals.Attachment.world(viewer.getWorld().getKey().toString(), origin);
+        var transform = new Visuals.Transform(Visuals.Vec.ZERO, rotate, Visuals.Vec.ONE);
+        var panel = new Visuals.Instance(instanceId, 1, VIDEO_ASSET, anchor, transform, List.of());
+        for (var player : panelViewers) {
+            if (!visuals.put(player, panel)) return false;
+            visuals.material(player, new Visuals.Material(instanceId, PANEL, Visuals.Lighting.EMISSIVE, 1));
+        }
+        panelVideo = room.meshScreen(new MeshScreen(instanceId, PANEL), source.id());
         return true;
     }
 
@@ -226,6 +296,14 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
         if (worker != null) worker.interrupt();
         if (huds != null) huds.close();
         if (owner != null) owner.close();
+        if (panelInstance != null) {
+            for (var viewer : panelViewers) visuals.remove(viewer, panelInstance);
+            visuals.unregister(VIDEO_ASSET);
+            visuals.unregisterMesh(VIDEO_MESH);
+        }
+        panelVideo = null;
+        panelInstance = null;
+        panelViewers = List.of();
         huds = null;
         expiration = null;
         worker = null;

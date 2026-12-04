@@ -526,12 +526,12 @@ public final class ClientVisuals {
                                 var socket = attachment(new Attachment(Target.ENTITY, parent.dimension(), parent.entity(),
                                         null, "", part.bone(), Vec.ZERO), 1);
                                 armCandidates.add(new ArmCandidate(key, arm, socket, pose, selected,
-                                        timedDraw(resolved,surface,material,tint),surface,material,tint));
+                                        timedDraw(resolved, surface, material, tint, instance.id(), part.key()), surface, material, tint));
                                 continue;
                             }
                         }
                     }
-                    show(key, selected, pose, surface, material, tint);
+                    show(key, selected, pose, surface, material, tint, instance.id(), part.key());
                 } else ribbons.draw(instance, part, state, pose, first, distance, dt, partial);
                 if (quality && VisualQuality.secondary(part.key())) secondaryNodes++;
             }
@@ -552,7 +552,7 @@ public final class ClientVisuals {
         // Decide after this frame's held replacements, including the independently floating book.
         for (var c : armCandidates) {
             if (FirstPersonArmMeshes.available(c.arm()) && FirstPersonArmMeshes.queue(c.arm(),c.socket(),c.pose(),c.draw())) continue;
-            show(c.key(),c.model(),c.pose(),c.surface(),c.material(),c.tint());
+            show(c.key(), c.model(), c.pose(), c.surface(), c.material(), c.tint(), c.draw().instance(), c.draw().node());
         }
         for (var key : List.copyOf(displays.keySet()))
             if (!used.contains(key)) {
@@ -920,18 +920,19 @@ public final class ClientVisuals {
     }
 
     private static void show(String key, Model model, VisualPose pose) {
-        show(key, model, pose, null, null, null);
+        show(key, model, pose, null, null, null, null, null);
     }
 
     private static NativeVisualMesh.Draw timedDraw(NativeVisualMesh.Draw mesh, VisualWire.SurfaceMotion surface,
-                                                  Material material, Tint tint) {
+                                                  Material material, Tint tint, UUID instance, String node) {
         double age = surface == null ? 0 : Math.max(0, System.nanoTime() / 1_000_000
                 - clockOffset - surface.startedMillis()) / 1000.0;
         return new NativeVisualMesh.Draw(mesh.part(), mesh.texture(), surface == null ? null : surface.surface(),
-                age, material, tint, mesh.translucent());
+                age, material, tint, mesh.translucent(), instance, node);
     }
 
-    private static void show(String key, Model model, VisualPose pose, VisualWire.SurfaceMotion surface, Material material, Tint tint) {
+    private static void show(String key, Model model, VisualPose pose, VisualWire.SurfaceMotion surface,
+                             Material material, Tint tint, UUID instance, String node) {
         if (displays.size() >= VisualBudgets.V9_PARTS && !displays.containsKey(key)) return;
         var resource =
                 model.item().length() > 128
@@ -974,7 +975,7 @@ public final class ClientVisuals {
         }
         if (display instanceof NativeVisualMesh.MeshDisplay custom) {
             custom.reanchored=reanchor;
-            custom.draw = timedDraw(mesh, surface, material, tint);
+            custom.draw = timedDraw(mesh, surface, material, tint, instance, node);
             NativeVisualMesh.bounds(custom, pose, VisualQuality.applies(resource.id()));
         }
         Identifier item = Identifier.parse(model.item());

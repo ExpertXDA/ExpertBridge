@@ -69,13 +69,52 @@ class MultimediaBlockScreenTest {
         }
     }
 
+    @Test
+    void meshBindingsUseTheSameReceiveGrantsAndHandleLifetime() throws IOException {
+        var node = new Multimedia.MeshScreen(UUID.randomUUID(), "panel");
+        assertThrows(IllegalArgumentException.class,
+                () -> new Multimedia.MeshScreen(node.instance(), "../panel"));
+        try (var router = new MultimediaRouter(ignored -> { }, error -> { throw error; });
+             var owner = router.owner("test")) {
+            UUID allowed = UUID.randomUUID(), withheld = UUID.randomUUID();
+            var receiver = new Viewer();
+            var denied = new Viewer();
+            router.connect(allowed, Multimedia.Medium.VIDEO, receiver);
+            router.connect(withheld, Multimedia.Medium.VIDEO, denied);
+            var channel = owner.open(new Multimedia.Policy(Multimedia.Format.JPEG,
+                    Multimedia.Routing.DIRECT, Multimedia.Category.PRESENTATION, 0, 1));
+            channel.access(allowed, new Multimedia.Access(false, true));
+            var source = channel.source();
+            try (var binding = channel.meshScreen(node, source.id())) {
+                var view = new MultimediaData.MeshView(channel.id(), binding.id(), source.id(), node);
+                assertEquals(List.of(view), receiver.meshes);
+                assertTrue(denied.meshes.isEmpty());
+                channel.access(allowed, Multimedia.Access.NONE);
+                assertTrue(receiver.meshes.isEmpty());
+                channel.access(allowed, new Multimedia.Access(false, true));
+                assertEquals(List.of(view), receiver.meshes);
+                var bytes = new ByteArrayOutputStream();
+                MultimediaData.writeMeshScreens(new DataOutputStream(bytes), List.of(view));
+                try (var input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                    assertEquals(MultimediaData.MESH_SCREENS, input.readUnsignedByte());
+                    assertEquals(List.of(view), MultimediaData.readMeshScreens(input));
+                    assertEquals(0, input.available());
+                }
+            }
+            assertTrue(receiver.meshes.isEmpty());
+        }
+    }
+
     private static final class Viewer implements MultimediaRouter.Endpoint {
         final List<List<MultimediaData.Screen>> snapshots = new ArrayList<>();
+        List<MultimediaData.MeshView> meshes = List.of();
 
         @Override public Multimedia.Provider provider() { return Multimedia.Provider.NATIVE; }
         @Override public void offer(MultimediaRouter.Delivery value) { }
         @Override public void grant(UUID channel, Multimedia.Access access, Multimedia.Format format) { }
         @Override public void blockScreens(List<MultimediaData.Screen> screens) { snapshots.add(screens); }
+
+        @Override public void meshScreens(List<MultimediaData.MeshView> screens) { meshes = screens; }
 
         List<MultimediaData.Screen> last() { return snapshots.getLast(); }
     }

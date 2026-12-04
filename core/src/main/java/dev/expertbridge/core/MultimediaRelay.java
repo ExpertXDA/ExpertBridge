@@ -61,7 +61,7 @@ public final class MultimediaRelay implements Closeable {
             if (medium == Medium.VIDEO) {
                 var parameters = listener.getSSLParameters();
                 parameters.setApplicationProtocols(new String[] {
-                        MultimediaData.BLOCK_SCREEN_PROTOCOL,
+                        MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
                         MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                 listener.setSSLParameters(parameters);
             }
@@ -188,7 +188,9 @@ public final class MultimediaRelay implements Closeable {
         final boolean scopedVideoRevocation;
         final boolean typedVideo;
         final boolean supportsBlockScreens;
+        final boolean supportsMeshScreens;
         List<MultimediaData.Screen> pendingScreens;
+        List<MultimediaData.MeshView> pendingMeshScreens;
         final Semaphore ready = new Semaphore(0, false);
         final AtomicBoolean signalled = new AtomicBoolean();
         final LinkedBlockingDeque<MultimediaRouter.Delivery> frames =
@@ -200,7 +202,8 @@ public final class MultimediaRelay implements Closeable {
             this.in = in;
             this.out = out;
             String protocol = socket.getApplicationProtocol();
-            supportsBlockScreens = MultimediaData.BLOCK_SCREEN_PROTOCOL.equals(protocol);
+            supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
+            supportsMeshScreens = MultimediaData.MESH_SCREEN_PROTOCOL.equals(protocol);
             typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
             scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
         }
@@ -249,6 +252,12 @@ public final class MultimediaRelay implements Closeable {
         @Override public void blockScreens(List<MultimediaData.Screen> screens) {
             if (!supportsBlockScreens) return;
             synchronized (grants) { pendingScreens = screens; }
+            signal();
+        }
+
+        @Override public void meshScreens(List<MultimediaData.MeshView> screens) {
+            if (!supportsMeshScreens) return;
+            synchronized (grants) { pendingMeshScreens = screens; }
             signal();
         }
 
@@ -326,6 +335,7 @@ public final class MultimediaRelay implements Closeable {
                     Map<UUID, Grant> pending;
                     List<VideoSource> revoked;
                     List<MultimediaData.Screen> screens;
+                    List<MultimediaData.MeshView> meshScreens;
                     synchronized (grants) {
                         pending = new LinkedHashMap<>(grants);
                         grants.clear();
@@ -333,6 +343,8 @@ public final class MultimediaRelay implements Closeable {
                         revokedSources.clear();
                         screens = pendingScreens;
                         pendingScreens = null;
+                        meshScreens = pendingMeshScreens;
+                        pendingMeshScreens = null;
                     }
                     for (var entry : pending.entrySet()) {
                         var grant = entry.getValue();
@@ -346,6 +358,7 @@ public final class MultimediaRelay implements Closeable {
                     }
                     for (var source : revoked) MultimediaData.writeVideoRevocation(out, source.channel(), source.source());
                     if (screens != null) MultimediaData.writeScreens(out, screens);
+                    if (meshScreens != null) MultimediaData.writeMeshScreens(out, meshScreens);
                     if (frame != null && !stopped.get() && router.canDeliver(player, this, frame))
                         MultimediaData.writeOutput(out, frame);
                     out.flush();

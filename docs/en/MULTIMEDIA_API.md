@@ -89,3 +89,16 @@ The development verification record identifies which loader, provider and media 
 On an isolated server, install the visual-examples plugin to try the compiled media SDK example. Use /bridgemedia clip <player> for a JPEG source, /bridgemedia tone <player> for direct audio, /bridgemedia spatial <player> for a source anchored three blocks from the listener, and /bridgemedia room <viewer> <publisher> for an explicitly granted video room and two-way voice. /bridgemedia stop closes the current example.
 
 UI schema 36 adds `UiVoiceParticipant(channel, player)`. A window can show the received speech activity and a local level slider for that player. The control requires a native audio receive grant for the channel. The gain applies to that player’s speech on the receiving client, across calls and proximity. It is saved locally. The control accepts no server action. Use **Player levels** in Bridge audio and video settings for recently heard players and the optional voice HUD.
+
+## Video on an authored mesh
+
+Place a Visuals instance with a model node backed by a registered `VisualMesh` asset. Bind the instance UUID and node key to a JPEG channel.
+
+```java
+var binding = channel.meshScreen(
+        new Multimedia.MeshScreen(instance.id(), "panel"), source.id());
+```
+
+The client samples video using the authored mesh UVs and keeps the model's pose, animations, lighting, tint and depth rules. A viewer without a live frame or receive grant sees the original texture. Use a null source to select the first visible publisher. Closing the binding restores the original texture. Close the binding when removing the instance. Older clients keep using the authored texture.
+
+Try `/bridgemedia mesh <viewer> [observer]` in visual-examples. The second player sees the same trapezoid with its authored texture. `/bridgemedia mesh-off` detaches the video while leaving the mesh in the scene.

@@ -322,6 +322,9 @@ final class ClientVideoViews {
 
     private void release(Minecraft client, Key key) {
         var tile = tiles.remove(key);
-        if (tile != null) client.getTextureManager().release(tile.texture());
+        if (tile != null) {
+            MeshMaterials.release(tile.texture());
+            client.getTextureManager().release(tile.texture());
+        }
     }
 }

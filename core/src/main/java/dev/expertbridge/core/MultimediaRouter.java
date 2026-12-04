@@ -40,6 +40,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         }
         default void revokeVideoSource(UUID channel, UUID source, Access access, Format format) { }
         default void blockScreens(List<MultimediaData.Screen> screens) { }
+        default void meshScreens(List<MultimediaData.MeshView> screens) { }
     }
 
     private static final Set<VideoInput> EVERY_VIDEO_INPUT = Set.of(VideoInput.values());
@@ -213,22 +214,25 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (channel.policy.format().medium() == medium && channel.members.containsKey(player))
                 channel.sendGrant(player, channel.members.get(player), endpoint);
         }
-        if (medium == Medium.VIDEO) sendBlockScreens(player, endpoint);
+        if (medium == Medium.VIDEO) sendScreens(player, endpoint);
     }
 
-    private void sendBlockScreens(UUID viewer, Endpoint endpoint) {
-        var visible = new ArrayList<MultimediaData.Screen>();
+    private void sendScreens(UUID viewer, Endpoint endpoint) {
+        var blocks = new ArrayList<MultimediaData.Screen>();
+        var meshes = new ArrayList<MultimediaData.MeshView>();
         for (var channel : channels.values()) {
             if (!channel.members.getOrDefault(viewer, Access.NONE).receive()) continue;
             for (var screen : channel.screens.values()) {
-                visible.add(screen.description);
-                if (visible.size() == MultimediaData.MAX_BLOCK_SCREENS) {
-                    endpoint.blockScreens(List.copyOf(visible));
-                    return;
+                switch (screen.description) {
+                    case MultimediaData.Screen block when blocks.size() < MultimediaData.MAX_SCREENS_PER_KIND -> blocks.add(block);
+                    case MultimediaData.MeshView mesh when meshes.size() < MultimediaData.MAX_SCREENS_PER_KIND -> meshes.add(mesh);
+                    default -> { }
                 }
             }
+            if (blocks.size() == MultimediaData.MAX_SCREENS_PER_KIND && meshes.size() == MultimediaData.MAX_SCREENS_PER_KIND) break;
         }
-        endpoint.blockScreens(List.copyOf(visible));
+        endpoint.blockScreens(List.copyOf(blocks));
+        endpoint.meshScreens(List.copyOf(meshes));
     }
 
     public synchronized void disconnect(UUID player, Medium medium, Endpoint endpoint) {
@@ -473,7 +477,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
             if (endpoint != null) {
                 sendGrant(player, access, endpoint);
-                if (!screens.isEmpty() && previous.receive() != access.receive()) sendBlockScreens(player, endpoint);
+                if (!screens.isEmpty() && previous.receive() != access.receive()) sendScreens(player, endpoint);
             }
         }
 
@@ -506,23 +510,30 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         }
 
         @Override public Screen screen(BlockScreen placement, UUID source) {
+            return addScreen(new MultimediaData.Screen(id, UUID.randomUUID(), source, Objects.requireNonNull(placement)));
+        }
+
+        @Override public Screen meshScreen(MeshScreen target, UUID source) {
+            return addScreen(new MultimediaData.MeshView(id, UUID.randomUUID(), source, Objects.requireNonNull(target)));
+        }
+
+        private Screen addScreen(MultimediaData.Presentation presentation) {
             synchronized (MultimediaRouter.this) {
                 ensureOpen();
                 if (policy.format().medium() != Medium.VIDEO) throw new IllegalArgumentException("Not a video channel");
-                if (screens.size() == MAX_SCREENS_PER_CHANNEL) throw new IllegalStateException("Channel block screen budget");
-                var screen = new LiveScreen(this, new MultimediaData.Screen(id, UUID.randomUUID(), source,
-                        Objects.requireNonNull(placement)));
+                if (screens.size() == MAX_SCREENS_PER_CHANNEL) throw new IllegalStateException("Channel screen budget");
+                var screen = new LiveScreen(this, presentation);
                 screens.put(screen.id(), screen);
-                refreshBlockScreens();
+                refreshScreens();
                 return screen;
             }
         }
 
-        private void refreshBlockScreens() {
+        private void refreshScreens() {
             members.forEach((viewer, access) -> {
                 var state = players.get(viewer);
                 var endpoint = state == null ? null : state.endpoints.get(Medium.VIDEO);
-                if (access.receive() && endpoint != null) sendBlockScreens(viewer, endpoint);
+                if (access.receive() && endpoint != null) sendScreens(viewer, endpoint);
             });
         }
 
@@ -588,9 +599,9 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
     private final class LiveScreen implements Screen {
         final LiveChannel channel;
-        final MultimediaData.Screen description;
+        final MultimediaData.Presentation description;
 
-        LiveScreen(LiveChannel channel, MultimediaData.Screen description) {
+        LiveScreen(LiveChannel channel, MultimediaData.Presentation description) {
             this.channel = channel;
             this.description = description;
         }
@@ -599,7 +610,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
         @Override public void close() {
             synchronized (MultimediaRouter.this) {
-                if (channel.screens.remove(id(), this)) channel.refreshBlockScreens();
+                if (channel.screens.remove(id(), this)) channel.refreshScreens();
             }
         }
     }

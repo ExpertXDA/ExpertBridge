@@ -33,7 +33,11 @@ public final class NativeVisualMesh {
     private NativeVisualMesh() {}
 
     public record Draw(VisualMesh.Part part, Identifier texture, Visuals.Surface surface, double age,
-                       Visuals.Material material, Visuals.Tint tint, boolean translucent) {
+                       Visuals.Material material, Visuals.Tint tint, boolean translucent, UUID instance, String node) {
+        public Draw(VisualMesh.Part part, Identifier texture, Visuals.Surface surface, double age,
+                    Visuals.Material material, Visuals.Tint tint, boolean translucent) {
+            this(part, texture, surface, age, material, tint, translucent, null, null);
+        }
         public Draw(VisualMesh.Part part, Identifier texture, Visuals.Surface surface, double age, Visuals.Material material, Visuals.Tint tint) { this(part,texture,surface,age,material,tint,false); }
         public Draw(VisualMesh.Part part, Identifier texture) { this(part, texture, null, 0, null, null); }
         public Draw(VisualMesh.Part part, Identifier texture, Visuals.Surface surface, double age, Visuals.Material material) {
@@ -435,6 +439,10 @@ public final class NativeVisualMesh {
                     var next = sample == null ? baked : geometry.get(clip.frames().get(sample.second()));
                     if (baked == null || next == null) return;
                     float blend = sample == null ? 0 : sample.weight();
+                    var link = draw.instance() == null ? null : ClientMultimedia.video();
+                    var view = link == null ? null : link.meshScreen(draw.instance(), draw.node());
+                    var video = view == null ? null : ClientMultimediaVideo.VIEWS.request(new UiLiveVideo(view.channel(), view.source()));
+                    var texture = video == null ? draw.texture() : video.texture();
                     int vertexLight=draw.material()!=null && draw.material().lighting()!=Visuals.Lighting.WORLD
                             ?net.minecraft.client.renderer.LightTexture.FULL_BRIGHT:light;
                     poses.pushPose();
@@ -443,7 +451,7 @@ public final class NativeVisualMesh {
                         poses.mulPose(Axis.YP.rotation((float) Math.PI));
                         collector.submitCustomGeometry(
                                 poses,
-                                MeshMaterials.type(draw.texture(), draw.material(), draw.tint(),draw.translucent()),
+                                MeshMaterials.type(texture, draw.material(), draw.tint(), video == null && draw.translucent()),
                                 (pose, consumer) -> {
                                     var mixedNormal=blend>0 ? new Vector3f() : null;
                                     for (int i=0;i<baked.faces().size();i++) {
