@@ -6,8 +6,9 @@
 | Paper | Minecraft 1.21.11, Java 21 | Paper Bridge |
 | Leaf | Minecraft 1.21.11, Java 21 | Paper Bridge |
 | Velocity | Ветка 3.4.0, Java 21 | Velocity Bridge на прокси и Paper Bridge на backend |
-| NeoForge и Forge | Исходники и конфигурации сборки для Minecraft 1.21.11 | Отдельный JAR соответствующего загрузчика |
+| Forge | Minecraft 1.21.11, Forge 61.1.0 | Forge Bridge |
+| NeoForge | Minecraft 1.21.11, NeoForge 21.11.48 | NeoForge Bridge |
 
 Авторитетная физика требует серверного адаптера Paper или Leaf и согласованной клиентской возможности. Старые клиенты используют общие поддерживаемые возможности Bridge. Обычные ресурс-паки доступны через ERP при отсутствии серверного Bridge.
 
-Актуальные проверки отмечают точную комбинацию JAR. Проверки Fabric+Paper не подтверждают Forge, NeoForge, чужие модификации рендера или смешанные версии. Статус финального 3.0.0 и оставшиеся работы указаны в [changelog](../../../CHANGELOG.md).
+Отчёт каждого сценария фиксирует точный загрузчик, сервер и JAR. Изменения по версиям перечислены в [changelog](../../../CHANGELOG.md).
