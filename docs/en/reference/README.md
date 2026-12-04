@@ -30,6 +30,7 @@ Start with [installation](../INSTALL.md) or the [Java SDK](../SDK.md).
 - [Radial hold surface (schema 25)](UI_RADIAL.md)
 - [Styled window contract (UI schema 27)](UI_STYLED_LAYOUT.md)
 - [UI text and native controls](UI_TEXT_PRESENTATION.md)
+- [Illustrated window sizing](UI_WINDOW_SIZING.md)
 - [Declarative visual API v1–v9](VISUAL_API.md)
 - [WorldVisuals v1 / Visuals v9 — ExpertBridge 1.3.0-dev.14](WORLD_VISUALS_API.md)
 
