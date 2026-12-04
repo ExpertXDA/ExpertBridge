@@ -2,6 +2,7 @@ package dev.expertbridge.client;
 
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
+import dev.expertbridge.api.UiPresentation;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
@@ -12,6 +13,11 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 final class BridgeMultimediaScreen extends Screen {
+    static final UiPresentation.Theme SETTINGS_THEME = new UiPresentation.Theme(
+            0xff101522, 0xff182437, 0xff25334b, 0xff47658a, 0xfff2f6ff, 0xffb4c4d9,
+            0xff79dfff, 0xffc9b5ff, 0xffd1b8ff, 0xffffa8aa, 0xff82e6c7);
+    static final UiPresentation SETTINGS_STYLE = new UiPresentation(SETTINGS_THEME, true, false, 0, 0);
+
     private final Screen parent;
     private Button share;
     private Button rawMicrophone;

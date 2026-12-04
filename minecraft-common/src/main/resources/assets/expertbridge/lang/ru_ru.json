@@ -78,6 +78,7 @@
   "expertbridge.media_voice_devices": "Звуковые устройства",
   "expertbridge.media_mic_default": "Системный по умолчанию",
   "expertbridge.media_mic_unavailable": "Выбранное устройство недоступно",
+  "expertbridge.media_mic_detecting": "Поиск устройств…",
   "expertbridge.media_mic_device": "Микрофон: %s",
   "expertbridge.media_mic_mode": "Активация: %s",
   "expertbridge.media_mic_activated": "Активация голосом",

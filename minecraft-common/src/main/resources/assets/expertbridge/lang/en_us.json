@@ -77,6 +77,7 @@
   "expertbridge.media_voice_devices_short": "Devices",
   "expertbridge.media_voice_devices": "Voice devices",
   "expertbridge.media_mic_default": "System default",
+  "expertbridge.media_mic_detecting": "Finding devices…",
   "expertbridge.media_mic_unavailable": "Selected device unavailable",
   "expertbridge.media_mic_device": "Microphone: %s",
   "expertbridge.media_mic_mode": "Activation: %s",

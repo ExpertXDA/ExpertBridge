@@ -15,10 +15,7 @@ import net.minecraft.network.chat.Component;
 /** Receiver-local voice levels for players heard in any authorized Bridge channel. */
 final class BridgeVoiceLevelsScreen extends Screen {
     private static final String HUD = "media.voice-activity-hud";
-    private static final UiPresentation.Theme THEME = new UiPresentation.Theme(
-            0xff101522, 0xff182437, 0xff25334b, 0xff47658a, 0xfff2f6ff, 0xffb4c4d9,
-            0xff79dfff, 0xffc9b5ff, 0xffd1b8ff, 0xffffa8aa, 0xff82e6c7);
-    private static final UiPresentation STYLE = new UiPresentation(THEME, true, false, 0, 0);
+    private static final UiPresentation.Theme THEME = BridgeMultimediaScreen.SETTINGS_THEME;
     private final Screen parent;
     private List<Row> rows;
     private int page;
@@ -90,7 +87,7 @@ final class BridgeVoiceLevelsScreen extends Screen {
     private Button button(Component text, int x, int y, int width, Button.OnPress press) {
         var control = new BridgeButton(x, y, width, 18, text, THEME.interactive(), press);
         control.flat(true);
-        control.presentation(STYLE, false, false);
+        control.presentation(BridgeMultimediaScreen.SETTINGS_STYLE, false, false);
         return addRenderableWidget(control);
     }
 
