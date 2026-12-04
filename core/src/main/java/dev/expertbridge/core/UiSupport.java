@@ -42,6 +42,7 @@ public final class UiSupport {
                             UiDocument.Kind.MEASURED_LIST,
                             UiDocument.Kind.MEDIA_VIEW,
                             UiDocument.Kind.LIVE_VIDEO,
+                            UiDocument.Kind.VOICE_PARTICIPANT,
                             UiDocument.Kind.ATTACHMENT_INPUT,
                             UiDocument.Kind.ITEM_GRID,
                             UiDocument.Kind.DROPDOWN,

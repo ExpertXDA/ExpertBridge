@@ -75,9 +75,13 @@ final class BridgeMultimediaScreen extends Screen {
             ClientMultimedia.cyclePreference();
             button.setMessage(preference());
         }).bounds(controlsLeft, 144, controlsWidth, 20).build());
-        addRenderableWidget(Button.builder(ClientBridge.text("media_voice_devices"), button ->
+        int half = (controlsWidth - 4) / 2;
+        addRenderableWidget(Button.builder(ClientBridge.text("media_voice_devices_short"), button ->
                 minecraft.setScreen(new BridgeVoiceDeviceScreen(this)))
-                .bounds(controlsLeft, 168, controlsWidth, 20).build());
+                .bounds(controlsLeft, 168, half, 20).build());
+        addRenderableWidget(Button.builder(ClientBridge.text("media_voice_levels"), button ->
+                minecraft.setScreen(new BridgeVoiceLevelsScreen(this)))
+                .bounds(controlsLeft + half + 4, 168, controlsWidth - half - 4, 20).build());
         tick();
     }
 

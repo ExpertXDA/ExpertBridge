@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.Multimedia.Category;
 import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Medium;
@@ -202,7 +203,10 @@ final class ClientMultimedia {
             if (!heard.lane().alive || !heard.lane().link.access(heard.output().channel()).receive()) return;
             var output = heard.output();
             sources.add(output.source());
-            float left = output.gain() * volumes.forCategory(output.category()), right = left;
+            boolean speech = output.category() == Category.SPEECH;
+            float volume = volumes.forCategory(output.category());
+            if (speech) volume *= ClientVoiceMix.volume(output.source()) / 100f;
+            float left = output.gain() * volume, right = left;
             var position = output.position();
             if (position != null) {
                 var listener = LISTENER.get();
@@ -215,11 +219,14 @@ final class ClientMultimedia {
                 }
             }
             byte[] pcm = output.frame().payload();
+            long energy = 0;
             for (int i = 0; i < pcm.length; i += 2) {
                 short sample = (short) ((pcm[i] & 255) | pcm[i + 1] << 8);
                 mix[i] += Math.round(left * sample);
                 mix[i + 1] += Math.round(right * sample);
+                if (speech) energy += (long) sample * sample;
             }
+            if (speech) ClientVoiceMix.heard(output.channel(), output.source(), energy, pcm.length / 2);
         }
     }
 
@@ -331,6 +338,7 @@ final class ClientMultimedia {
         if (playback != null && (audio == null || !listen)) stopPlayback();
         if (listen && audio != null && audio.link.connected() && !audio.link.channels().isEmpty()
                 && ears == null && playbackError == null) {
+            ClientVoiceMix.load();
             var started = new Ear(device, volumes);
             ears = started;
             started.worker.start();
@@ -344,6 +352,7 @@ final class ClientMultimedia {
     }
 
     private static void stopPlayback() {
+        ClientVoiceMix.clear();
         var playback = ears;
         if (playback != null) {
             playback.running = false;
@@ -355,6 +364,12 @@ final class ClientMultimedia {
 
     static boolean microphone() { return microphone; }
     static boolean listen() { return listen; }
+
+    static boolean receivesVoice(UUID channel) {
+        var lane = LANES.get(Medium.AUDIO);
+        return listen && activeProvider == Provider.NATIVE && lane != null && lane.link.connected()
+                && lane.link.access(channel).receive();
+    }
     static boolean shareAvailable() {
         var lane = LANES.get(Medium.AUDIO);
         return lane != null && activeProvider == Provider.NATIVE && lane.publisher() != null;

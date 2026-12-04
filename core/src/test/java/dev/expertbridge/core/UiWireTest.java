@@ -5,6 +5,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class UiWireTest {
     @Test
+    void voiceParticipantIsWindowOnlyAndCannotSendAnAction() {
+        var control = new UiVoiceParticipant(UUID.randomUUID(), UUID.randomUUID());
+        var node = UiNodes.node("voice", UiDocument.Kind.VOICE_PARTICIPANT).size(66, 14)
+                .text("Guest").voiceParticipant(control).build();
+        var template = new ActionId("demo:voice");
+        var doc = new UiDocument(template, 36, node);
+        var snapshot = new UiWire.Snapshot(UUID.randomUUID(), 42, 1, doc);
+        assertEquals(36, doc.minimumSchema());
+        assertEquals(snapshot, UiWire.decode(UiWire.encode(snapshot)));
+        assertThrows(IllegalArgumentException.class, () -> UiWire.encode(snapshot, 35));
+        assertThrows(IllegalArgumentException.class, () -> UiSupport.validate(
+                new UiDocument(template, 36, node, UiDocument.Surface.HUD)));
+        assertThrows(IllegalArgumentException.class, () -> UiNodes.node("voice", UiDocument.Kind.VOICE_PARTICIPANT)
+                .size(66, 14).text("Guest").voiceParticipant(control).action(new ActionId("demo:change")).build());
+    }
+
+    @Test
     void floatingVideoRequiresSchema35AndPreservesThePlainViewer() {
         var view = new UiLiveVideo(UUID.randomUUID(), null, true);
         var node = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).size(72, 40).liveVideo(view).build();

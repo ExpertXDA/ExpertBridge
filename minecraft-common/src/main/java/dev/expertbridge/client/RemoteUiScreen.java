@@ -477,6 +477,9 @@ public final class RemoteUiScreen extends Screen {
                                             var n = after.get(e.getKey());
                                             return e.getValue().kind() == n.kind()
                                                     && e.getValue().bounds().equals(n.bounds())
+                                                    && (!(n.control() instanceof UiVoiceParticipant)
+                                                            || e.getValue().control().equals(n.control())
+                                                                    && e.getValue().text().equals(n.text()))
                                                     && (!(n.control() instanceof UiDraft)
                                                             || e.getValue().control().equals(n.control()))
                                                     && Objects.equals(
@@ -697,6 +700,8 @@ public final class RemoteUiScreen extends Screen {
             } else if (widget instanceof RemoteSlider slider) {
                 if (!pending.containsKey(node.key()))
                     slider.serverValue((UiDocument.Numeric) node.control());
+            } else if (widget instanceof VoiceParticipantSlider slider) {
+                slider.ready(enabled.contains(node.key()));
             } else if (widget instanceof RemoteTableRow row)
                 row.label(
                         Component.literal(node.text()),
@@ -1037,6 +1042,15 @@ public final class RemoteUiScreen extends Screen {
                 controls.put(node.key(), widget);
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
+            } else if (node.control() instanceof UiVoiceParticipant voice) {
+                ClientVoiceMix.load();
+                var slider = new VoiceParticipantSlider(x, y, w, h, node.text(),
+                        new ClientVoiceMix.Speaker(voice.channel(), voice.player()), presentation().theme());
+                slider.ready(enabled.contains(node.key()));
+                if (!node.tooltip().isBlank()) slider.setTooltip(Tooltip.create(Component.literal(node.tooltip())));
+                controls.put(node.key(), slider);
+                clips.put(node.key(), clip);
+                addRenderableWidget(slider);
             } else if (node.kind() == UiDocument.Kind.SLIDER) {
                 var slider =
                         new RemoteSlider(
@@ -1644,8 +1658,10 @@ public final class RemoteUiScreen extends Screen {
                     || minecraft.screen != this || !ClientBridge.active() || !ClientBridge.uiEnabled()) entry.getValue().clear();
             else input.tick();
         }
-        for (var entry : controls.entrySet())
+        for (var entry : controls.entrySet()) {
             if (entry.getValue() instanceof RemoteMeasuredList list && !clips.get(entry.getKey()).empty()) list.tick(now);
+            else if (entry.getValue() instanceof VoiceParticipantSlider slider) slider.ready(enabled.contains(entry.getKey()));
+        }
         if (composingDraft != null) {
             if (now - draftTypedAt >= 3000 || minecraft.screen != this || !minecraft.isWindowActive()
                     || minecraft.getOverlay() != null || !ClientBridge.active() || !ClientBridge.uiEnabled()) stopDraftActivity();
@@ -2136,6 +2152,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void removed() {
+        ClientVoiceMix.save();
         if (ClientBridge.active()) for (var label : labels) {
             if (label.node.control() instanceof UiLiveVideo video && enabled.contains(label.node.key())
                     && ClientMultimediaVideo.VIEWS.floatVideo(video)) break;

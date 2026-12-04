@@ -232,6 +232,12 @@ public final class UiWire {
             entityPreview(out, actor.actor());
             mesh(out, actor.model());
             out.writeByte(actor.pose().ordinal());
+        } else if (node.control() instanceof UiVoiceParticipant voice) {
+            out.writeByte(42);
+            out.writeLong(voice.channel().getMostSignificantBits());
+            out.writeLong(voice.channel().getLeastSignificantBits());
+            out.writeLong(voice.player().getMostSignificantBits());
+            out.writeLong(voice.player().getLeastSignificantBits());
         } else if (node.control() instanceof UiPlayerPortrait portrait) {
             out.writeByte(19);
             out.writeLong(portrait.player().getMostSignificantBits());
@@ -423,6 +429,8 @@ public final class UiWire {
                     case 39 -> windowEffects(in);
                     case 40, 41 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
                             bool(in) ? new UUID(in.readLong(), in.readLong()) : null, tag == 41);
+                    case 42 -> new UiVoiceParticipant(new UUID(in.readLong(), in.readLong()),
+                            new UUID(in.readLong(), in.readLong()));
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();

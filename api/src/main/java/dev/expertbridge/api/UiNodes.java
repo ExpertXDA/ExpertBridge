@@ -81,6 +81,11 @@ public final class UiNodes {
             return this;
         }
 
+        public Builder voiceParticipant(UiVoiceParticipant participant) {
+            control = Objects.requireNonNull(participant);
+            return this;
+        }
+
         public Builder liveVideo(UiLiveVideo video) {
             control = Objects.requireNonNull(video);
             return this;
