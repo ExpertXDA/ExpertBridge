@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLSocket;
 
@@ -31,6 +32,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private final MultimediaControl.Endpoint offer;
     private final InetAddress host;
     private final Consumer<Output> receiver;
+    private final BiConsumer<UUID, UUID> revokedVideoSource;
     private final Runnable ended;
     private final ConcurrentHashMap<UUID, Grant> grants = new ConcurrentHashMap<>();
     private final LinkedBlockingDeque<Publish> outbound;
@@ -43,6 +45,12 @@ public final class MultimediaClientLink implements AutoCloseable {
     private long nextGrant;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
+        this(offer, host, receiver, ended, null);
+    }
+
+    public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver,
+                                Runnable ended, BiConsumer<UUID, UUID> revokedVideoSource) {
+        this.revokedVideoSource = revokedVideoSource;
         this.offer = offer;
         this.host = host;
         this.receiver = receiver;
@@ -120,10 +128,16 @@ public final class MultimediaClientLink implements AutoCloseable {
                 socket = connection;
                 if (closed.get()) return;
                 connection.setEnabledProtocols(new String[] { "TLSv1.3" });
+                if (offer.medium() == Format.JPEG.medium() && revokedVideoSource != null) {
+                    var parameters = connection.getSSLParameters();
+                    parameters.setApplicationProtocols(new String[] { MultimediaData.VIDEO_REVOKE_PROTOCOL });
+                    connection.setSSLParameters(parameters);
+                }
                 connection.setTcpNoDelay(true);
                 connection.connect(new InetSocketAddress(host, offer.port()), 4_000);
                 connection.setSoTimeout(5_000);
                 connection.startHandshake();
+                boolean scopedVideoRevocation = MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(connection.getApplicationProtocol());
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
                 var in = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
                 out.writeInt(MultimediaData.MAGIC);
@@ -144,6 +158,10 @@ public final class MultimediaClientLink implements AutoCloseable {
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
                             if (access(output.channel()).receive() && !closed.get()) receiver.accept(output);
+                        }
+                        case MultimediaData.REVOKE_VIDEO_SOURCE -> {
+                            if (!scopedVideoRevocation) throw new IOException("Unexpected video revocation");
+                            revokedVideoSource.accept(MultimediaData.readId(in), MultimediaData.readId(in));
                         }
                         default -> throw new IOException("Unexpected server media message");
                     }

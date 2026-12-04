@@ -18,6 +18,8 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -33,7 +35,8 @@ public final class MultimediaRelay implements Closeable {
     private static final long TICKET_LIFETIME = Duration.ofSeconds(15).toNanos();
     private static final int CLIENT_LIMIT = 128;
     private record Permit(UUID player, long expires) { }
-    private record Grant(Access access, Format format) { }
+    private record Grant(Access access, Format format, boolean resetReceive) { }
+    private record VideoSource(UUID channel, UUID source) { }
 
     private final MultimediaRouter router;
     private final Medium medium;
@@ -54,6 +57,11 @@ public final class MultimediaRelay implements Closeable {
         listener = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
         try {
             listener.setEnabledProtocols(new String[] { "TLSv1.3" });
+            if (medium == Medium.VIDEO) {
+                var parameters = listener.getSSLParameters();
+                parameters.setApplicationProtocols(new String[] { MultimediaData.VIDEO_REVOKE_PROTOCOL });
+                listener.setSSLParameters(parameters);
+            }
             listener.bind(bind, 32);
         } catch (IOException | RuntimeException error) {
             closeQuietly(listener);
@@ -173,6 +181,8 @@ public final class MultimediaRelay implements Closeable {
         final DataOutputStream out;
         final AtomicBoolean stopped = new AtomicBoolean();
         final Map<UUID, Grant> grants = new LinkedHashMap<>();
+        final Set<VideoSource> revokedSources = new LinkedHashSet<>();
+        final boolean scopedVideoRevocation;
         final Semaphore ready = new Semaphore(0, false);
         final AtomicBoolean signalled = new AtomicBoolean();
         final LinkedBlockingDeque<MultimediaRouter.Delivery> frames =
@@ -183,17 +193,38 @@ public final class MultimediaRelay implements Closeable {
             this.socket = socket;
             this.in = in;
             this.out = out;
+            scopedVideoRevocation = MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(socket.getApplicationProtocol());
         }
 
         @Override public Provider provider() { return Provider.NATIVE; }
         @Override public void grant(UUID channel, Access access, Format format) {
+            queueGrant(channel, access, format, medium == Medium.VIDEO && !access.receive());
+        }
+
+        private void queueGrant(UUID channel, Access access, Format format, boolean resetReceive) {
             synchronized (grants) {
+                var previous = grants.get(channel);
                 // Disconnect a link whose control stream cannot keep up with membership changes.
-                if (grants.size() >= 128 && !grants.containsKey(channel)) {
+                if (grants.size() >= 128 && previous == null) {
                     stopped.set(true);
                 } else {
-                    grants.put(channel, new Grant(access, format));
+                    grants.put(channel, new Grant(access, format,
+                            resetReceive || previous != null && previous.resetReceive()));
                 }
+            }
+            signal();
+        }
+
+        @Override public void revokeVideoSource(UUID channel, UUID source, Access access, Format format) {
+            if (!scopedVideoRevocation) {
+                // Older viewers discard cached video on a receive-grant change.
+                queueGrant(channel, access, format, true);
+                return;
+            }
+            var revoked = new VideoSource(channel, source);
+            synchronized (grants) {
+                if (revokedSources.size() >= 512 && !revokedSources.contains(revoked)) stopped.set(true);
+                else revokedSources.add(revoked);
             }
             signal();
         }
@@ -258,14 +289,23 @@ public final class MultimediaRelay implements Closeable {
                 while (!stopped.get()) {
                     ready.acquire();
                     signalled.set(false);
+                    // Select a frame before draining controls so it cannot overtake its grant or revocation.
+                    var frame = frames.pollFirst();
                     Map<UUID, Grant> pending;
+                    List<VideoSource> revoked;
                     synchronized (grants) {
                         pending = new LinkedHashMap<>(grants);
                         grants.clear();
+                        revoked = List.copyOf(revokedSources);
+                        revokedSources.clear();
                     }
-                    for (var entry : pending.entrySet())
-                        MultimediaData.writeGrant(out, entry.getKey(), entry.getValue().access(), entry.getValue().format());
-                    var frame = frames.pollFirst();
+                    for (var entry : pending.entrySet()) {
+                        var grant = entry.getValue();
+                        if (grant.resetReceive() && grant.access().receive())
+                            MultimediaData.writeGrant(out, entry.getKey(), new Access(grant.access().publish(), false), grant.format());
+                        MultimediaData.writeGrant(out, entry.getKey(), grant.access(), grant.format());
+                    }
+                    for (var source : revoked) MultimediaData.writeVideoRevocation(out, source.channel(), source.source());
                     if (frame != null && !stopped.get() && router.canDeliver(player, this, frame))
                         MultimediaData.writeOutput(out, frame);
                     out.flush();

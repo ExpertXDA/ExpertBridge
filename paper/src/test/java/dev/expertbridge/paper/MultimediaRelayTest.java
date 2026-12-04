@@ -15,6 +15,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -122,6 +123,62 @@ class MultimediaRelayTest {
             }
         }
     }
+
+    @Test void videoPublisherExclusionRevokesOneViewerOverTls() throws Exception {
+        var visible = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var other = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var revoked = new LinkedBlockingQueue<UUID>();
+        var cert = PaperMediaCertificate.generate();
+        var receive = new Access(false, true);
+        try (var router = new MultimediaRouter(medium -> {}, error -> fail(error));
+             var owner = router.owner("Example");
+             var video = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+             var slide = video.source();
+             var relay = new MultimediaRelay(router, Medium.VIDEO, cert.context(), cert.fingerprint(),
+                     new InetSocketAddress(LOOPBACK, 0))) {
+            video.access(SENDER, new Access(true, false));
+            video.access(VIEWER, receive);
+            video.access(OUTSIDER, receive);
+            try (var sender = client(relay.offer(SENDER, 3, 0), new LinkedBlockingQueue<>());
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 3, 0), LOOPBACK, visible::offer, () -> {},
+                         (channel, source) -> {
+                             assertEquals(video.id(), channel);
+                             revoked.add(source);
+                         });
+                 var legacy = client(relay.offer(OUTSIDER, 3, 0), other)) {
+                viewer.start();
+                await(() -> sender.access(video.id()).publish() && viewer.access(video.id()).receive()
+                        && legacy.access(video.id()).receive());
+                long viewerGrant = viewer.grantGeneration(video.id());
+                long legacyGrant = legacy.grantGeneration(video.id());
+
+                assertTrue(sender.publish(video.id(), jpeg(1), false));
+                assertEquals(SENDER, visible.poll(4, TimeUnit.SECONDS).source());
+                assertEquals(SENDER, other.poll(4, TimeUnit.SECONDS).source());
+
+                video.access(VIEWER, receive, Set.of(SENDER));
+                assertEquals(SENDER, revoked.poll(4, TimeUnit.SECONDS));
+                assertEquals(viewerGrant, viewer.grantGeneration(video.id()));
+                assertTrue(sender.publish(video.id(), jpeg(2), false));
+                assertEquals(2, other.poll(4, TimeUnit.SECONDS).frame().sequence());
+                assertEquals(legacyGrant, legacy.grantGeneration(video.id()));
+                assertTrue(slide.publish(jpeg(1)));
+                assertEquals(slide.id(), visible.poll(4, TimeUnit.SECONDS).source());
+                assertEquals(slide.id(), other.poll(4, TimeUnit.SECONDS).source());
+
+                video.access(OUTSIDER, receive, Set.of(SENDER));
+                await(() -> legacy.access(video.id()).receive() && legacy.grantGeneration(video.id()) != legacyGrant);
+                assertTrue(legacy.connected());
+                video.access(VIEWER, receive, Set.of());
+                assertTrue(sender.publish(video.id(), jpeg(3), false));
+                assertEquals(3, visible.poll(4, TimeUnit.SECONDS).frame().sequence());
+                assertNull(other.poll(150, TimeUnit.MILLISECONDS));
+                assertNull(revoked.poll());
+            }
+        }
+    }
+
+    private static Frame jpeg(long sequence) { return new Frame(Format.JPEG, sequence, new byte[] {1}); }
 
     private static Frame pcm(long sequence) {
         var bytes = new byte[640];

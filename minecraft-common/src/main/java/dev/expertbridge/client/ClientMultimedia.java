@@ -45,7 +45,11 @@ final class ClientMultimedia {
                 client.execute(() -> {
                     if (LANES.remove(endpoint.medium(), this)) stop();
                 });
-            });
+            }, this::revokeVideoSource);
+        }
+
+        void revokeVideoSource(UUID channel, UUID source) {
+            if (alive) ClientMultimediaVideo.VIEWS.revoke(link, channel, source);
         }
 
         void receive(MultimediaClientLink.Output output) {

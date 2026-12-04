@@ -7,6 +7,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 import javax.imageio.ImageIO;
@@ -27,10 +28,12 @@ final class ClientVideoViews {
     private final LinkedHashMap<Key, Pending> pending = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Picture> ready = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Long> admitted = new LinkedHashMap<>();
+    private final LinkedHashSet<Key> revoked = new LinkedHashSet<>();
     private final LinkedHashMap<Key, Tile> tiles = new LinkedHashMap<>();
     private final LinkedHashMap<UiLiveVideo, Long> requests = new LinkedHashMap<>();
     private boolean viewing;
     private boolean decoding;
+    private Key decodingKey;
     private long generation;
     private volatile boolean screen;
     private volatile Key overlay;
@@ -47,7 +50,7 @@ final class ClientVideoViews {
         var key = new Key(link, output.channel(), output.source(), link.grantGeneration(output.channel()));
         synchronized (inbox) {
             long now = System.nanoTime();
-            if (!wanted(key, now) || !current(key, link)) return;
+            if (!wanted(key, now) || !hasGrant(key, link)) return;
             if (!admitted.containsKey(key) && admitted.size() >= MAX_VIEWS) return;
             admitted.put(key, now);
             pending.put(key, new Pending(output.frame().payload(), now, generation));
@@ -55,6 +58,18 @@ final class ClientVideoViews {
                 decoding = true;
                 Thread.startVirtualThread(this::decode);
             }
+        }
+    }
+
+    void revoke(MultimediaClientLink link, UUID channel, UUID source) {
+        var key = new Key(link, channel, source, link.grantGeneration(channel));
+        synchronized (inbox) {
+            if (!admitted.containsKey(key)) return;
+            revoked.add(key);
+            admitted.put(key, System.nanoTime() - VIEW_TIMEOUT);
+            pending.remove(key);
+            ready.remove(key);
+            if (key.equals(decodingKey)) decodingKey = null;
         }
     }
 
@@ -69,12 +84,14 @@ final class ClientVideoViews {
                     return;
                 }
                 key = entry.getKey();
+                decodingKey = key;
                 frame = entry.getValue();
             }
             var picture = read(key, frame);
-            if (picture == null) continue;
             synchronized (inbox) {
-                if (viewing && frame.generation() == generation && admitted.containsKey(key)) ready.put(key, picture);
+                if (picture != null && key.equals(decodingKey) && viewing && frame.generation() == generation
+                        && admitted.containsKey(key)) ready.put(key, picture);
+                decodingKey = null;
             }
         }
     }
@@ -100,6 +117,15 @@ final class ClientVideoViews {
 
     void tick(Minecraft client, MultimediaClientLink link) {
         long now = System.nanoTime();
+        List<Key> discarded;
+        synchronized (inbox) {
+            discarded = List.copyOf(revoked);
+            revoked.clear();
+        }
+        for (var key : discarded) {
+            release(client, key);
+            if (key.equals(overlay)) overlay = null;
+        }
         for (var tile : List.copyOf(tiles.values())) {
             if (!current(tile.key(), link) || now - tile.received() >= VIEW_TIMEOUT) release(client, tile.key());
         }
@@ -108,7 +134,7 @@ final class ClientVideoViews {
         synchronized (inbox) {
             requests.values().removeIf(last -> now - last >= REQUEST_TIMEOUT);
             admitted.entrySet().removeIf(entry -> !wanted(entry.getKey(), now)
-                    || !current(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
+                    || !hasGrant(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
             obsolete = tiles.keySet().stream().filter(key -> !admitted.containsKey(key)).toList();
             pending.keySet().retainAll(admitted.keySet());
             ready.keySet().retainAll(admitted.keySet());
@@ -131,7 +157,13 @@ final class ClientVideoViews {
         return video.channel().equals(key.channel()) && (video.source() == null || video.source().equals(key.source()));
     }
 
-    private static boolean current(Key key, MultimediaClientLink link) {
+    private boolean current(Key key, MultimediaClientLink link) {
+        synchronized (inbox) {
+            return !revoked.contains(key) && hasGrant(key, link);
+        }
+    }
+
+    private static boolean hasGrant(Key key, MultimediaClientLink link) {
         return key.link() == link && link.canReceive(key.channel(), key.grant());
     }
 
@@ -274,6 +306,7 @@ final class ClientVideoViews {
             pending.clear();
             ready.clear();
             admitted.clear();
+            revoked.clear();
         }
         if (!value) {
             var client = Minecraft.getInstance();

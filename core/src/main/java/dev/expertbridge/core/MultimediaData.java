@@ -13,7 +13,8 @@ import java.util.UUID;
 /** The dedicated TLS stream contains bounded binary media frames, never arbitrary objects. */
 public final class MultimediaData {
     public static final int MAGIC = 0x45424d31;
-    public static final int PUBLISH = 1, GRANT = 2, OUTPUT = 3, CONTROLS = 4, KEEPALIVE = 5;
+    static final String VIDEO_REVOKE_PROTOCOL = "expertbridge-video-revoke/1";
+    public static final int PUBLISH = 1, GRANT = 2, OUTPUT = 3, CONTROLS = 4, KEEPALIVE = 5, REVOKE_VIDEO_SOURCE = 6;
 
     private MultimediaData() { }
 
@@ -55,6 +56,12 @@ public final class MultimediaData {
         out.writeBoolean(access.publish());
         out.writeBoolean(access.receive());
         out.writeByte(format.ordinal());
+    }
+
+    static void writeVideoRevocation(DataOutputStream out, UUID channel, UUID source) throws IOException {
+        out.writeByte(REVOKE_VIDEO_SOURCE);
+        writeId(out, channel);
+        writeId(out, source);
     }
 
     public static void writeOutput(DataOutputStream out, MultimediaRouter.Delivery value) throws IOException {
