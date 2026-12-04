@@ -28,9 +28,11 @@ final class ClientMultimedia {
     private static String playbackDevice;
     private static volatile String microphoneError;
     private static volatile boolean processingFailed;
+    private static final long PROVIDER_SWITCH_GRACE_NANOS = 4_000_000_000L;
     private static final AtomicReference<VoiceProcessing> CAPTURE_PROCESSING = new AtomicReference<>();
     private static final ExternalVoiceCapture EXTERNAL_CAPTURE = new ExternalVoiceCapture();
     private static Lane captureOwner;
+    private static long providerSwitchDeadline;
     private static VoiceInput.Settings inputSettings;
     private static volatile Ear ears;
     private static int availableProviders;
@@ -301,6 +303,8 @@ final class ClientMultimedia {
         if (status.epoch() != epoch) return;
         availableProviders = status.availableMask();
         activeProvider = status.active();
+        if (activeProvider != null && (preferred() == null || preferred() == activeProvider))
+            providerSwitchDeadline = 0;
     }
     static void cyclePreference() {
         var current = preferred();
@@ -310,6 +314,7 @@ final class ClientMultimedia {
             case PLASMO_VOICE -> null;
         };
         ClientUiPreferences.set("multimedia.audio-provider", next == null ? "AUTO" : next.name());
+        if (activeProvider != null) providerSwitchDeadline = System.nanoTime() + PROVIDER_SWITCH_GRACE_NANOS;
         ClientBridge.sendMultimediaPreference();
     }
     static boolean connected(Medium medium) {
@@ -346,6 +351,7 @@ final class ClientMultimedia {
         playbackDevice = null;
         availableProviders = 0;
         activeProvider = null;
+        providerSwitchDeadline = 0;
         LANES.values().forEach(Lane::stop);
         LANES.clear();
         stopPlayback();
@@ -356,7 +362,10 @@ final class ClientMultimedia {
         var audio = LANES.get(Medium.AUDIO);
         UUID publisher = epoch != 0 && microphone && microphoneError == null && activeProvider == Provider.NATIVE
                 && audio != null && audio.link.connected() ? audio.publisher() : null;
-        if (publisher == null && captureOwner == null) EXTERNAL_CAPTURE.resume();
+        // A native route can disconnect the previous endpoint before its TLS session is ready.
+        boolean changingProvider = providerSwitchDeadline != 0 && System.nanoTime() - providerSwitchDeadline < 0;
+        boolean captureReady = (activeProvider != null || !changingProvider)
+                && EXTERNAL_CAPTURE.select(activeProvider, captureOwner == null);
         if (epoch == 0) return;
         if (LANES.isEmpty()) {
             if (ears != null) stopPlayback();
@@ -373,7 +382,7 @@ final class ClientMultimedia {
             boolean voiceScreen = client.screen == null
                     || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo()
                     || client.screen instanceof RemoteUiScreen remote && remote.allowsVoiceForLiveVideo(video());
-            boolean listeningForSpeech = publisher != null && EXTERNAL_CAPTURE.pause()
+            boolean listeningForSpeech = publisher != null && captureReady
                     && client.isWindowActive() && client.getOverlay() == null && voiceScreen
                     && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
             UUID wanted = listeningForSpeech ? publisher : null;

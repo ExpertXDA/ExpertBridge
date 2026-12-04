@@ -1,9 +1,10 @@
 package dev.expertbridge.client;
 
 import com.mojang.logging.LogUtils;
+import dev.expertbridge.api.Multimedia.Provider;
 import java.lang.reflect.Method;
 
-/** Pauses an installed provider's microphone while a native Bridge publisher owns capture. */
+/** Hands capture between the installed clients for the current managed audio route. */
 final class ExternalVoiceCapture {
     private record SvcLease(Object client, Object connection, Thread stoppedThread) { }
     interface Handoff {
@@ -14,27 +15,51 @@ final class ExternalVoiceCapture {
     private static final String SVC = "de.maxhenkel.voicechat.voice.client.ClientManager";
     private static final String PLASMO = "su.plo.voice.client.ModVoiceClient";
     private Class<?> svc;
+    private boolean hasPlasmo;
     private Handoff plasmo;
     private boolean resolved;
     private boolean failed;
+    private Provider selected;
     private SvcLease svcLease;
 
-    boolean pause() {
+    boolean select(Provider provider, boolean nativeReleased) {
+        if (selected != provider) {
+            selected = provider;
+            failed = false;
+        }
+        if (provider == null) {
+            if (nativeReleased) {
+                resumeSvcIfPaused();
+                if (plasmo != null) plasmo.resume();
+            }
+            return true;
+        }
         if (failed) return false;
         try {
             if (!resolved) {
                 svc = installed(SVC);
-                if (installed(PLASMO) != null) plasmo = PlasmoCaptureHandoff.register();
+                hasPlasmo = installed(PLASMO) != null;
                 resolved = true;
             }
-            boolean svcReady = pauseSvc();
-            boolean plasmoReady = plasmo == null || plasmo.pause();
-            return svcReady && plasmoReady;
+            boolean svcReady = provider == Provider.SIMPLE_VOICE_CHAT || pauseSvc();
+            boolean plasmoReady = provider == Provider.PLASMO_VOICE || pausePlasmo();
+            if (!svcReady || !plasmoReady) return false;
+            if (nativeReleased) {
+                if (provider == Provider.SIMPLE_VOICE_CHAT) resumeSvcIfPaused();
+                if (provider == Provider.PLASMO_VOICE && plasmo != null) plasmo.resume();
+            }
+            return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             failed = true;
             LogUtils.getLogger().warn("ExpertBridge could not pause an external microphone", failure);
             return false;
         }
+    }
+
+    private boolean pausePlasmo() {
+        if (!hasPlasmo) return true;
+        if (plasmo == null) plasmo = PlasmoCaptureHandoff.register();
+        return plasmo.pause();
     }
 
     private boolean pauseSvc() throws ReflectiveOperationException {
@@ -56,15 +81,13 @@ final class ExternalVoiceCapture {
         return svcLease == null || !svcLease.stoppedThread().isAlive();
     }
 
-    void resume() {
-        failed = false;
+    private void resumeSvcIfPaused() {
         try {
             resumeSvc();
-        } catch (ReflectiveOperationException | LinkageError failure) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             svcLease = null;
             LogUtils.getLogger().warn("ExpertBridge could not resume Simple Voice Chat capture", failure);
         }
-        if (plasmo != null) plasmo.resume();
     }
 
     private void resumeSvc() throws ReflectiveOperationException {
