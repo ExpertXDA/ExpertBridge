@@ -1,6 +1,12 @@
 package dev.expertbridge.examples;
 
+import dev.expertbridge.api.ActionId;
+import dev.expertbridge.api.ExpertBridgeApi;
 import dev.expertbridge.api.Multimedia;
+import dev.expertbridge.api.UiDocument;
+import dev.expertbridge.api.UiLiveVideo;
+import dev.expertbridge.api.UiNodes;
+import dev.expertbridge.api.Uis;
 import dev.expertbridge.api.Multimedia.*;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
@@ -19,14 +25,18 @@ import org.bukkit.scheduler.BukkitTask;
 /** Media API examples. Game state is read on the server thread and frames are generated off-thread. */
 final class MultimediaExample implements CommandExecutor, AutoCloseable {
     private final VisualExamplesPlugin plugin;
+    private static final ActionId MEDIA_HUD = new ActionId("expertbridgeexamples:video");
     private final Multimedia media;
+    private final Uis uis;
+    private Uis.Owner huds;
     private Owner owner;
     private BukkitTask expiration;
     private Thread worker;
 
-    MultimediaExample(VisualExamplesPlugin plugin, Multimedia media) {
+    MultimediaExample(VisualExamplesPlugin plugin, ExpertBridgeApi bridge) {
         this.plugin = plugin;
-        this.media = media;
+        this.media = bridge.multimedia();
+        this.uis = bridge.uis();
         Objects.requireNonNull(plugin.getCommand("bridgemedia")).setExecutor(this);
     }
 
@@ -49,9 +59,10 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             return true;
         }
         if (!example.equals("room") && arguments.length != 2) return false;
-        if (!java.util.Set.of("room", "tone", "spatial", "clip").contains(example)) return false;
-        if (media.capabilities(viewer.getUniqueId()).availableAudio().isEmpty() && !example.equals("clip")
-                || example.equals("clip") && !media.capabilities(viewer.getUniqueId()).video()) {
+        if (!java.util.Set.of("room", "tone", "spatial", "clip", "hud").contains(example)) return false;
+        boolean video = example.equals("clip") || example.equals("hud");
+        var capabilities = media.capabilities(viewer.getUniqueId());
+        if (video ? !capabilities.video() : capabilities.availableAudio().isEmpty()) {
             sender.sendMessage("The target has no compatible media provider.");
             return true;
         }
@@ -61,28 +72,44 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
             Channel audio = owner.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
             audio.access(viewer.getUniqueId(), Access.BOTH);
             audio.access(publisher.getUniqueId(), Access.BOTH);
-            Channel video = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
-            video.access(viewer.getUniqueId(), new Access(false, true));
-            video.access(publisher.getUniqueId(), new Access(true, false));
+            Channel videoRoom = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+            videoRoom.access(viewer.getUniqueId(), new Access(false, true));
+            videoRoom.access(publisher.getUniqueId(), new Access(true, false));
             expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * 30);
-            sender.sendMessage("Example room opened for 30 seconds. The publisher can select video room " + video.id());
+            sender.sendMessage("Example room opened for 30 seconds. The publisher can select video room " + videoRoom.id());
             return true;
         }
-        boolean video = example.equals("clip");
         boolean spatial = example.equals("spatial");
         Channel room = owner.open(new Policy(video ? Format.JPEG : Format.PCM_16K_MONO,
                 spatial ? Routing.SPATIAL : Routing.DIRECT, video ? Category.PRESENTATION : Category.EFFECT,
                 spatial ? 24 : 0, 1));
         room.access(viewer.getUniqueId(), new Access(false, true));
         Source source = room.source();
+        if (example.equals("hud") && !showHud(viewer, room, source)) {
+            close();
+            sender.sendMessage("The target does not support live video in its HUD.");
+            return true;
+        }
         if (spatial) {
             var origin = viewer.getLocation().add(3, 0, 0);
             source.position(new Position(viewer.getWorld().getKey().toString(), origin.getX(), origin.getY(), origin.getZ()));
         }
         expiration = Bukkit.getScheduler().runTaskLater(plugin, this::close, 20L * 8);
         worker = Thread.startVirtualThread(() -> generate(source, video));
-        sender.sendMessage("Media example started. Open Audio and video on the target client to view a clip.");
+        sender.sendMessage(example.equals("clip")
+                ? "Media example started. Open Audio and video on the target client to view the clip."
+                : "Media example started.");
         return true;
+    }
+
+    private boolean showHud(Player player, Channel channel, Source source) {
+        var node = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).at(8, 8).size(122, 69)
+                .text("Waiting for video").liveVideo(new UiLiveVideo(channel.id(), source.id())).build();
+        var document = new UiDocument(MEDIA_HUD, 34, node, UiDocument.Surface.HUD);
+        var id = player.getUniqueId();
+        if (uis.capabilities(id).filter(peer -> peer.supports(document)).isEmpty()) return false;
+        huds = uis.register("expertbridgeexamples");
+        return huds.hud(id, document);
     }
 
     private void generate(Source source, boolean video) {
@@ -134,7 +161,9 @@ final class MultimediaExample implements CommandExecutor, AutoCloseable {
     @Override public void close() {
         if (expiration != null) expiration.cancel();
         if (worker != null) worker.interrupt();
+        if (huds != null) huds.close();
         if (owner != null) owner.close();
+        huds = null;
         expiration = null;
         worker = null;
         owner = null;

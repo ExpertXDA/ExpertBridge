@@ -33,6 +33,25 @@ External adapters use the official SVC or Plasmo server plugin when present. The
 
 **Watch in game** keeps the focused stream as an overlay while you play. Open Audio and video again to close the overlay. It disappears when the stream ends or your access is revoked.
 
+
+## Live video in a window or HUD
+
+Use a schema 34 window or HUD with a presentation-only node. Pass the active channel ID and, when you want a specific stream, its publisher UUID or programmatic source ID. Omitting the source selects the first available stream in that channel. Check the player's UI capability before opening the document.
+
+~~~java
+var video = UiNodes.node("room-video", UiDocument.Kind.LIVE_VIDEO)
+        .at(8, 8)
+        .size(144, 81)
+        .text("Waiting for video")
+        .liveVideo(new UiLiveVideo(channel.id(), source.id()))
+        .build();
+var hud = new UiDocument(new ActionId("myplugin:video"), 34, video, UiDocument.Surface.HUD);
+~~~
+
+A viewer needs receive access to the channel for both the window and the HUD. The node displays its text before the first frame and after the stream expires or access is revoked. Showing it never starts a camera, a screen share or a microphone. The client decodes visible streams off the render thread. Close the UI session when the viewer leaves and close the channel when its owner no longer needs it.
+
+Try /bridgemedia hud <player> with the visual-examples plugin to see the SDK's programmatic video source.
+
 The development verification record identifies which loader, provider and media scenarios ran on production-form JARs.
 
 On an isolated server, install the visual-examples plugin to try the compiled media SDK example. Use /bridgemedia clip <player> for a JPEG source, /bridgemedia tone <player> for direct audio, /bridgemedia spatial <player> for a source anchored three blocks from the listener, and /bridgemedia room <viewer> <publisher> for an explicitly granted video room and two-way voice. /bridgemedia stop closes the current example.

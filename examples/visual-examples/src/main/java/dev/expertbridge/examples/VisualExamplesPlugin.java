@@ -27,7 +27,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
         Objects.requireNonNull(getCommand("bridgevisual")).setExecutor(this);
         Bukkit.getPluginManager().registerEvents(this, this);
         if (bridge.hasPhysics()) springs = new SpringExample(this, bridge);
-        if (bridge.hasMultimedia()) multimedia = new MultimediaExample(this, bridge.multimedia());
+        if (bridge.hasMultimedia()) multimedia = new MultimediaExample(this, bridge);
     }
 
     @Override
