@@ -23,15 +23,16 @@ import javax.net.ssl.SSLSocket;
 public final class MultimediaClientLink implements AutoCloseable {
     public record Output(UUID channel, UUID source, Category category, float gain, Coordinates position, Frame frame) { }
     public record Coordinates(double x, double y, double z) { }
+    private record Grant(Access access, long generation) { }
     private record RawMicConsent(UUID channel) { }
-    private record Publish(UUID channel, RawMicConsent consent, Frame frame) { }
+    private record Publish(UUID channel, long generation, RawMicConsent consent, Frame frame) { }
     private record Controls(boolean muted, boolean deafened) { }
 
     private final MultimediaControl.Endpoint offer;
     private final InetAddress host;
     private final Consumer<Output> receiver;
     private final Runnable ended;
-    private final ConcurrentHashMap<UUID, Access> grants = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Grant> grants = new ConcurrentHashMap<>();
     private final LinkedBlockingDeque<Publish> outbound;
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -39,6 +40,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile RawMicConsent rawMicConsent;
     private volatile SSLSocket socket;
     private volatile boolean connected;
+    private long nextGrant;
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver, Runnable ended) {
         this.offer = offer;
@@ -49,7 +51,25 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean connected() { return connected && !closed.get(); }
-    public Access access(UUID channel) { return grants.getOrDefault(channel, Access.NONE); }
+    public Access access(UUID channel) {
+        var grant = grants.get(channel);
+        return grant == null ? Access.NONE : grant.access();
+    }
+
+    public long grantGeneration(UUID channel) {
+        var grant = grants.get(channel);
+        return grant == null ? 0 : grant.generation();
+    }
+
+    public boolean canReceive(UUID channel, long generation) {
+        var grant = grants.get(channel);
+        return connected() && grant != null && grant.generation() == generation && grant.access().receive();
+    }
+
+    public boolean canPublish(UUID channel, long generation) {
+        var grant = grants.get(channel);
+        return connected() && grant != null && grant.generation() == generation && grant.access().publish();
+    }
     public java.util.Set<UUID> channels() { return java.util.Set.copyOf(grants.keySet()); }
 
     public void start() {
@@ -57,9 +77,14 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean publish(UUID channel, Frame frame, boolean shareWithPlugin) {
-        if (!connected() || frame.format().medium() != offer.medium() || !access(channel).publish()) return false;
+        return publish(channel, grantGeneration(channel), frame, shareWithPlugin);
+    }
+
+    public boolean publish(UUID channel, long generation, Frame frame, boolean shareWithPlugin) {
+        if (frame.format().medium() != offer.medium() || !canPublish(channel, generation)) return false;
         var consent = rawMicConsent;
-        var publication = new Publish(channel, shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame);
+        var publication = new Publish(channel, generation,
+                shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame);
         if (outbound.offerLast(publication)) return true;
         outbound.pollFirst();
         return outbound.offerLast(publication);
@@ -83,7 +108,8 @@ public final class MultimediaClientLink implements AutoCloseable {
         if (access.equals(Access.NONE)) grants.remove(channel);
         else {
             if (grants.size() >= 128 && !grants.containsKey(channel)) throw new IOException("Media grant limit");
-            grants.put(channel, access);
+            var previous = grants.get(channel);
+            if (previous == null || !previous.access().equals(access)) grants.put(channel, new Grant(access, ++nextGrant));
         }
     }
 
@@ -159,7 +185,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.writeBoolean(current.deafened());
                     sent = current;
                 }
-                if (publish != null && access(publish.channel()).publish()) {
+                if (publish != null && canPublish(publish.channel(), publish.generation())) {
                     out.writeByte(MultimediaData.PUBLISH);
                     MultimediaData.writeId(out, publish.channel());
                     out.writeBoolean(publish.consent() != null && publish.consent() == rawMicConsent);

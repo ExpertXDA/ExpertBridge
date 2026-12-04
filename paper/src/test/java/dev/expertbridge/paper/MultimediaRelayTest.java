@@ -58,11 +58,13 @@ class MultimediaRelayTest {
                 assertNull(uninvited.poll(150, TimeUnit.MILLISECONDS));
                 assertTrue(sender.publish(audio.id(), pcm(2), true));
                 assertNull(frames.poll(250, TimeUnit.MILLISECONDS));
+                long oldGrant = sender.grantGeneration(audio.id());
                 audio.access(SENDER, Access.NONE);
                 await(() -> !sender.access(audio.id()).publish());
                 audio.access(SENDER, Access.BOTH);
                 await(() -> sender.access(audio.id()).publish());
                 assertFalse(sender.sharesMicrophone(audio.id()));
+                assertFalse(sender.publish(audio.id(), oldGrant, pcm(3), true));
                 assertTrue(sender.publish(audio.id(), pcm(3), true));
                 assertEquals(3, frames.poll(4, TimeUnit.SECONDS).frame().sequence());
                 assertNull(raw.poll(150, TimeUnit.MILLISECONDS));
@@ -97,6 +99,7 @@ class MultimediaRelayTest {
             }
             try (var viewer = client(offer, frames)) {
                 await(() -> viewer.access(video.id()).receive());
+                long originalGrant = viewer.grantGeneration(video.id());
                 var replayed = new java.util.concurrent.CountDownLatch(1);
                 try (var replay = new MultimediaClientLink(offer, LOOPBACK, frames::offer, replayed::countDown)) {
                     replay.start();
@@ -111,6 +114,11 @@ class MultimediaRelayTest {
                 assertEquals(source.id(), delivered.source());
                 assertArrayEquals(bytes.toByteArray(), delivered.frame().payload());
                 assertEquals(0, audioLane.connected());
+                video.access(VIEWER, Access.NONE);
+                await(() -> viewer.grantGeneration(video.id()) == 0);
+                video.access(VIEWER, new Access(false, true));
+                await(() -> viewer.access(video.id()).receive());
+                assertNotEquals(originalGrant, viewer.grantGeneration(video.id()));
             }
         }
     }
