@@ -18,6 +18,7 @@ if (bridge != null && bridge.hasPhysics()) {
 | `resourceProfiles()` | Versioned dependencies and readiness per viewer |
 | `physics()` | Shared motion kernels and authoritative state updates |
 | `sceneMedia()`, `clientNotices()` | Scene playback and client notices |
+| `multimedia()` | [Live voice, video and programmatic sources](MULTIMEDIA_API.md) |
 
 Check the service and viewer capability before using an optional feature. Register on the owning platform thread. Recheck ownership and permissions before acting on an input event. Close owners and subscriptions on plugin disable.
 

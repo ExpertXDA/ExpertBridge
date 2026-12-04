@@ -29,6 +29,10 @@ External adapters use the official SVC or Plasmo server plugin when present. The
 
 **Choose video source** lists Minecraft, available monitors and Windows application windows. Windows cameras require a local FFmpeg executable with DirectShow support on PATH. Select the granted video room and a 360p or 720p profile, then select **Start sharing**. The client shows the room identifier. Previewing a monitor, window or camera displays one frame locally without sending it. Select **Stop sharing** to end capture without leaving the audio room. A single source can be shared at a time. Window capture uses the selected application's client area. The client stops on loss of publishing permission or connection. Video capture publishes no application audio.
 
+**Expand video** opens a grid of up to four received streams. Click a stream to focus it, and click it again to return to the grid. The viewer removes revoked and expired streams. With an already enabled native microphone, you can speak while the expanded viewer is open.
+
+**Watch in game** keeps the focused stream as an overlay while you play. Open Audio and video again to close the overlay. It disappears when the stream ends or your access is revoked.
+
 The development verification record identifies which loader, provider and media scenarios ran on production-form JARs.
 
 On an isolated server, install the visual-examples plugin to try the compiled media SDK example. Use /bridgemedia clip <player> for a JPEG source, /bridgemedia tone <player> for direct audio, /bridgemedia spatial <player> for a source anchored three blocks from the listener, and /bridgemedia room <viewer> <publisher> for an explicitly granted video room and two-way voice. /bridgemedia stop closes the current example.

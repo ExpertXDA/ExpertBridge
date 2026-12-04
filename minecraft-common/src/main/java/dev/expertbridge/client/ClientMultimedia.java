@@ -291,7 +291,7 @@ final class ClientMultimedia {
         if (epoch == 0) return;
         if (LANES.isEmpty()) {
             if (ears != null) stopPlayback();
-            if (ClientMultimediaVideo.sharing() || ClientMultimediaVideo.videoWidth() != 0)
+            if (ClientMultimediaVideo.sharing() || ClientMultimediaVideo.VIEWS.hasFrames())
                 ClientMultimediaVideo.tick(client, null);
             return;
         }
@@ -303,7 +303,8 @@ final class ClientMultimedia {
         if (audio != null) {
             var settings = inputSettings();
             boolean listeningForSpeech = microphone && microphoneError == null && activeProvider == Provider.NATIVE
-                    && client.isWindowActive() && client.screen == null && client.getOverlay() == null
+                    && client.isWindowActive() && client.getOverlay() == null
+                    && (client.screen == null || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo())
                     && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
             UUID wanted = listeningForSpeech ? audio.publisher() : null;
             if (!Objects.equals(audio.talkChannel, wanted)) {

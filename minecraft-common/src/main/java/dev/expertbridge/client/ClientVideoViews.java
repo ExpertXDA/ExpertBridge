@@ -1,0 +1,202 @@
+package dev.expertbridge.client;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import dev.expertbridge.core.MultimediaClientLink;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.UUID;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+
+/** Keeps one recent frame per visible source. Decoding runs off-thread, textures live on the render thread. */
+final class ClientVideoViews {
+    private static final int MAX_VIEWS = 4;
+    private static final long VIEW_TIMEOUT = 2_000_000_000L;
+    private final Object inbox = new Object();
+    private final LinkedHashMap<Key, Pending> pending = new LinkedHashMap<>();
+    private final LinkedHashMap<Key, Picture> ready = new LinkedHashMap<>();
+    private final LinkedHashMap<Key, Long> admitted = new LinkedHashMap<>();
+    private final LinkedHashMap<Key, Tile> tiles = new LinkedHashMap<>();
+    private boolean viewing;
+    private boolean decoding;
+    private long generation;
+    private boolean screen;
+    private Key overlay;
+
+    record Key(MultimediaClientLink link, UUID channel, UUID source, long grant) { }
+
+    record Tile(Key key, Identifier texture, DynamicTexture image, int width, int height, long received) { }
+
+    private record Pending(byte[] jpeg, long received, long generation) { }
+
+    private record Picture(Key key, int width, int height, int[] pixels, long received) { }
+
+    void offer(MultimediaClientLink link, MultimediaClientLink.Output output) {
+        var key = new Key(link, output.channel(), output.source(), link.grantGeneration(output.channel()));
+        synchronized (inbox) {
+            if (!viewing || !current(key, link)) return;
+            if (!admitted.containsKey(key) && admitted.size() >= MAX_VIEWS) return;
+            long now = System.nanoTime();
+            admitted.put(key, now);
+            pending.put(key, new Pending(output.frame().payload(), now, generation));
+            if (!decoding) {
+                decoding = true;
+                Thread.startVirtualThread(this::decode);
+            }
+        }
+    }
+
+    private void decode() {
+        while (true) {
+            Key key;
+            Pending frame;
+            synchronized (inbox) {
+                var entry = pending.pollFirstEntry();
+                if (entry == null) {
+                    decoding = false;
+                    return;
+                }
+                key = entry.getKey();
+                frame = entry.getValue();
+            }
+            var picture = read(key, frame);
+            if (picture == null) continue;
+            synchronized (inbox) {
+                if (viewing && frame.generation() == generation && admitted.containsKey(key)) ready.put(key, picture);
+            }
+        }
+    }
+
+    private static Picture read(Key key, Pending frame) {
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(frame.jpeg()))) {
+            var readers = ImageIO.getImageReadersByFormatName("JPEG");
+            if (!readers.hasNext()) return null;
+            var reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0), height = reader.getHeight(0);
+                if (width < 1 || height < 1 || width > 1280 || height > 720) return null;
+                var image = reader.read(0);
+                return new Picture(key, width, height, image.getRGB(0, 0, width, height, null, 0, width), frame.received());
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | RuntimeException invalid) {
+            return null;
+        }
+    }
+
+    void tick(Minecraft client, MultimediaClientLink link) {
+        long now = System.nanoTime();
+        for (var tile : List.copyOf(tiles.values())) {
+            if (!current(tile.key(), link) || now - tile.received() >= VIEW_TIMEOUT) release(client, tile.key());
+        }
+        List<Picture> decoded;
+        synchronized (inbox) {
+            admitted.entrySet().removeIf(entry -> !current(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
+            pending.keySet().retainAll(admitted.keySet());
+            ready.keySet().retainAll(admitted.keySet());
+            decoded = new ArrayList<>(ready.values());
+            ready.clear();
+        }
+        for (var picture : decoded) if (now - picture.received() < VIEW_TIMEOUT && current(picture.key(), link)) upload(client, picture);
+        if (overlay != null && !tiles.containsKey(overlay)) {
+            overlay = null;
+            viewing(screen);
+        }
+    }
+
+    private static boolean current(Key key, MultimediaClientLink link) {
+        return key.link() == link && link.canReceive(key.channel(), key.grant());
+    }
+
+    private void upload(Minecraft client, Picture frame) {
+        var key = frame.key();
+        var tile = tiles.get(key);
+        if (tile != null && (tile.width() != frame.width() || tile.height() != frame.height())) {
+            release(client, key);
+            tile = null;
+        }
+        if (tile == null) {
+            if (tiles.size() >= MAX_VIEWS) return;
+            var id = Identifier.fromNamespaceAndPath("expertbridge", "live_video/" + key.channel() + "/" + key.source());
+            var image = new DynamicTexture(() -> "ExpertBridge live video", new NativeImage(frame.width(), frame.height(), false));
+            client.getTextureManager().register(id, image);
+            tile = new Tile(key, id, image, frame.width(), frame.height(), frame.received());
+        }
+        var pixels = tile.image().getPixels();
+        for (int i = 0; i < frame.pixels().length; i++) pixels.setPixel(i % frame.width(), i / frame.width(), frame.pixels()[i]);
+        tile.image().upload();
+        tiles.put(key, new Tile(key, tile.texture(), tile.image(), frame.width(), frame.height(), frame.received()));
+    }
+
+    List<Tile> tiles() { return tiles.values().stream().filter(tile -> current(tile.key(), tile.key().link())).toList(); }
+
+    boolean hasFrames() { return !tiles.isEmpty(); }
+
+    void screen(boolean open) {
+        screen = open;
+        viewing(screen || overlay != null);
+    }
+
+    boolean hasOverlay() { return overlay != null; }
+
+    void toggleOverlay(Key wanted) {
+        overlay = overlay == null && tiles.containsKey(wanted) ? wanted : null;
+        viewing(screen || overlay != null);
+    }
+
+    void renderOverlay(GuiGraphics graphics) {
+        var tile = tiles.get(overlay);
+        if (tile == null || !current(tile.key(), tile.key().link())) return;
+        int width = Math.min(140, graphics.guiWidth() / 3);
+        int height = Math.max(1, (int) (width * Math.min(.60, tile.height() / (double) tile.width())));
+        int x = graphics.guiWidth() - width - 8;
+        int y = Math.max(8, graphics.guiHeight() - 55 - height);
+        graphics.fill(x - 2, y - 2, x + width + 2, y + height + 2, 0xee101827);
+        draw(graphics, tile, x, y, width, height);
+    }
+
+    static void draw(GuiGraphics graphics, Tile tile, int x, int y, int width, int height) {
+        double scale = Math.min(width / (double) tile.width(), height / (double) tile.height());
+        int drawnWidth = Math.max(1, (int) (tile.width() * scale));
+        int drawnHeight = Math.max(1, (int) (tile.height() * scale));
+        graphics.blit(RenderPipelines.GUI_TEXTURED, tile.texture(), x + (width - drawnWidth) / 2,
+                y + (height - drawnHeight) / 2, 0, 0, drawnWidth, drawnHeight,
+                tile.width(), tile.height(), tile.width(), tile.height());
+    }
+
+    void reset() {
+        screen = false;
+        overlay = null;
+        viewing(false);
+    }
+
+    private void viewing(boolean value) {
+        synchronized (inbox) {
+            if (viewing == value) return;
+            viewing = value;
+            generation++;
+            pending.clear();
+            ready.clear();
+            admitted.clear();
+        }
+        if (!value) {
+            var client = Minecraft.getInstance();
+            for (var key : List.copyOf(tiles.keySet())) release(client, key);
+        }
+    }
+
+    private void release(Minecraft client, Key key) {
+        var tile = tiles.remove(key);
+        if (tile != null) client.getTextureManager().release(tile.texture());
+    }
+}

@@ -2,11 +2,13 @@ package dev.expertbridge.client;
 
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 final class BridgeMultimediaScreen extends Screen {
@@ -14,6 +16,10 @@ final class BridgeMultimediaScreen extends Screen {
     private Button share;
     private Button rawMicrophone;
     private boolean sideBySide;
+    private boolean expanded;
+    private Button expand;
+    private Button overlay;
+    private ClientVideoViews.Key pinned;
     private int controlsLeft;
     private int controlsWidth;
 
@@ -35,7 +41,24 @@ final class BridgeMultimediaScreen extends Screen {
     }
 
     @Override protected void init() {
-        ClientMultimediaVideo.viewing(true);
+        ClientMultimediaVideo.VIEWS.screen(true);
+        int buttonWidth = Math.min(100, (width - 20) / 3);
+        int left = (width - buttonWidth * 3 - 10) / 2;
+        expand = addRenderableWidget(Button.builder(ClientBridge.text(expanded ? "media_show_controls" : "media_expand_video"), button -> {
+            expanded = !expanded;
+            rebuildWidgets();
+        }).bounds(left, height - 27, buttonWidth, 20).build());
+        overlay = addRenderableWidget(Button.builder(overlayLabel(), button -> {
+            var tiles = ClientMultimediaVideo.VIEWS.tiles();
+            var wanted = tiles.stream().filter(tile -> tile.key().equals(pinned)).findFirst()
+                    .orElse(tiles.isEmpty() ? null : tiles.getFirst());
+            ClientMultimediaVideo.VIEWS.toggleOverlay(wanted == null ? null : wanted.key());
+            if (ClientMultimediaVideo.VIEWS.hasOverlay()) minecraft.setScreen(null);
+            else button.setMessage(overlayLabel());
+        }).bounds(left + buttonWidth + 5, height - 27, buttonWidth, 20).build());
+        addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
+                .bounds(left + buttonWidth * 2 + 10, height - 27, buttonWidth, 20).build());
+        if (expanded) return;
         sideBySide = width >= 406;
         controlsWidth = sideBySide ? Math.min(254, width / 2 - 24) : Math.min(254, width - 16);
         controlsLeft = sideBySide ? 12 : (width - controlsWidth) / 2;
@@ -55,13 +78,15 @@ final class BridgeMultimediaScreen extends Screen {
         addRenderableWidget(Button.builder(ClientBridge.text("media_voice_devices"), button ->
                 minecraft.setScreen(new BridgeVoiceDeviceScreen(this)))
                 .bounds(controlsLeft, 168, controlsWidth, 20).build());
-        addRenderableWidget(Button.builder(ClientBridge.text("close"), button -> onClose())
-                .bounds(width / 2 - 65, height - 27, 130, 20).build());
         tick();
     }
 
     private static Component shareLabel() {
         return ClientBridge.text(ClientMultimediaVideo.sharing() ? "media_capture_stop" : "media_capture_choose");
+    }
+
+    private static Component overlayLabel() {
+        return ClientBridge.text(ClientMultimediaVideo.VIEWS.hasOverlay() ? "media_overlay_stop" : "media_overlay_start");
     }
 
     private static Component preference() {
@@ -77,6 +102,10 @@ final class BridgeMultimediaScreen extends Screen {
     }
 
     @Override public void tick() {
+        expand.active = expanded || ClientMultimedia.connected(Medium.VIDEO);
+        overlay.active = ClientMultimediaVideo.VIEWS.hasOverlay() || ClientMultimediaVideo.VIEWS.hasFrames();
+        overlay.setMessage(overlayLabel());
+        if (expanded) return;
         rawMicrophone.active = ClientMultimedia.shareAvailable();
         rawMicrophone.setMessage(state("media_raw", ClientMultimedia.share()));
         share.active = ClientMultimediaVideo.sharing() || ClientMultimediaVideo.canShare(ClientMultimedia.video());
@@ -86,6 +115,10 @@ final class BridgeMultimediaScreen extends Screen {
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         super.render(graphics, mouseX, mouseY, delta);
         graphics.drawCenteredString(font, title, width / 2, 10, 0xffffffff);
+        if (expanded) {
+            drawVideo(graphics, videoCells(), mouseX, mouseY);
+            return;
+        }
         graphics.drawCenteredString(font, ClientBridge.text("media_status",
                 provider(ClientMultimedia.activeProvider(), "media_idle"),
                 ClientBridge.text(ClientMultimedia.connected(Medium.VIDEO) ? "media_connected" : "media_idle")),
@@ -101,20 +134,60 @@ final class BridgeMultimediaScreen extends Screen {
             graphics.drawCenteredString(font, ClientBridge.text("media_audio_error", ClientMultimedia.error()), width / 2, 191, 0xffffaaaa);
         else if (preferred != null && !ClientMultimedia.providerAvailable(preferred))
             graphics.drawCenteredString(font, ClientBridge.text("media_provider_unavailable", provider(preferred, "media_idle")), width / 2, 191, 0xffffaaaa);
-        int w = ClientMultimediaVideo.videoWidth(), h = ClientMultimediaVideo.videoHeight();
-        int viewLeft = sideBySide ? controlsLeft + controlsWidth + 12 : 8;
-        int viewTop = sideBySide ? 48 : 206;
-        int viewWidth = width - viewLeft - 8;
-        int viewHeight = height - viewTop - 32;
-        if (w == 0 || viewHeight < 12 || viewWidth < 12) return;
-        double scale = Math.min(viewWidth / (double) w, viewHeight / (double) h);
-        int drawnW = Math.max(1, (int) (w * scale)), drawnH = Math.max(1, (int) (h * scale));
-        graphics.blit(RenderPipelines.GUI_TEXTURED, ClientMultimediaVideo.TEXTURE,
-                viewLeft + (viewWidth - drawnW) / 2, viewTop,
-                0, 0, drawnW, drawnH, w, h, w, h);
+        drawVideo(graphics, videoCells(), mouseX, mouseY);
     }
 
-    @Override public void removed() { ClientMultimediaVideo.viewing(false); }
+    private record Cell(ClientVideoViews.Tile tile, int x, int y, int width, int height) {
+        boolean hit(double px, double py) { return px >= x && px < x + width && py >= y && py < y + height; }
+    }
+
+    private List<Cell> videoCells() {
+        var tiles = ClientMultimediaVideo.VIEWS.tiles();
+        if (tiles.isEmpty()) return List.of();
+        int left = !expanded && sideBySide ? controlsLeft + controlsWidth + 12 : 8;
+        int top = expanded ? 29 : sideBySide ? 48 : 206;
+        int regionWidth = width - left - 8;
+        int regionHeight = height - top - 33;
+        if (regionWidth < 18 || regionHeight < 18) return List.of();
+        if (pinned != null) {
+            for (var tile : tiles) if (pinned.equals(tile.key())) return List.of(new Cell(tile, left, top, regionWidth, regionHeight));
+            pinned = null;
+        }
+        int columns = Math.min(tiles.size(), 2);
+        int rows = (tiles.size() + columns - 1) / columns;
+        int cellWidth = (regionWidth - 4 * (columns - 1)) / columns;
+        int cellHeight = (regionHeight - 4 * (rows - 1)) / rows;
+        var cells = new ArrayList<Cell>(tiles.size());
+        for (int i = 0; i < tiles.size(); i++) cells.add(new Cell(tiles.get(i),
+                left + (i % columns) * (cellWidth + 4), top + (i / columns) * (cellHeight + 4), cellWidth, cellHeight));
+        return cells;
+    }
+
+    private void drawVideo(GuiGraphics graphics, List<Cell> cells, int mouseX, int mouseY) {
+        for (var cell : cells) {
+            var tile = cell.tile();
+            graphics.fill(cell.x(), cell.y(), cell.x() + cell.width(), cell.y() + cell.height(), 0xaa101827);
+            ClientVideoViews.draw(graphics, tile, cell.x(), cell.y(), cell.width(), cell.height());
+            if (cell.hit(mouseX, mouseY)) {
+                var name = minecraft.getConnection() == null ? null : minecraft.getConnection().getPlayerInfo(tile.key().source());
+                if (name != null) graphics.drawString(font, name.getProfile().name(), cell.x() + 4, cell.y() + 4, 0xffffffff);
+            }
+        }
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
+        if (super.mouseClicked(event, twice)) return true;
+        if (event.button() == 0) for (var cell : videoCells()) {
+            if (!cell.hit(event.x(), event.y())) continue;
+            pinned = cell.tile().key().equals(pinned) ? null : cell.tile().key();
+            return true;
+        }
+        return false;
+    }
+
+    boolean watchingVideo() { return expanded; }
+
+    @Override public void removed() { ClientMultimediaVideo.VIEWS.screen(false); }
     @Override public void onClose() { minecraft.setScreen(parent); }
     @Override public boolean isPauseScreen() { return false; }
 }

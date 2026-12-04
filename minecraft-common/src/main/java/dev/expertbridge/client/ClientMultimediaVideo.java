@@ -1,46 +1,32 @@
 package dev.expertbridge.client;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.core.MultimediaClientLink;
+import com.mojang.blaze3d.platform.NativeImage;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import javax.imageio.ImageIO;
-import javax.imageio.stream.MemoryCacheImageInputStream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
-import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.resources.Identifier;
 
-/** One on-demand video viewer and one locally enabled capture. */
+/** Video reception and one explicitly enabled local capture. */
 final class ClientMultimediaVideo {
-    static final Identifier TEXTURE = Identifier.fromNamespaceAndPath("expertbridge", "live_video");
-    private static final long VIEW_TIMEOUT = 2_000_000_000L;
-    private static final AtomicReference<Pending> PENDING = new AtomicReference<>();
-    private static final AtomicReference<Picture> DECODED = new AtomicReference<>();
-    private static final AtomicBoolean DECODING = new AtomicBoolean();
+    static final ClientVideoViews VIEWS = new ClientVideoViews();
     private static final AtomicBoolean CAPTURING = new AtomicBoolean();
     private static final AtomicLong SEQUENCE = new AtomicLong();
-    private static volatile boolean viewing;
     private static volatile Capture sharing;
     private static volatile boolean captureFailed;
-    private static DynamicTexture texture;
-    private static Picture visible;
     private static long captureAt;
     private static long indicatorAt;
 
-    private record Pending(MultimediaClientLink link, MultimediaClientLink.Output output) { }
-    private record Picture(MultimediaClientLink link, UUID channel, int width, int height, int[] pixels, long received) { }
     private static final class Capture implements VideoCapture.Session {
         final MultimediaClientLink link;
         final UUID channel;
+        final long grant;
         final VideoCapture.Source source;
         final VideoCapture.Quality quality;
         volatile long lastFrame = System.nanoTime();
@@ -52,12 +38,13 @@ final class ClientMultimediaVideo {
         Capture(MultimediaClientLink link, UUID channel, VideoCapture.Source source, VideoCapture.Quality quality) {
             this.link = link;
             this.channel = channel;
+            this.grant = link.grantGeneration(channel);
             this.source = source;
             this.quality = quality;
         }
 
         @Override public boolean active() {
-            return sharing == this && link.connected() && link.access(channel).publish();
+            return sharing == this && link.canPublish(channel, grant);
         }
 
         @Override public boolean attach(Process process) {
@@ -83,7 +70,7 @@ final class ClientMultimediaVideo {
                         bytes = 0;
                     }
                     if (bytes + encoded.length > quality.bytesPerSecond) return;
-                    if (link.publish(channel, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), false))
+                    if (link.publish(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), false))
                         bytes += encoded.length;
                 }
             } catch (IOException | RuntimeException failure) {
@@ -107,57 +94,12 @@ final class ClientMultimediaVideo {
     private ClientMultimediaVideo() { }
 
     static void offer(MultimediaClientLink link, MultimediaClientLink.Output output) {
-        if (!viewing) return;
-        PENDING.set(new Pending(link, output));
-        if (DECODING.compareAndSet(false, true)) Thread.startVirtualThread(ClientMultimediaVideo::decode);
-    }
-
-    private static void decode() {
-        try {
-            Pending pending;
-            while (viewing && (pending = PENDING.getAndSet(null)) != null) {
-                var output = pending.output();
-                try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(output.frame().payload()))) {
-                    var readers = ImageIO.getImageReadersByFormatName("JPEG");
-                    if (!readers.hasNext()) return;
-                    var reader = readers.next();
-                    try {
-                        reader.setInput(input, true, true);
-                        int w = reader.getWidth(0), h = reader.getHeight(0);
-                        if (w < 1 || h < 1 || w > 1280 || h > 720) continue;
-                        var image = reader.read(0);
-                        DECODED.set(new Picture(pending.link(), output.channel(), w, h,
-                                image.getRGB(0, 0, w, h, null, 0, w), System.nanoTime()));
-                    } finally {
-                        reader.dispose();
-                    }
-                } catch (IOException | RuntimeException ignored) {
-                    // Invalid frames never reach texture allocation.
-                }
-            }
-        } finally {
-            DECODING.set(false);
-            if (viewing && PENDING.get() != null && DECODING.compareAndSet(false, true))
-                Thread.startVirtualThread(ClientMultimediaVideo::decode);
-        }
+        VIEWS.offer(link, output);
     }
 
     static void tick(Minecraft client, MultimediaClientLink link) {
-        var picture = DECODED.getAndSet(null);
-        if (viewing && picture != null && picture.link() == link && link.access(picture.channel()).receive()) {
-            if (texture != null && (visible.width() != picture.width() || visible.height() != picture.height())) release();
-            if (texture == null) {
-                texture = new DynamicTexture(() -> "ExpertBridge live video", new NativeImage(picture.width(), picture.height(), false));
-                client.getTextureManager().register(TEXTURE, texture);
-            }
-            var pixels = texture.getPixels();
-            for (int i = 0; i < picture.pixels().length; i++) pixels.setPixel(i % picture.width(), i / picture.width(), picture.pixels()[i]);
-            texture.upload();
-            visible = picture;
-        }
+        VIEWS.tick(client, link);
         long now = System.nanoTime();
-        if (visible != null && (visible.link() != link || !link.access(visible.channel()).receive() || now - visible.received() >= VIEW_TIMEOUT))
-            release();
         var capture = sharing;
         if (capture == null) return;
         if (capture.link != link || !capture.active()) {
@@ -203,15 +145,6 @@ final class ClientMultimediaVideo {
         }
     }
 
-    static void viewing(boolean value) {
-        viewing = value;
-        if (!value) {
-            PENDING.set(null);
-            DECODED.set(null);
-            release();
-        }
-    }
-
     static boolean canShare(MultimediaClientLink link) { return !publishers(link).isEmpty(); }
 
     static List<UUID> publishers(MultimediaClientLink link) {
@@ -244,18 +177,9 @@ final class ClientMultimediaVideo {
         if (capture.worker != null && capture.worker != Thread.currentThread()) capture.worker.interrupt();
     }
 
-    static int videoWidth() { return visible == null ? 0 : visible.width(); }
-    static int videoHeight() { return visible == null ? 0 : visible.height(); }
-
     static void reset() {
         stopSharing();
         captureFailed = false;
-        viewing(false);
-    }
-
-    private static void release() {
-        if (texture != null) Minecraft.getInstance().getTextureManager().release(TEXTURE);
-        visible = null;
-        texture = null;
+        VIEWS.reset();
     }
 }

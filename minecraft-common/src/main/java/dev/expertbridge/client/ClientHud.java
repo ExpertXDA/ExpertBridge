@@ -55,6 +55,7 @@ public final class ClientHud {
                 || mc.level == null
                 || mc.options.hideGui
                 || mc.screen != null) return;
+        if (!ClientMultimediaVideo.sharing()) ClientMultimediaVideo.VIEWS.renderOverlay(graphics);
         for (var group : groups.values()){
             boolean inWorld=group.snapshot.document().root().control() instanceof UiStyledWindow style&&style.presentation().hudVisibility()==UiWidgetPresentation.HudVisibility.IN_WORLD||group.snapshot.document().root().control() instanceof UiHudProgram p&&p.visibility()==UiWidgetPresentation.HudVisibility.IN_WORLD;
             if(!inWorld&&(mc.player.isSpectator()||mc.player.isDeadOrDying()||mc.options.keyPlayerList.isDown()||mc.gui.getDebugOverlay().showDebugScreen()))continue;
