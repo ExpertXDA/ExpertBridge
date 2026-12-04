@@ -29,6 +29,8 @@ final class ClientMultimedia {
     private static volatile String microphoneError;
     private static volatile boolean processingFailed;
     private static final AtomicReference<VoiceProcessing> CAPTURE_PROCESSING = new AtomicReference<>();
+    private static final ExternalVoiceCapture EXTERNAL_CAPTURE = new ExternalVoiceCapture();
+    private static Lane captureOwner;
     private static VoiceInput.Settings inputSettings;
     private static volatile Ear ears;
     private static int availableProviders;
@@ -78,7 +80,8 @@ final class ClientMultimedia {
         }
 
         private synchronized void capture(UUID channel, VoiceInput.Settings settings) {
-            if (recording) return;
+            if (recording || captureOwner != null) return;
+            captureOwner = this;
             talkChannel = channel;
             recording = true;
             long generation = ++captureGeneration;
@@ -148,6 +151,9 @@ final class ClientMultimedia {
                         recording = false;
                         if (generation == captureGeneration) talkChannel = null;
                     }
+                    Minecraft.getInstance().execute(() -> {
+                        if (captureOwner == this) captureOwner = null;
+                    });
                 }
             }
         }
@@ -347,6 +353,10 @@ final class ClientMultimedia {
     }
 
     static void tick(Minecraft client) {
+        var audio = LANES.get(Medium.AUDIO);
+        UUID publisher = epoch != 0 && microphone && microphoneError == null && activeProvider == Provider.NATIVE
+                && audio != null && audio.link.connected() ? audio.publisher() : null;
+        if (publisher == null && captureOwner == null) EXTERNAL_CAPTURE.resume();
         if (epoch == 0) return;
         if (LANES.isEmpty()) {
             if (ears != null) stopPlayback();
@@ -358,16 +368,15 @@ final class ClientMultimedia {
             double yaw = Math.toRadians(client.player.getYRot());
             LISTENER.set(new Listener(client.player.getX(), client.player.getZ(), -Math.cos(yaw), -Math.sin(yaw)));
         }
-        var audio = LANES.get(Medium.AUDIO);
         if (audio != null) {
             var settings = inputSettings();
             boolean voiceScreen = client.screen == null
                     || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo()
                     || client.screen instanceof RemoteUiScreen remote && remote.allowsVoiceForLiveVideo(video());
-            boolean listeningForSpeech = microphone && microphoneError == null && activeProvider == Provider.NATIVE
+            boolean listeningForSpeech = publisher != null && EXTERNAL_CAPTURE.pause()
                     && client.isWindowActive() && client.getOverlay() == null && voiceScreen
                     && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
-            UUID wanted = listeningForSpeech ? audio.publisher() : null;
+            UUID wanted = listeningForSpeech ? publisher : null;
             if (!Objects.equals(audio.talkChannel, wanted)) {
                 audio.stopCapture();
                 if (wanted != null) audio.capture(wanted, settings);

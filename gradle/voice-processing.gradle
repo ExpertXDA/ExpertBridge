@@ -4,6 +4,13 @@ def nativePlatforms = [
     'macos-x86_64', 'macos-aarch64'
 ]
 
+repositories {
+    maven {
+        url = 'https://repo.plasmoverse.com/releases'
+        content { includeGroup 'su.plo.voice.api' }
+    }
+}
+
 configurations {
     bridgeVoiceBindings
     bridgeVoiceNatives
@@ -12,6 +19,8 @@ configurations {
 }
 
 dependencies {
+    compileOnly('su.plo.voice.api:client:2.1.17') { transitive = false }
+    compileOnly('su.plo.voice.api:common:2.1.17') { transitive = false }
     bridgeVoiceBindings(webRtcJava) { transitive = false }
     nativePlatforms.each { platform ->
         bridgeVoiceNatives("${webRtcJava}:${platform}") { transitive = false }
