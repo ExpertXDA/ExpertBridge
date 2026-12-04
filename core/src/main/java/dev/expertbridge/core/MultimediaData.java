@@ -24,12 +24,13 @@ public final class MultimediaData {
     public static final int MAGIC = 0x45424d31;
     static final String VIDEO_REVOKE_PROTOCOL = "expertbridge-video-revoke/1";
     static final String VIDEO_INPUT_PROTOCOL = "expertbridge-video-input/2";
+    static final String H264_PROTOCOL = "expertbridge-video-idr/5";
     static final String MESH_SCREEN_PROTOCOL = "expertbridge-video-mesh-screen/4";
     static final String BLOCK_SCREEN_PROTOCOL = "expertbridge-video-block-screen/3";
     static final int ALL_VIDEO_INPUTS = (1 << VideoInput.values().length) - 1;
     static final int MAX_SCREENS_PER_KIND = 32;
     public static final int PUBLISH = 1, GRANT = 2, OUTPUT = 3, CONTROLS = 4, KEEPALIVE = 5, REVOKE_VIDEO_SOURCE = 6;
-    static final int BLOCK_SCREENS = 7, MESH_SCREENS = 8;
+    static final int BLOCK_SCREENS = 7, MESH_SCREENS = 8, VIDEO_JPEG_ONLY = 9;
 
     sealed interface Presentation permits Screen, MeshView {
         UUID id();
@@ -42,7 +43,11 @@ public final class MultimediaData {
     private MultimediaData() { }
 
     static boolean supportsBlockScreens(String protocol) {
-        return BLOCK_SCREEN_PROTOCOL.equals(protocol) || MESH_SCREEN_PROTOCOL.equals(protocol);
+        return BLOCK_SCREEN_PROTOCOL.equals(protocol) || supportsMeshScreens(protocol);
+    }
+
+    static boolean supportsMeshScreens(String protocol) {
+        return MESH_SCREEN_PROTOCOL.equals(protocol) || H264_PROTOCOL.equals(protocol);
     }
 
     static int videoMask(Set<VideoInput> allowed) {

@@ -8,6 +8,7 @@ import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Policy;
 import dev.expertbridge.api.Multimedia.Routing;
 import dev.expertbridge.api.Multimedia.VideoInput;
+import dev.expertbridge.core.H264AccessUnit;
 import dev.expertbridge.core.MultimediaClientLink;
 import dev.expertbridge.core.MultimediaControl;
 import dev.expertbridge.core.MultimediaRelay;
@@ -221,6 +222,54 @@ class MultimediaRelayTest {
                 assertFalse(sender.publishVideo(id, camera, jpeg(3), VideoInput.CAMERA));
                 assertTrue(sender.publishVideo(id, sender.videoGrantGeneration(id, VideoInput.CAMERA), jpeg(3), VideoInput.CAMERA));
                 assertEquals(3, received.poll(4, TimeUnit.SECONDS).frame().sequence());
+            }
+        }
+    }
+
+    @Test void switchesToJpegForLegacyViewersAndDecoderFallbackWithoutChangingCaptureGrants() throws Exception {
+        // Baseline Annex B IDR for a 64x64 blue frame, including its SPS and PPS.
+        byte[] independent = java.util.Base64.getDecoder().decode(
+                "AAAAAQkQAAAAAWdCwArcQmwEQAAAAwBAAAAFA8SJ4AAAAAFozg8sgAAAAWWIhAS8RigADMTHAAF9aOAAIkMnJyddddddddddddeA");
+        byte[] unit = H264AccessUnit.pack(64, 64, independent);
+        assertThrows(IllegalArgumentException.class, () -> H264AccessUnit.pack(128, 64, independent));
+        var received = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var oldReceived = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var cert = PaperMediaCertificate.generate();
+        try (var router = new MultimediaRouter(ignored -> {}, error -> fail(error));
+             var owner = router.owner("Video");
+             var video = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+             var relay = new MultimediaRelay(router, Medium.VIDEO, cert.context(), cert.fingerprint(),
+                     new InetSocketAddress(LOOPBACK, 0))) {
+            var id = video.id();
+            video.access(SENDER, new Access(true, false));
+            video.access(VIEWER, new Access(false, true));
+            video.access(OUTSIDER, new Access(false, true));
+            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 1, 0), LOOPBACK,
+                         ignored -> {}, () -> {}, (channel, source) -> {}, true);
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 1, 0), LOOPBACK,
+                         received::offer, () -> {}, (channel, source) -> {}, true)) {
+                sender.start();
+                viewer.start();
+                await(() -> sender.preferredVideoFormat(id) == Format.H264_IDR && viewer.access(id).receive());
+                long screen = sender.videoGrantGeneration(id, VideoInput.SCREEN);
+                assertTrue(sender.publishVideo(id, screen, new Frame(Format.H264_IDR, 1, unit), VideoInput.SCREEN));
+                assertEquals(Format.H264_IDR, received.poll(4, TimeUnit.SECONDS).frame().format());
+
+                try (var legacy = client(relay.offer(OUTSIDER, 1, 0), oldReceived)) {
+                    await(() -> sender.preferredVideoFormat(id) == Format.JPEG && legacy.access(id).receive());
+                    assertEquals(screen, sender.videoGrantGeneration(id, VideoInput.SCREEN));
+                    assertFalse(sender.publishVideo(id, screen, new Frame(Format.H264_IDR, 2, unit), VideoInput.SCREEN));
+                    assertTrue(sender.publishVideo(id, screen, jpeg(2), VideoInput.SCREEN));
+                    assertEquals(Format.JPEG, oldReceived.poll(4, TimeUnit.SECONDS).frame().format());
+                    assertEquals(Format.JPEG, received.poll(4, TimeUnit.SECONDS).frame().format());
+                }
+
+                await(() -> sender.preferredVideoFormat(id) == Format.H264_IDR);
+                viewer.useJpegOnly();
+                await(() -> sender.preferredVideoFormat(id) == Format.JPEG);
+                assertEquals(screen, sender.videoGrantGeneration(id, VideoInput.SCREEN));
+                assertTrue(sender.publishVideo(id, screen, jpeg(3), VideoInput.SCREEN));
+                assertEquals(Format.JPEG, received.poll(4, TimeUnit.SECONDS).frame().format());
             }
         }
     }

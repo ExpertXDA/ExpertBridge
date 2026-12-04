@@ -61,7 +61,7 @@ public final class MultimediaRelay implements Closeable {
             if (medium == Medium.VIDEO) {
                 var parameters = listener.getSSLParameters();
                 parameters.setApplicationProtocols(new String[] {
-                        MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
+                        MultimediaData.H264_PROTOCOL, MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
                         MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
                 listener.setSSLParameters(parameters);
             }
@@ -189,6 +189,7 @@ public final class MultimediaRelay implements Closeable {
         final boolean typedVideo;
         final boolean supportsBlockScreens;
         final boolean supportsMeshScreens;
+        volatile boolean supportsH264;
         List<MultimediaData.Screen> pendingScreens;
         List<MultimediaData.MeshView> pendingMeshScreens;
         final Semaphore ready = new Semaphore(0, false);
@@ -203,7 +204,8 @@ public final class MultimediaRelay implements Closeable {
             this.out = out;
             String protocol = socket.getApplicationProtocol();
             supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
-            supportsMeshScreens = MultimediaData.MESH_SCREEN_PROTOCOL.equals(protocol);
+            supportsMeshScreens = MultimediaData.supportsMeshScreens(protocol);
+            supportsH264 = MultimediaData.H264_PROTOCOL.equals(protocol);
             typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
             scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
         }
@@ -213,11 +215,13 @@ public final class MultimediaRelay implements Closeable {
             queueGrant(channel, access, format, false, 0);
         }
 
-        @Override public void videoGrant(UUID channel, Access access, Set<VideoInput> allowed) {
+        @Override public boolean supportsH264() { return supportsH264; }
+
+        @Override public void videoGrant(UUID channel, Access access, Set<VideoInput> allowed, Format preferred) {
             int inputs = MultimediaData.videoMask(allowed);
             var presented = new Access(access.publish() && (typedVideo ? inputs != 0 : inputs == MultimediaData.ALL_VIDEO_INPUTS),
                     access.receive());
-            queueGrant(channel, presented, Format.JPEG, !access.receive(), inputs);
+            queueGrant(channel, presented, preferred, !access.receive(), inputs);
         }
 
         private void queueGrant(UUID channel, Access access, Format format, boolean resetReceive, int inputs) {
@@ -306,6 +310,11 @@ public final class MultimediaRelay implements Closeable {
                             synchronized (router) {
                                 if (!stopped.get()) router.controls(player, muted, deafened);
                             }
+                        }
+                        case MultimediaData.VIDEO_JPEG_ONLY -> {
+                            if (!supportsH264) throw new IOException("Unexpected video fallback");
+                            supportsH264 = false;
+                            router.videoFormatsChanged(player, this);
                         }
                         case MultimediaData.KEEPALIVE -> { }
                         default -> throw new IOException("Unexpected client media message");

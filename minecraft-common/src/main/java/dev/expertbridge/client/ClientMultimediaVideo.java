@@ -37,6 +37,10 @@ final class ClientMultimediaVideo {
         volatile long lastFrame = System.nanoTime();
         Thread worker;
         Process process;
+        private LiveVideoCodec encoder;
+        private VideoCapture.Quality encoderQuality;
+        private boolean encoderFailed;
+        private Format lastFormat;
         long budgetStart;
         int bytes;
         long pressureSince;
@@ -77,8 +81,10 @@ final class ClientMultimediaVideo {
                 if (attempted != quality()) return;
             }
             try {
-                byte[] encoded = VideoCapture.jpeg(image, attempted);
-                if (encoded.length > Format.JPEG.limit()) return;
+                byte[] encoded = encodeH264(image, attempted);
+                var format = encoded == null ? Format.JPEG : Format.H264_IDR;
+                if (encoded == null) encoded = VideoCapture.jpeg(image, attempted);
+                if (encoded.length > format.limit()) return;
                 synchronized (ClientMultimediaVideo.class) {
                     if (!active() || attempted != quality()) return;
                     long now = System.nanoTime();
@@ -87,11 +93,57 @@ final class ClientMultimediaVideo {
                         bytes = 0;
                     }
                     if (bytes + encoded.length > attempted.bytesPerSecond) return;
-                    if (link.publishVideo(channel, grant, new Frame(Format.JPEG, SEQUENCE.getAndIncrement(), encoded), source.input()))
+                    if (link.publishVideo(channel, grant, new Frame(format, SEQUENCE.getAndIncrement(), encoded), source.input())) {
                         bytes += encoded.length;
+                        if (lastFormat != format) {
+                            LiveVideoCodec.report(format == Format.H264_IDR ? "Publishing H.264 with NVENC" : "Publishing JPEG");
+                            lastFormat = format;
+                        }
+                    }
                 }
             } catch (IOException | RuntimeException failure) {
                 end(this, true);
+            }
+        }
+
+        private byte[] encodeH264(BufferedImage image, VideoCapture.Quality attempted) {
+            var size = LiveVideoCodec.captureSize(image, attempted);
+            LiveVideoCodec current;
+            synchronized (ClientMultimediaVideo.class) {
+                if (!active() || encoderFailed || link.preferredVideoFormat(channel) != Format.H264_IDR
+                        || size.width() < 64 || size.height() < 32) {
+                    closeEncoder();
+                    return null;
+                }
+                if (encoder != null && (encoderQuality != attempted || !encoder.size().equals(size))) closeEncoder();
+                current = encoder;
+            }
+            try {
+                if (current == null) {
+                    current = LiveVideoCodec.encoder(size, attempted);
+                    synchronized (ClientMultimediaVideo.class) {
+                        if (!active() || quality() != attempted) {
+                            current.close();
+                            return null;
+                        }
+                        encoder = current;
+                        encoderQuality = attempted;
+                    }
+                }
+                return current.encode(image);
+            } catch (IOException | RuntimeException unavailable) {
+                synchronized (ClientMultimediaVideo.class) {
+                    closeEncoder();
+                    if (active() && quality() == attempted) encoderFailed = true;
+                }
+                return null;
+            }
+        }
+
+        private void closeEncoder() {
+            if (encoder != null) {
+                encoder.close();
+                encoder = null;
             }
         }
 
@@ -116,6 +168,7 @@ final class ClientMultimediaVideo {
 
         private void setProfile(QualityStatus next) {
             profile = next;
+            closeEncoder();
             link.clearOutgoing();
         }
 
@@ -229,6 +282,7 @@ final class ClientMultimediaVideo {
         sharing = null;
         captureFailed = failure;
         capture.link.clearOutgoing();
+        capture.closeEncoder();
         if (capture.process != null) capture.process.destroyForcibly();
         if (capture.worker != null && capture.worker != Thread.currentThread()) capture.worker.interrupt();
     }

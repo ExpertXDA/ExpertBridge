@@ -28,7 +28,7 @@ import javax.net.ssl.SSLSocket;
 public final class MultimediaClientLink implements AutoCloseable {
     public record Output(UUID channel, UUID source, Category category, float gain, Coordinates position, Frame frame) { }
     public record Coordinates(double x, double y, double z) { }
-    private record Grant(Access access, long generation, long[] videoGenerations) {
+    private record Grant(Access access, long generation, long[] videoGenerations, Format preferred) {
         long videoGeneration(VideoInput input) { return videoGenerations[input.ordinal()]; }
     }
     private record RawMicConsent(UUID channel) { }
@@ -40,6 +40,8 @@ public final class MultimediaClientLink implements AutoCloseable {
     private final Consumer<Output> receiver;
     private final BiConsumer<UUID, UUID> revokedVideoSource;
     private final Runnable ended;
+    private final boolean h264Enabled;
+    private final AtomicBoolean jpegOnly = new AtomicBoolean();
     private final ConcurrentHashMap<UUID, Grant> grants = new ConcurrentHashMap<>();
     private final LinkedBlockingDeque<Publish> outbound;
     private final AtomicBoolean started = new AtomicBoolean();
@@ -60,6 +62,12 @@ public final class MultimediaClientLink implements AutoCloseable {
 
     public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver,
                                 Runnable ended, BiConsumer<UUID, UUID> revokedVideoSource) {
+        this(offer, host, receiver, ended, revokedVideoSource, false);
+    }
+
+    public MultimediaClientLink(MultimediaControl.Endpoint offer, InetAddress host, Consumer<Output> receiver,
+                                Runnable ended, BiConsumer<UUID, UUID> revokedVideoSource, boolean h264Enabled) {
+        this.h264Enabled = h264Enabled;
         this.revokedVideoSource = revokedVideoSource;
         this.offer = offer;
         this.host = host;
@@ -114,14 +122,24 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean publish(UUID channel, long generation, Frame frame, boolean shareWithPlugin) {
-        if (frame.format().medium() != offer.medium() || !canPublish(channel, generation)) return false;
+        if (frame.format().medium() != offer.medium() || frame.format() == Format.H264_IDR || !canPublish(channel, generation)) return false;
         var consent = rawMicConsent;
         return enqueue(new Publish(channel, generation,
                 shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame, null));
     }
 
+    public Format preferredVideoFormat(UUID channel) {
+        var grant = grants.get(channel);
+        return grant == null || jpegOnly.get() ? Format.JPEG : grant.preferred();
+    }
+
+    public void useJpegOnly() {
+        if (h264Enabled) jpegOnly.set(true);
+    }
+
     public boolean publishVideo(UUID channel, long generation, Frame frame, VideoInput input) {
-        return offer.medium() == Format.JPEG.medium() && frame.format() == Format.JPEG
+        return offer.medium() == Format.JPEG.medium() && (frame.format() == Format.JPEG
+                || frame.format() == Format.H264_IDR && preferredVideoFormat(channel) == Format.H264_IDR)
                 && canPublishVideo(channel, generation, input) && enqueue(new Publish(channel, generation, null, frame, input));
     }
 
@@ -150,7 +168,7 @@ public final class MultimediaClientLink implements AutoCloseable {
         return current != null && current.channel().equals(channel);
     }
 
-    private synchronized void applyGrant(UUID channel, Access access, int videoInputs) throws IOException {
+    private synchronized void applyGrant(UUID channel, Access access, int videoInputs, Format format) throws IOException {
         if (!access.publish() && sharesMicrophone(channel)) rawMicConsent = null;
         if (access.equals(Access.NONE)) grants.remove(channel);
         else {
@@ -164,7 +182,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 long prior = previous == null ? 0 : previous.videoGeneration(input);
                 videoGenerations[input.ordinal()] = prior != 0 ? prior : ++nextGrant;
             }
-            grants.put(channel, new Grant(access, generation, videoGenerations));
+            grants.put(channel, new Grant(access, generation, videoGenerations, format));
         }
     }
 
@@ -177,9 +195,11 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.setEnabledProtocols(new String[] { "TLSv1.3" });
                 if (offer.medium() == Format.JPEG.medium() && revokedVideoSource != null) {
                     var parameters = connection.getSSLParameters();
-                    parameters.setApplicationProtocols(new String[] {
-                            MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
-                            MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
+                    var protocols = new java.util.ArrayList<String>();
+                    if (h264Enabled) protocols.add(MultimediaData.H264_PROTOCOL);
+                    protocols.addAll(List.of(MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
+                            MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL));
+                    parameters.setApplicationProtocols(protocols.toArray(String[]::new));
                     connection.setSSLParameters(parameters);
                 }
                 connection.setTcpNoDelay(true);
@@ -190,7 +210,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                 connection.startHandshake();
                 String protocol = connection.getApplicationProtocol();
                 boolean supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
-                boolean supportsMeshScreens = MultimediaData.MESH_SCREEN_PROTOCOL.equals(protocol);
+                boolean supportsMeshScreens = MultimediaData.supportsMeshScreens(protocol);
+                boolean h264 = MultimediaData.H264_PROTOCOL.equals(protocol);
                 typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
                 boolean scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
@@ -201,21 +222,23 @@ public final class MultimediaClientLink implements AutoCloseable {
                 if (in.readInt() != MultimediaData.MAGIC) throw new IOException("Unexpected multimedia handshake");
                 connection.setSoTimeout(0);
                 connected = true;
-                Thread.startVirtualThread(() -> write(out));
+                Thread.startVirtualThread(() -> write(out, h264));
                 while (connected()) {
                     switch (in.readUnsignedByte()) {
                         case MultimediaData.GRANT -> {
                             UUID channel = MultimediaData.readId(in);
                             var access = new Access(in.readBoolean(), in.readBoolean());
-                            MultimediaData.readFormat(in, offer.medium());
+                            var format = MultimediaData.readFormat(in, offer.medium());
+                            if (format == Format.H264_IDR && !h264) throw new IOException("Unexpected H.264 grant");
                             int inputs = typedVideo ? in.readUnsignedByte()
                                     : offer.medium() == Format.JPEG.medium() && access.publish() ? MultimediaData.ALL_VIDEO_INPUTS : 0;
                             if ((inputs & ~MultimediaData.ALL_VIDEO_INPUTS) != 0 || typedVideo && (inputs != 0) != access.publish())
                                 throw new IOException("Invalid video input grant");
-                            applyGrant(channel, access, inputs);
+                            applyGrant(channel, access, inputs, format);
                         }
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
+                            if (output.frame().format() == Format.H264_IDR && (!h264 || jpegOnly.get())) continue;
                             if (access(output.channel()).receive() && !closed.get()) receiver.accept(output);
                         }
                         case MultimediaData.REVOKE_VIDEO_SOURCE -> {
@@ -265,12 +288,18 @@ public final class MultimediaClientLink implements AutoCloseable {
         return new Output(channel, source, category, gain, position, MultimediaData.readFrame(in, offer.medium()));
     }
 
-    private void write(DataOutputStream out) {
+    private void write(DataOutputStream out, boolean h264) {
         Controls sent = null;
+        boolean fallbackSent = false;
         try {
             while (connected()) {
                 var publish = outbound.pollFirst(250, TimeUnit.MILLISECONDS);
                 if (closed.get()) return;
+                if (h264 && jpegOnly.get() && !fallbackSent) {
+                    out.writeByte(MultimediaData.VIDEO_JPEG_ONLY);
+                    out.flush();
+                    fallbackSent = true;
+                }
                 var current = controls;
                 if (offer.medium() == Format.PCM_16K_MONO.medium() && !current.equals(sent)) {
                     out.writeByte(MultimediaData.CONTROLS);
@@ -278,7 +307,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.writeBoolean(current.deafened());
                     sent = current;
                 }
-                if (publish != null && (publish.input() == null ? canPublish(publish.channel(), publish.generation())
+                if (publish != null && (publish.frame().format() != Format.H264_IDR
+                        || preferredVideoFormat(publish.channel()) == Format.H264_IDR) && (publish.input() == null ? canPublish(publish.channel(), publish.generation())
                         : canPublishVideo(publish.channel(), publish.generation(), publish.input()))) {
                     if (offer.medium() == Format.JPEG.medium()) videoWriteStarted = System.nanoTime();
                     out.writeByte(MultimediaData.PUBLISH);

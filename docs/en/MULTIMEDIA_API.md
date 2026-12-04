@@ -48,6 +48,8 @@ The selected profile is the quality limit for that share. If the video send queu
 **Watch in game** keeps the focused stream as an overlay while you play. Open Audio and video again to close the overlay. It disappears when the stream ends or your access is revoked.
 
 
+Bridge can negotiate H.264 for player capture when the publisher and connected receivers have a compatible local FFmpeg installation on `PATH`. NVENC encodes independent frames and NVDEC decodes them when available. The viewer can decode H.264 in software, and the sender uses JPEG if hardware encoding fails or any connected receiver needs JPEG. These changes keep the same channel, capture permissions and video surfaces. Use `-Dexpertbridge.video.software-decoder=true` to select software decoding. Plugins still open a `JPEG` video policy and send JPEG from programmatic sources.
+
 ## Live video in a window or HUD
 
 Use a schema 34 window or HUD with a presentation-only node. Pass the active channel ID and, when you want a specific stream, its publisher UUID or programmatic source ID. Omitting the source selects the first available stream in that channel. Check the player's UI capability before opening the document.

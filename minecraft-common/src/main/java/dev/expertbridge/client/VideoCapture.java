@@ -323,14 +323,14 @@ final class VideoCapture {
         }
     }
 
-    private static Path ffmpeg() {
+    static Path ffmpeg() {
         String paths = System.getenv("PATH");
         if (paths == null) return null;
         for (String entry : paths.split(Pattern.quote(java.io.File.pathSeparator))) {
             try {
                 Path directory = Path.of(entry);
                 if (!directory.isAbsolute()) continue;
-                Path candidate = directory.resolve("ffmpeg.exe");
+                Path candidate = directory.resolve(com.sun.jna.Platform.isWindows() ? "ffmpeg.exe" : "ffmpeg");
                 if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate;
             } catch (InvalidPathException ignored) { }
         }

@@ -2,6 +2,8 @@ package dev.expertbridge.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.expertbridge.api.UiLiveVideo;
+import dev.expertbridge.api.Multimedia.Format;
+import dev.expertbridge.core.H264AccessUnit;
 import dev.expertbridge.core.MultimediaClientLink;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -25,6 +27,7 @@ final class ClientVideoViews {
     private static final long REQUEST_TIMEOUT = 350_000_000L;
     private static final long VIEW_TIMEOUT = 2_000_000_000L;
     private final Object inbox = new Object();
+    private final LinkedHashMap<Key, Decoder> codecs = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Pending> pending = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Picture> ready = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Long> admitted = new LinkedHashMap<>();
@@ -42,7 +45,9 @@ final class ClientVideoViews {
 
     record Tile(Key key, Identifier texture, DynamicTexture image, int width, int height, long received) { }
 
-    private record Pending(byte[] jpeg, long received, long generation) { }
+    private record Decoder(LiveVideoCodec codec, boolean hardware) { }
+
+    private record Pending(Format format, byte[] payload, long received, long generation) { }
 
     private record Picture(Key key, int width, int height, int[] pixels, long received) { }
 
@@ -53,7 +58,7 @@ final class ClientVideoViews {
             if (!wanted(key, now) || !hasGrant(key, link)) return;
             if (!admitted.containsKey(key) && admitted.size() >= MAX_VIEWS) return;
             admitted.put(key, now);
-            pending.put(key, new Pending(output.frame().payload(), now, generation));
+            pending.put(key, new Pending(output.frame().format(), output.frame().payload(), now, generation));
             if (!decoding) {
                 decoding = true;
                 Thread.startVirtualThread(this::decode);
@@ -69,6 +74,7 @@ final class ClientVideoViews {
             admitted.put(key, System.nanoTime() - VIEW_TIMEOUT);
             pending.remove(key);
             ready.remove(key);
+            closeDecoder(key);
             if (key.equals(decodingKey)) decodingKey = null;
         }
     }
@@ -96,8 +102,10 @@ final class ClientVideoViews {
         }
     }
 
-    private static Picture read(Key key, Pending frame) {
-        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(frame.jpeg()))) {
+    private Picture read(Key key, Pending frame) {
+        if (frame.format() == Format.H264_IDR) return readH264(key, frame);
+        synchronized (inbox) { closeDecoder(key); }
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(frame.payload()))) {
             var readers = ImageIO.getImageReadersByFormatName("JPEG");
             if (!readers.hasNext()) return null;
             var reader = readers.next();
@@ -113,6 +121,62 @@ final class ClientVideoViews {
         } catch (IOException | RuntimeException invalid) {
             return null;
         }
+    }
+
+    private Picture readH264(Key key, Pending frame) {
+        if (!H264AccessUnit.valid(frame.payload())) return null;
+        var size = H264AccessUnit.size(frame.payload());
+        boolean hardware = LiveVideoCodec.hardwareDecode();
+        Decoder decoder;
+        synchronized (inbox) {
+            decoder = codecs.get(key);
+            if (decoder != null) {
+                hardware = decoder.hardware();
+                if (!decoder.codec().size().equals(size)) {
+                    closeDecoder(key);
+                    decoder = null;
+                }
+            }
+        }
+        while (true) {
+            try {
+                boolean opened = decoder == null;
+                if (opened) {
+                    decoder = new Decoder(LiveVideoCodec.decoder(size, hardware), hardware);
+                    synchronized (inbox) {
+                        if (!decodingCurrent(key, frame)) {
+                            decoder.codec().close();
+                            return null;
+                        }
+                        codecs.put(key, decoder);
+                    }
+                }
+                var pixels = decoder.codec().decode(frame.payload());
+                if (opened) LiveVideoCodec.report(hardware ? "Decoding H.264 with NVDEC" : "Decoding H.264 in software");
+                return new Picture(key, size.width(), size.height(), pixels, frame.received());
+            } catch (IOException | RuntimeException failure) {
+                synchronized (inbox) {
+                    if (decoder != null && codecs.remove(key, decoder)) decoder.codec().close();
+                    if (!decodingCurrent(key, frame)) return null;
+                }
+                if (!hardware) {
+                    key.link().useJpegOnly();
+                    return null;
+                }
+                hardware = false;
+                decoder = null;
+            }
+        }
+    }
+
+    private boolean decodingCurrent(Key key, Pending frame) {
+        return key.equals(decodingKey) && viewing && frame.generation() == generation
+                && admitted.containsKey(key) && !revoked.contains(key) && hasGrant(key, key.link());
+    }
+
+    private void closeDecoder(Key key) {
+        var decoder = codecs.remove(key);
+        if (decoder != null) decoder.codec().close();
     }
 
     void tick(Minecraft client, MultimediaClientLink link) {
@@ -135,6 +199,7 @@ final class ClientVideoViews {
             requests.values().removeIf(last -> now - last >= REQUEST_TIMEOUT);
             admitted.entrySet().removeIf(entry -> !wanted(entry.getKey(), now)
                     || !hasGrant(entry.getKey(), link) || now - entry.getValue() >= VIEW_TIMEOUT);
+            for (var key : List.copyOf(codecs.keySet())) if (!admitted.containsKey(key)) closeDecoder(key);
             obsolete = tiles.keySet().stream().filter(key -> !admitted.containsKey(key)).toList();
             pending.keySet().retainAll(admitted.keySet());
             ready.keySet().retainAll(admitted.keySet());
@@ -312,6 +377,7 @@ final class ClientVideoViews {
             pending.clear();
             ready.clear();
             admitted.clear();
+            for (var key : List.copyOf(codecs.keySet())) closeDecoder(key);
             revoked.clear();
         }
         if (!value) {

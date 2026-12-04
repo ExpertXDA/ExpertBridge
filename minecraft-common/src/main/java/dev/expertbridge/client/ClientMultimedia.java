@@ -53,7 +53,7 @@ final class ClientMultimedia {
                 client.execute(() -> {
                     if (LANES.remove(endpoint.medium(), this)) stop();
                 });
-            }, this::revokeVideoSource);
+            }, this::revokeVideoSource, endpoint.medium() == Medium.VIDEO && LiveVideoCodec.available());
         }
 
         void revokeVideoSource(UUID channel, UUID source) {

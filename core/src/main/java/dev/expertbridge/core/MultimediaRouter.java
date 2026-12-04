@@ -38,6 +38,10 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         default void videoGrant(UUID channel, Access access, Set<VideoInput> allowed) {
             grant(channel, legacyVideoAccess(access, allowed), Format.JPEG);
         }
+        default boolean supportsH264() { return false; }
+        default void videoGrant(UUID channel, Access access, Set<VideoInput> allowed, Format preferred) {
+            videoGrant(channel, access, allowed);
+        }
         default void revokeVideoSource(UUID channel, UUID source, Access access, Format format) { }
         default void blockScreens(List<MultimediaData.Screen> screens) { }
         default void meshScreens(List<MultimediaData.MeshView> screens) { }
@@ -211,8 +215,9 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         if (medium == Medium.AUDIO) revokeExternalVoice(player);
         state.inbound.remove(medium);
         for (var channel : channels.values()) {
-            if (channel.policy.format().medium() == medium && channel.members.containsKey(player))
-                channel.sendGrant(player, channel.members.get(player), endpoint);
+            if (channel.policy.format().medium() != medium || !channel.members.containsKey(player)) continue;
+            channel.sendGrant(player, channel.members.get(player), endpoint);
+            if (medium == Medium.VIDEO) channel.refreshVideoFormats(player);
         }
         if (medium == Medium.VIDEO) sendScreens(player, endpoint);
     }
@@ -241,7 +246,27 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (medium == Medium.AUDIO) revokeExternalVoice(player);
             state.inbound.remove(medium);
             invalidate(player);
+            if (medium == Medium.VIDEO) refreshVideoFormats(player, endpoint, false);
         }
+    }
+
+    public synchronized void videoFormatsChanged(UUID player, Endpoint endpoint) {
+        refreshVideoFormats(player, endpoint, true);
+    }
+
+    private void refreshVideoFormats(UUID player, Endpoint endpoint, boolean connected) {
+        if (connected && videoEndpoint(player) != endpoint) return;
+        for (var channel : channels.values()) {
+            var access = channel.members.get(player);
+            if (access == null || channel.policy.format().medium() != Medium.VIDEO) continue;
+            if (connected) channel.sendGrant(player, access, endpoint);
+            channel.refreshVideoFormats(player);
+        }
+    }
+
+    private Endpoint videoEndpoint(UUID player) {
+        var state = players.get(player);
+        return state == null ? null : state.endpoints.get(Medium.VIDEO);
     }
 
     public synchronized void quit(UUID player) {
@@ -298,13 +323,15 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             var channel = channels.get(channelId);
             var state = players.get(player);
             var medium = frame.format().medium();
-            if (channel == null || state == null || channel.policy.format() != frame.format()
+            if (channel == null || state == null || channel.policy.format().medium() != medium
                     || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
                     || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
             if (medium == Medium.VIDEO && !channel.permitsVideoInput(player, input)) return false;
+            if (frame.format() == Format.H264_IDR && (input == null || !channel.h264Available(player))) return false;
             if (endpoint.provider() != Provider.NATIVE && !channelId.equals(selectedAudioChannel(player, endpoint)))
                 return false;
             if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
+            if (frame.format() == Format.H264_IDR && !H264AccessUnit.valid(frame.payload())) return false;
             if (medium == Medium.AUDIO) audioIngress.merge(endpoint.provider(), 1L, Long::sum);
             publication = new Publication(player, player, frame);
             channel.deliver(publication, positions.get(player));
@@ -326,6 +353,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         var position = source.player() == null ? program == null ? null : program.position : positions.get(source.player());
         return state != null && state.endpoints.get(source.frame().format().medium()) == endpoint
                 && channel.members.getOrDefault(player, Access.NONE).receive()
+                && (source.frame().format() != Format.H264_IDR || endpoint.supportsH264())
                 && (source.player() != null || program != null) && channel.gain(position, positions.get(player)) > 0;
     }
 
@@ -479,11 +507,36 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 sendGrant(player, access, endpoint);
                 if (!screens.isEmpty() && previous.receive() != access.receive()) sendScreens(player, endpoint);
             }
+            if (policy.format().medium() == Medium.VIDEO && previous.receive() != access.receive() && channels.containsKey(id))
+                refreshVideoFormats(player);
+        }
+
+        private boolean h264Available(UUID publisher) {
+            var sender = videoEndpoint(publisher);
+            if (sender == null || !sender.supportsH264()) return false;
+            boolean foundViewer = false;
+            for (var viewer : members.entrySet()) {
+                if (viewer.getKey().equals(publisher) || !viewer.getValue().receive()) continue;
+                var endpoint = videoEndpoint(viewer.getKey());
+                if (endpoint == null) continue;
+                if (!endpoint.supportsH264()) return false;
+                foundViewer = true;
+            }
+            return foundViewer;
+        }
+
+        private void refreshVideoFormats(UUID changed) {
+            members.forEach((player, access) -> {
+                if (player.equals(changed) || !access.publish()) return;
+                var endpoint = videoEndpoint(player);
+                if (endpoint != null && endpoint.supportsH264()) sendGrant(player, access, endpoint);
+            });
         }
 
         private void sendGrant(UUID player, Access access, Endpoint endpoint) {
             if (policy.format().medium() == Medium.VIDEO)
-                endpoint.videoGrant(id, access, access.publish() ? videoInputs(player) : Set.of());
+                endpoint.videoGrant(id, access, access.publish() ? videoInputs(player) : Set.of(),
+                        access.publish() && h264Available(player) ? Format.H264_IDR : Format.JPEG);
             else endpoint.grant(id, access, policy.format());
         }
 
@@ -573,7 +626,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                         || publication.player() != null && (state.ignored.contains(publication.player())
                             || audience.excluded().contains(publication.player()))) continue;
                 var endpoint = state.endpoints.get(policy.format().medium());
-                if (endpoint == null) continue;
+                if (endpoint == null || publication.frame().format() == Format.H264_IDR && !endpoint.supportsH264()) continue;
                 float gain = gain(position, positions.get(id));
                 if (gain > 0) {
                     if (policy.format().medium() == Medium.AUDIO) audioEgress.merge(endpoint.provider(), 1L, Long::sum);
