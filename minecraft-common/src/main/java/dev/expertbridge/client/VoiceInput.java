@@ -151,6 +151,13 @@ final class VoiceInput implements AutoCloseable {
             store(pcm, offset, Math.clamp(sample(pcm, offset) * gain / 100, Short.MIN_VALUE, Short.MAX_VALUE));
     }
 
+    static void amplifyWithHeadroom(byte[] pcm, int gain) {
+        int peak = 1;
+        for (int offset = 0; offset < pcm.length; offset += 2)
+            peak = Math.max(peak, Math.abs(sample(pcm, offset)));
+        amplify(pcm, Math.min(gain, Short.MAX_VALUE * 98 / peak));
+    }
+
     private static int sample(byte[] bytes, int offset) {
         return (short) ((bytes[offset] & 255) | bytes[offset + 1] << 8);
     }

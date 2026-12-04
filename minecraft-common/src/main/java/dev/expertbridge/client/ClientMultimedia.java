@@ -196,6 +196,7 @@ final class ClientMultimedia {
     private static final AtomicReference<Listener> LISTENER = new AtomicReference<>(new Listener(0, 0, 1, 0));
 
     private static final class Ear {
+        private static final short[] SILENCE = new short[640];
         final LinkedBlockingDeque<Heard> queue = new LinkedBlockingDeque<>(32);
         final Thread worker;
         final String device;
@@ -221,20 +222,26 @@ final class ClientMultimedia {
                 if (first == null || !running || !listen) return;
                 try (var line = new MultimediaPlayback(device)) {
                     while (running && listen) {
-                        if (first == null) first = queue.pollFirst(100, TimeUnit.MILLISECONDS);
-                        if (first == null) continue;
-                        var mix = new int[640];
-                        var sources = new java.util.HashSet<UUID>();
-                        var currentVolumes = volumes;
-                        add(first, mix, sources, currentVolumes);
-                        Heard next;
-                        while ((next = queue.peekFirst()) != null && !sources.contains(next.output().source())) {
-                            var heard = queue.pollFirst();
-                            if (heard != null) add(heard, mix, sources, currentVolumes);
+                        var activeProcessing = CAPTURE_PROCESSING.get();
+                        boolean echoReference = activeProcessing != null && activeProcessing.needsReference();
+                        if (first == null) first = echoReference ? queue.pollFirst() : queue.pollFirst(100, TimeUnit.MILLISECONDS);
+                        if (first == null && !echoReference) continue;
+                        // Keep the playback clock advancing through network gaps while AEC consumes the reference.
+                        short[] samples = SILENCE;
+                        if (first != null) {
+                            var mix = new int[640];
+                            var sources = new java.util.HashSet<UUID>();
+                            var currentVolumes = volumes;
+                            add(first, mix, sources, currentVolumes);
+                            Heard next;
+                            while ((next = queue.peekFirst()) != null && !sources.contains(next.output().source())) {
+                                var heard = queue.pollFirst();
+                                if (heard != null) add(heard, mix, sources, currentVolumes);
+                            }
+                            samples = new short[640];
+                            for (int i = 0; i < mix.length; i++)
+                                samples[i] = (short) Math.clamp(mix[i], Short.MIN_VALUE, Short.MAX_VALUE);
                         }
-                        var samples = new short[640];
-                        for (int i = 0; i < mix.length; i++)
-                            samples[i] = (short) Math.clamp(mix[i], Short.MIN_VALUE, Short.MAX_VALUE);
                         if (running && listen) {
                             line.submit(samples);
                             var processing = CAPTURE_PROCESSING.get();

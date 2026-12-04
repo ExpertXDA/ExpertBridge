@@ -18,9 +18,12 @@ final class VoiceProcessing implements AutoCloseable {
     private static final long MAX_REFERENCE_AGE = TimeUnit.MILLISECONDS.toNanos(200);
     // The remaining device latency is estimated by WebRTC from the signal.
     private static final int DEVICE_DELAY_ESTIMATE_MS = 40;
+    private static final float ECHO_INPUT_LEVEL = .75f;
+    private static final int ECHO_OUTPUT_GAIN_PERCENT = 200;
     private final AudioProcessing processor;
     private final AudioProcessingStreamConfig mono = new AudioProcessingStreamConfig(16_000, 1);
     private final boolean echoCancellation;
+    private final boolean compensateEchoAttenuation;
     private final ArrayBlockingQueue<Playback> playback = new ArrayBlockingQueue<>(8);
     private final byte[] input = new byte[BLOCK_BYTES];
     private final byte[] output = new byte[BLOCK_BYTES];
@@ -30,6 +33,7 @@ final class VoiceProcessing implements AutoCloseable {
 
     VoiceProcessing(Options options) {
         echoCancellation = options.echoCancellation();
+        compensateEchoAttenuation = echoCancellation && !options.automaticGain();
         var config = new AudioProcessingConfig();
         config.echoCanceller.enabled = echoCancellation;
         config.echoCanceller.enforceHighPassFiltering = true;
@@ -37,6 +41,11 @@ final class VoiceProcessing implements AutoCloseable {
         config.noiseSuppression.level = AudioProcessingConfig.NoiseSuppression.Level.MODERATE;
         config.gainControllerDigital.enabled = options.automaticGain();
         config.gainControllerDigital.adaptiveDigital.enabled = options.automaticGain();
+        if (compensateEchoAttenuation) {
+            // Reserve room for filter transients before restoring the processed speech level.
+            config.captureLevelAdjustment.enabled = true;
+            config.captureLevelAdjustment.preGainFactor = ECHO_INPUT_LEVEL;
+        }
         processor = new AudioProcessing();
         try {
             processor.applyConfig(config);
@@ -83,6 +92,7 @@ final class VoiceProcessing implements AutoCloseable {
             System.arraycopy(output, 0, processed, offset, BLOCK_BYTES);
         }
         System.arraycopy(processed, 0, pcm, 0, pcm.length);
+        if (compensateEchoAttenuation) VoiceInput.amplifyWithHeadroom(pcm, ECHO_OUTPUT_GAIN_PERCENT);
     }
 
     private static void check(int status) {
