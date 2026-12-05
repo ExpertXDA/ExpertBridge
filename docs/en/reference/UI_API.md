@@ -61,6 +61,8 @@ WINDOW: PANEL, ROW, COLUMN, TEXT, BUTTON, TEXT_FIELD, SEARCH, NUMBER_FIELD, SLID
 
 Use `.number(value, min, max, step)` for numeric inputs/sliders, `.checked(value)` for toggles and `.tooltip(text)` for widget hints. Numeric bounds and step are validated on both peers before handlers run. The slider sends after pointer release and supports native keyboard control. Plugin updates provide canonical server values. ICON uses bounded full ItemStack JSON, decoded before tree installation.
 
+For SEARCH, `.text(value)` sets the current query and `.tooltip(hint)` also labels the empty field. The hint is clipped to the available width.
+
 Bounds are Minecraft logical pixels. ROW/COLUMN flow has a 4-pixel gap. SCROLL/LIST clips rendering and input and creates visible widgets. Full anchors/flex/grid/themes, every vanilla adapter and the entire required component catalog are still unfinished.
 
 ## Surfaces and storage

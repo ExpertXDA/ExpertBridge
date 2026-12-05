@@ -1185,8 +1185,10 @@ public final class RemoteUiScreen extends Screen {
                 if (node.kind() == UiDocument.Kind.NUMBER_FIELD)
                     field.setFilter(
                             value -> value.isEmpty() || value.matches("[-+]?[0-9]*\\.?[0-9]*"));
-                if (node.kind() == UiDocument.Kind.SEARCH)
-                    field.setHint(Component.literal(node.text()));
+                if (node.kind() == UiDocument.Kind.SEARCH) {
+                    String hint = node.tooltip().isBlank() ? node.text() : node.tooltip();
+                    field.setHint(Component.literal(font.plainSubstrByWidth(hint, Math.max(0, w - 8))));
+                }
                 field.setTooltip(
                         node.tooltip().isBlank()
                                 ? null
