@@ -136,10 +136,17 @@ public final class MultimediaClientLink implements AutoCloseable {
     }
 
     public boolean publish(UUID channel, long generation, Frame frame, boolean shareWithPlugin) {
-        if (frame.format().medium() != offer.medium() || frame.format() == Format.H264_IDR || !canPublish(channel, generation)) return false;
+        if (frame.format().medium() != offer.medium() || frame.format() == Format.H264_IDR
+                || frame.format() == Format.PCM_48K_MONO && preferredAudioFormat(channel) != Format.PCM_48K_MONO
+                || !canPublish(channel, generation)) return false;
         var consent = rawMicConsent;
         return enqueue(new Publish(channel, generation,
                 shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame, null));
+    }
+
+    public Format preferredAudioFormat(UUID channel) {
+        var grant = grants.get(channel);
+        return grant != null && grant.preferred() == Format.PCM_48K_MONO ? Format.PCM_48K_MONO : Format.PCM_16K_MONO;
     }
 
     public Format preferredVideoFormat(UUID channel) {
@@ -216,6 +223,10 @@ public final class MultimediaClientLink implements AutoCloseable {
                             MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL));
                     parameters.setApplicationProtocols(protocols.toArray(String[]::new));
                     connection.setSSLParameters(parameters);
+                } else if (offer.medium() == Format.PCM_16K_MONO.medium()) {
+                    var parameters = connection.getSSLParameters();
+                    parameters.setApplicationProtocols(new String[] { MultimediaData.PCM48_PROTOCOL });
+                    connection.setSSLParameters(parameters);
                 }
                 connection.setTcpNoDelay(true);
                 // Keep old video frames from accumulating behind a slow receiver.
@@ -228,6 +239,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 boolean supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
                 boolean supportsMeshScreens = MultimediaData.supportsMeshScreens(protocol);
                 boolean h264 = MultimediaData.H264_PROTOCOL.equals(protocol);
+                boolean pcm48 = MultimediaData.PCM48_PROTOCOL.equals(protocol);
                 typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
                 boolean scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
                 var out = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
@@ -246,7 +258,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                             UUID channel = MultimediaData.readId(in);
                             var access = new Access(in.readBoolean(), in.readBoolean());
                             var format = MultimediaData.readFormat(in, offer.medium());
-                            if (format == Format.H264_IDR && !h264) throw new IOException("Unexpected H.264 grant");
+                            if (format == Format.H264_IDR && !h264 || format == Format.PCM_48K_MONO && !pcm48)
+                                throw new IOException("Unnegotiated multimedia format");
                             int inputs = typedVideo ? in.readUnsignedByte()
                                     : offer.medium() == Format.JPEG.medium() && access.publish() ? MultimediaData.ALL_VIDEO_INPUTS : 0;
                             if ((inputs & ~MultimediaData.ALL_VIDEO_INPUTS) != 0 || typedVideo && (inputs != 0) != access.publish())
@@ -256,6 +269,8 @@ public final class MultimediaClientLink implements AutoCloseable {
                         case MultimediaData.OUTPUT -> {
                             var output = readOutput(in);
                             if (output.frame().format() == Format.H264_IDR && (!h264 || jpegOnly.get())) continue;
+                            if (output.frame().format() == Format.PCM_48K_MONO && !pcm48)
+                                throw new IOException("Unnegotiated 48 kHz voice frame");
                             if (access(output.channel()).receive() && !closed.get()) {
                                 receivedFormat = output.frame().format();
                                 receivedBytes += output.frame().size();

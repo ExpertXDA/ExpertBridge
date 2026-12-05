@@ -39,6 +39,10 @@ public final class ClientChatToolbar {
             clear();
         } else if (snapshot.revision() >= value.revision()) return;
         snapshot = value;
+        if (value.document().root().tooltip().equals(ChatSurface.INLINE))
+            ClientChatInline.update(value.document().template().value().split(":", 2)[0],
+                    (ChatSurface) value.document().root().control());
+        else ClientChatInline.clear();
     }
 
     static void close(UUID session) {
@@ -47,6 +51,7 @@ public final class ClientChatToolbar {
 
     static void clear() {
         clearPreviews();
+        ClientChatInline.clear();
         snapshot = null;
         openScreen = null;
         sequence = 0;
@@ -70,7 +75,7 @@ public final class ClientChatToolbar {
             send(snapshot.document().root(), "OPEN");
         }
         if (command) { closeDropdown(); clearPreviews(); return; }
-        renderPreviews(graphics, mx, my);
+        if (!snapshot.document().root().tooltip().equals(ChatSurface.INLINE)) renderPreviews(graphics, mx, my);
         var minecraft = Minecraft.getInstance();
         var font = minecraft.font;
         int y = graphics.guiHeight() - 30;
@@ -208,8 +213,14 @@ public final class ClientChatToolbar {
         });
     }
 
+    static void retryInline(String delivery) {
+        if (active() && snapshot.document().root().tooltip().equals(ChatSurface.INLINE))
+            send(snapshot.document().root(), "MEDIA:" + delivery);
+    }
+
     public static boolean clickPreview(MouseButtonEvent event) {
         if (!active()) return false;
+        if (ClientChatInline.click(event)) return true;
         for (var preview : previews.values()) if (preview.widget().mouseClicked(event, false)) return true;
         return false;
     }
@@ -236,7 +247,7 @@ public final class ClientChatToolbar {
                 }
                 closeDropdown();
                 var root = snapshot.document().root();
-                if (root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR)
+                if ((root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR) || root.tooltip().equals(ChatSurface.INLINE))
                         || ((ChatSurface) root.control()).windowButton().equals(item.node().key()))
                     requestedUntil = System.nanoTime() + 2_500_000_000L;
                 send(item.node(), "");
@@ -265,7 +276,7 @@ public final class ClientChatToolbar {
         var widths = nodes.stream().map(node -> Math.clamp(ComposerIcon.from(node.tooltip()) == null ? font.width(node.text()) + 8 : 24, 18, maximum)).toList();
         int total = widths.stream().mapToInt(Integer::intValue).sum() + (nodes.size() - 1) * 2;
         var toolbar = (ChatSurface) root.control();
-        boolean split = root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR);
+        boolean split = (root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR) || root.tooltip().equals(ChatSurface.INLINE));
         int x = split || toolbar.anchor() == ChatSurface.Anchor.LEFT ? 4 : viewportWidth - 4 - total;
         int right = viewportWidth - 4;
         var items = new ArrayList<Item>(nodes.size());

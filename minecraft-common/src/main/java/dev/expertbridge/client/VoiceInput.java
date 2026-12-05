@@ -12,7 +12,7 @@ import javax.sound.sampled.TargetDataLine;
 /** Captures 20 ms audio windows and normalizes them to the Bridge voice format. */
 final class VoiceInput implements AutoCloseable {
     static final int FRAME_BYTES = 640;
-    private static final int[] RATES = {16_000, 48_000, 44_100};
+    private static final int[] RATES = {48_000, 44_100, 16_000};
 
     record Device(String id, String name) { }
 
@@ -116,24 +116,39 @@ final class VoiceInput implements AutoCloseable {
         throw new LineUnavailableException("No compatible microphone PCM format");
     }
 
-    byte[] next() {
+    int rate() { return (int) line.getFormat().getSampleRate(); }
+
+    byte[] nextRaw() {
         if (line.read(bytes, 0, bytes.length) != bytes.length) return null;
-        return normalize(bytes, channels);
+        return normalize(bytes, channels, rate() / 50);
     }
 
-    static byte[] normalize(byte[] input, int channels) {
+    static byte[] normalize(byte[] input, int channels, int samples) {
         int frames = input.length / (2 * channels);
-        if (frames == 320 && channels == 1) return input.clone();
-        var output = new byte[FRAME_BYTES];
-        for (int destination = 0; destination < 320; destination++) {
-            int start = destination * frames / 320;
-            int end = (destination + 1) * frames / 320;
-            int sum = 0;
-            for (int offset = start * channels * 2; offset < end * channels * 2; offset += 2)
-                sum += sample(input, offset);
-            store(output, destination * 2, sum / ((end - start) * channels));
+        if (frames == samples && channels == 1) return input.clone();
+        var output = new byte[samples * 2];
+        for (int i = 0; i < samples; i++) {
+            double position = (double) i * frames / samples;
+            int start = (int) position;
+            int value;
+            if (frames < samples) {
+                int next = Math.min(start + 1, frames - 1);
+                int first = mono(input, channels, start);
+                value = (int) Math.round(first + (mono(input, channels, next) - first) * (position - start));
+            } else {
+                int end = (i + 1) * frames / samples;
+                int sum = 0;
+                for (int frame = start; frame < end; frame++) sum += mono(input, channels, frame);
+                value = sum / (end - start);
+            }
+            store(output, i * 2, value);
         }
         return output;
+    }
+
+    private static int mono(byte[] input, int channels, int frame) {
+        int offset = frame * 2 * channels;
+        return channels == 1 ? sample(input, offset) : (sample(input, offset) + sample(input, offset + 2)) / 2;
     }
 
     static double level(byte[] pcm) {

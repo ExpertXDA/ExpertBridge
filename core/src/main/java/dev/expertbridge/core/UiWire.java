@@ -276,13 +276,20 @@ public final class UiWire {
             out.writeByte(35);
             measured(out, list);
         } else if (node.control() instanceof ChatSurface toolbar) {
-            out.writeByte(34);
+            out.writeByte(toolbar.entryItems().isEmpty() ? 34 : 43);
             out.writeByte(toolbar.anchor().ordinal());
             text(out, toolbar.windowButton());
             out.writeByte(toolbar.entryMedia().size());
             for (var entry : new TreeMap<>(toolbar.entryMedia()).entrySet()) {
                 text(out, entry.getKey());
                 media(out, entry.getValue());
+            }
+            if (!toolbar.entryItems().isEmpty()) {
+                out.writeByte(toolbar.entryItems().size());
+                for (var entry : new TreeMap<>(toolbar.entryItems()).entrySet()) {
+                    text(out, entry.getKey());
+                    text(out, entry.getValue());
+                }
             }
         } else if (node.control() instanceof UiDraft draft) {
             out.writeByte(33);
@@ -421,7 +428,7 @@ public final class UiWire {
                     case 29 -> UiSceneOverlayWire.read(in);
                     case 32 -> UiHudWire.read(in);
                     case 33 -> draft(in);
-                    case 34 -> chatSurface(in);
+                    case 34, 43 -> chatSurface(in, tag == 43);
                     case 35 -> measured(in);
                     case 36 -> media(in);
                     case 37 -> attachment(in);
@@ -787,7 +794,7 @@ public final class UiWire {
         out.write(b);
     }
 
-    private static ChatSurface chatSurface(DataInputStream in) throws IOException {
+    private static ChatSurface chatSurface(DataInputStream in, boolean withItems) throws IOException {
         var anchor = bool(in) ? ChatSurface.Anchor.RIGHT : ChatSurface.Anchor.LEFT;
         String windowButton = text(in, 96);
         int count = in.readUnsignedByte();
@@ -796,7 +803,15 @@ public final class UiWire {
         for (int i = 0; i < count; i++) {
             if (entries.put(text(in, 96), media(in)) != null) throw new IllegalArgumentException("Duplicate chat media key");
         }
-        return new ChatSurface(anchor, windowButton, entries);
+        var items = new LinkedHashMap<String, String>();
+        if (withItems) {
+            int size = in.readUnsignedByte();
+            if (size > 16) throw new IllegalArgumentException("Chat inline item budget");
+            for (int i = 0; i < size; i++)
+                if (items.put(text(in, 96), text(in, 4096)) != null)
+                    throw new IllegalArgumentException("Duplicate chat item key");
+        }
+        return new ChatSurface(anchor, windowButton, entries, items);
     }
 
     private static UiItemGrid itemGrid(DataInputStream in) throws IOException {

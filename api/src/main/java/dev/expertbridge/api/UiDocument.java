@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = MediaView.PINNED_HTTPS_SCHEMA, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = ChatSurface.INLINE_SCHEMA, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
     public static final String VIEWPORT_WINDOW = "bridge.window/flat/viewport/1";
     public static final String GROW = "bridge.layout/grow/1";
@@ -337,8 +337,10 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                 throw new IllegalArgumentException("A local draft requires a submit action and is a leaf");
             if (kind == Kind.MEASURED_LIST && (!children.isEmpty() || action == null || bounds.width() < 36 || bounds.height() < 20))
                 throw new IllegalArgumentException("A measured list requires a data action and is a leaf");
-            if ((kind == Kind.MEDIA_VIEW || kind == Kind.LIVE_VIDEO) && (!children.isEmpty() || action != null || bounds.width() < 24 || bounds.height() < 18))
-                throw new IllegalArgumentException("Media view requires a presentation-only rectangle");
+            boolean previewButton = kind == Kind.MEDIA_VIEW && MediaView.PREVIEW_BUTTON.equals(tooltip);
+            if ((kind == Kind.MEDIA_VIEW || kind == Kind.LIVE_VIDEO)
+                    && (!children.isEmpty() || (action != null) != previewButton || bounds.width() < 24 || bounds.height() < 18))
+                throw new IllegalArgumentException("Invalid media rectangle or preview action");
             if (kind == Kind.VOICE_PARTICIPANT && (!children.isEmpty() || action != null
                     || bounds.width() < 60 || bounds.height() < 14 || text.isBlank()))
                 throw new IllegalArgumentException("Invalid local voice participant control");
@@ -434,6 +436,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             if (text.length() > 4096 || children.size() > MAX_NODES)
                 throw new IllegalArgumentException("UI node limit");
             if (action != null
+                    && !previewButton
                     && !(kind == Kind.ROW && control instanceof Selection)
                     && !Set.of(
                                     Kind.CARD,
@@ -507,6 +510,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Foreign action namespace");
         if (node.kind() == Kind.LOCAL_DRAFT && schema < 33)
             throw new IllegalArgumentException("Local drafts require UI schema 33");
+        if (schema < ChatSurface.INLINE_SCHEMA && inlineChat(node))
+            throw new IllegalArgumentException("Inline chat requires UI schema 39");
         if (schema < MediaView.PINNED_HTTPS_SCHEMA && pinnedMedia(node))
             throw new IllegalArgumentException("Pinned HTTPS media requires UI schema 38");
         if (schema < 37 && schema37(node))
@@ -640,6 +645,13 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         row -> row.media() != null && row.media().content().format() == MediaView.Format.WAV);
     }
 
+    private static boolean inlineChat(Node node) {
+        return node.control() instanceof ChatSurface toolbar
+                && (node.tooltip().equals(ChatSurface.INLINE) || !toolbar.entryItems().isEmpty())
+                || node.kind() == Kind.MEDIA_VIEW && node.tooltip().equals(MediaView.PREVIEW_BUTTON)
+                || node.kind() == Kind.SLIDER && node.tooltip().equals(MediaView.VOICE_VOLUME);
+    }
+
     private static boolean pinnedMedia(Node node) {
         return node.control() instanceof AttachmentInput input && input.origin().getRawFragment() != null
                 || node.control() instanceof MediaView media && media.origin().getRawFragment() != null
@@ -650,6 +662,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
     }
 
     private static int minimumSchema(Node node) {
+        if (inlineChat(node)) return ChatSurface.INLINE_SCHEMA;
         if (pinnedMedia(node)) return MediaView.PINNED_HTTPS_SCHEMA;
         if (schema37(node)) return 37;
         int required =

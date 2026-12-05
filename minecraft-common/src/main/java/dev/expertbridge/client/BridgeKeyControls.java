@@ -19,7 +19,7 @@ public final class BridgeKeyControls {
             InputConstants.UNKNOWN.getValue(),
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("expertbridge", "controls")));
     private static final KeyMapping TALK = new KeyMapping(
-            "key.expertbridge.push_to_talk", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), OPEN.getCategory());
+            "key.expertbridge.push_to_talk", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_LEFT_ALT, OPEN.getCategory());
 
     private static Function<String, String> modNames = ignored -> null;
 
@@ -30,6 +30,18 @@ public final class BridgeKeyControls {
     }
 
     public static KeyMapping talkMapping() { return TALK; }
+
+    static boolean talking(Minecraft client) {
+        if (TALK.isDown()) return true;
+        if (client.screen == null || TALK.isUnbound()) return false;
+        var key = InputConstants.getKey(TALK.saveString());
+        long window = client.getWindow().handle();
+        return switch (key.getType()) {
+            case KEYSYM -> GLFW.glfwGetKey(window, key.getValue()) == GLFW.GLFW_PRESS;
+            case MOUSE -> GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
+            default -> false;
+        };
+    }
 
     public static void modNames(Function<String, String> lookup) {
         modNames = lookup;

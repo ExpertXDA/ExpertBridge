@@ -7,6 +7,8 @@ import java.util.Objects;
 public record MediaView(URI origin, Ref content, String fallback, boolean animate)
         implements UiDocument.Control {
     public static final int PINNED_HTTPS_SCHEMA = 38;
+    public static final String VOICE_VOLUME = "bridge.media.voice-note-volume/1";
+    public static final String PREVIEW_BUTTON = "bridge.media/preview-button/1";
     private static final String PIN_PREFIX = "spki-";
     public static final int MAX_BYTES = 8 * 1024 * 1024;
     public static final int MAX_PIXELS = 4 * 1024 * 1024;

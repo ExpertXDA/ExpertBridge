@@ -47,6 +47,10 @@ final class RemoteAttachmentInput extends AbstractWidget {
         private Future<UiImageTransfer.Selection> choosing;
         private VoiceNoteCapture recording;
         private Future<String> uploading;
+        private Future<?> listening;
+        private boolean playbackFailed;
+        private RemoteMediaView.VoiceNote voicePreview;
+        private volatile int playhead;
         private UiImageTransfer.Selection selection;
         private boolean textureInstalled, failed;
         private int previewWidth, previewHeight;
@@ -86,8 +90,33 @@ final class RemoteAttachmentInput extends AbstractWidget {
             } catch (RejectedExecutionException full) { failed = true; }
         }
 
+        void previewVoice() {
+            if (listening != null && !listening.isDone()) {
+                listening.cancel(true);
+                listening = null;
+                return;
+            }
+            if (selection == null || selection.format() != MediaView.Format.WAV || uploading != null) return;
+            var note = voicePreview;
+            if (note == null) return;
+            String device = Minecraft.getInstance().options.soundDevice().get();
+            playbackFailed = false;
+            playhead = 0;
+            try {
+                listening = WORKERS.submit(() -> {
+                    try (var player = new MultimediaPlayback(device)) {
+                        player.playVoiceNote(note.samples(), note.rate(), position -> playhead = position);
+                    }
+                    return null;
+                });
+            } catch (RejectedExecutionException full) {
+                playbackFailed = true;
+            }
+        }
+
         void beginUpload() {
             if (expired() || selection == null || uploading != null || receipt != null) return;
+            stopPreview();
             AttachmentInput input = lease;
             UiImageTransfer.Selection image = selection;
             progress.set(0);
@@ -98,10 +127,19 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
         void tick(Predicate<String> notify) {
             if (expired()) { clear(); return; }
+            if (listening != null && listening.isDone()) {
+                try { listening.get(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch (java.util.concurrent.ExecutionException error) { playbackFailed = true; }
+                catch (java.util.concurrent.CancellationException stopped) { }
+                finally { listening = null; }
+            }
             if (choosing != null && choosing.isDone()) {
                 try {
                     selection = choosing.get();
                     if (selection != null && selection.preview() != null) installPreview(selection.preview());
+                    if (selection != null && selection.format() == MediaView.Format.WAV)
+                        voicePreview = RemoteMediaView.VoiceNote.decode(selection.bytes());
                 } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
                 catch (java.util.concurrent.ExecutionException failure) {
                     failed = true;
@@ -109,6 +147,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
                             "ExpertBridge voice-note capture failed: {}", failure.getCause().getClass().getSimpleName());
                 }
                 catch (java.util.concurrent.CancellationException cancelled) { }
+                catch (Exception invalidRecording) { failed = true; selection = null; }
                 finally { choosing = null; recording = null; }
             }
             if (uploading != null && uploading.isDone()) {
@@ -131,7 +170,14 @@ final class RemoteAttachmentInput extends AbstractWidget {
             textureInstalled = true;
         }
 
+        private void stopPreview() {
+            if (listening != null) listening.cancel(true);
+            listening = null;
+            playbackFailed = false;
+        }
+
         void clear() {
+            stopPreview();
             if (recording != null) recording.finish();
             recording = null;
             if (choosing != null) choosing.cancel(true);
@@ -141,6 +187,8 @@ final class RemoteAttachmentInput extends AbstractWidget {
             choosing = null;
             uploading = null;
             selection = null;
+            voicePreview = null;
+            playhead = 0;
             receipt = null;
             textureInstalled = failed = false;
         }
@@ -166,6 +214,14 @@ final class RemoteAttachmentInput extends AbstractWidget {
         if (voice()) return;
         int limit = state.lease.maximumBytes();
         state.pick(() -> read(chosen, limit));
+    }
+
+    private void previewImage() {
+        var selected = state.selection;
+        if (state.textureInstalled && selected != null) {
+            ClientImageViewer.show(state.textureId, state.previewWidth, state.previewHeight, getMessage(),
+                    () -> state.textureInstalled && state.selection == selected, () -> {}, null);
+        }
     }
 
     private boolean voice() { return state.lease.formats().contains(MediaView.Format.WAV); }
@@ -218,13 +274,19 @@ final class RemoteAttachmentInput extends AbstractWidget {
         else if (event.y() >= getY() + height - 19) {
             if (event.x() >= getX() + width / 2) state.clear();
             else state.beginUpload();
-        }
+        } else if (voice()) state.previewVoice();
+        else previewImage();
         return true;
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
         if (!active || !isFocused()) return false;
         if (event.key() == GLFW_KEY_V && event.modifiers() == GLFW_MOD_CONTROL) { paste(); return true; }
+        if (event.key() == GLFW_KEY_SPACE && state.selection != null) {
+            if (voice()) state.previewVoice();
+            else previewImage();
+            return true;
+        }
         if (event.key() == GLFW_KEY_ENTER) {
             if (state.selection == null) choose();
             else state.beginUpload();
@@ -243,7 +305,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
         if (state.selection == null) {
             String key = state.expired() ? "ui_media_expired" : state.failed ? (voice() ? "ui_voice_capture_failed" : "ui_attachment_failed")
                     : state.recording != null ? "ui_voice_stop"
-                    : state.choosing != null ? "ui_media_loading" : voice() ? "ui_voice_record" : "ui_attachment_choose";
+                    : state.choosing != null ? (voice() ? "ui_voice_loading" : "ui_media_loading") : voice() ? "ui_voice_record" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();
             if (voice() && width >= 46 && height >= 28) {
                 int center = x + width / 2;
@@ -259,10 +321,26 @@ final class RemoteAttachmentInput extends AbstractWidget {
             graphics.blit(RenderPipelines.GUI_TEXTURED, state.textureId, x + (width - w) / 2, y + 2, 0, 0, w, h,
                     state.previewWidth, state.previewHeight, state.previewWidth, state.previewHeight);
         }
-        if (voice()) {
-            double seconds = (state.selection.bytes().length - 44) / 32000.0;
-            graphics.drawCenteredString(font, ClientBridge.text("ui_voice_length",
-                    String.format(java.util.Locale.ROOT, "%.1f", seconds)), x + width / 2, y + 7, 0xffeeeeff);
+        if (voice() && state.voicePreview != null) {
+            var note = state.voicePreview;
+            double seconds = note.samples().length / (double) note.rate();
+            String action = state.listening != null ? "ui_voice_preview_stop"
+                    : state.playbackFailed ? "ui_voice_playback_failed" : "ui_voice_preview_play";
+            String time = String.format(java.util.Locale.ROOT, "%.1f s", seconds);
+            graphics.fill(x + 5, y + 3, x + width - 5, y + height - 23, 0xff22394e);
+            graphics.drawString(font, time, x + width - 37, y + 8, 0xffcbdff5, false);
+            graphics.drawString(font, font.plainSubstrByWidth(ClientBridge.text(action).getString(), width - 52),
+                    x + 12, y + 8, 0xffeeeeff, false);
+            if (height >= 54) {
+                int middle = y + (height - 10) / 2;
+                float progress = state.listening == null ? 0 : (float) state.playhead / note.samples().length;
+                for (int i = 0; i < note.waveform().length; i++) {
+                    int barX = x + 12 + i * (width - 24) / note.waveform().length;
+                    int bar = 1 + Math.round(note.waveform()[i] * Math.min(7, (height - 44) / 2f));
+                    graphics.fill(barX, middle - bar, barX + 2, middle + bar,
+                            (float) i / note.waveform().length < progress ? 0xff62dcc9 : 0xff7593a9);
+                }
+            }
         }
         String upload = state.uploading != null ? state.progress.get() + "%"
                 : state.failed ? ClientBridge.text("ui_attachment_retry").getString()

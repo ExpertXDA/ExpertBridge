@@ -1,0 +1,153 @@
+package dev.expertbridge.client;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+import java.util.function.BooleanSupplier;
+
+import static org.lwjgl.glfw.GLFW.*;
+
+public final class ClientImageViewer {
+    private static ClientImageViewer current;
+
+    private final Screen owner;
+    private final Identifier texture;
+    private final int imageWidth, imageHeight;
+    private final Component title;
+    private final BooleanSupplier available;
+    private final Runnable tickFrame, save;
+    private double zoom = 1, offsetX, offsetY;
+
+    private ClientImageViewer(Screen owner, Identifier texture, int width, int height, Component title,
+                              BooleanSupplier available, Runnable tickFrame, Runnable save) {
+        this.owner = owner;
+        this.texture = texture;
+        this.imageWidth = width;
+        this.imageHeight = height;
+        this.title = title;
+        this.available = available;
+        this.tickFrame = tickFrame;
+        this.save = save;
+    }
+
+    static boolean show(Identifier texture, int width, int height, Component title, BooleanSupplier available,
+                        Runnable tickFrame, Runnable save) {
+        Screen screen = Minecraft.getInstance().screen;
+        if (screen == null) return false;
+        current = new ClientImageViewer(screen, texture, width, height, title, available, tickFrame, save);
+        return true;
+    }
+
+    public static boolean active(Screen owner) {
+        if (current == null || current.owner != owner) return false;
+        if (current.available.getAsBoolean()) return true;
+        current = null;
+        return false;
+    }
+
+    public static void close(Screen owner) {
+        if (current != null && current.owner == owner) current = null;
+    }
+
+    public static void render(Screen owner, GuiGraphics graphics, int mx, int my) {
+        if (!active(owner)) return;
+        var view = current;
+        view.tickFrame.run();
+        var font = Minecraft.getInstance().font;
+        int width = owner.width, height = owner.height;
+        graphics.fill(0, 0, width, height, 0xf2111720);
+        graphics.fill(0, 0, width, 24, 0xff1e2d3c);
+        graphics.drawString(font, font.plainSubstrByWidth(view.title.getString(), Math.max(0, width - 122)),
+                9, 8, 0xfff2f6ff, false);
+        var close = ClientBridge.text("close");
+        drawButton(graphics, close, width - 56, width - 6, mx, my);
+        if (view.save != null) drawButton(graphics, ClientBridge.text("ui_media_save"), width - 153, width - 60, mx, my);
+
+        double scale = view.fit(owner) * view.zoom;
+        int w = Math.max(1, (int) Math.round(view.imageWidth * scale));
+        int h = Math.max(1, (int) Math.round(view.imageHeight * scale));
+        view.clamp(owner, w, h);
+        int x = (int) Math.round((width - w) / 2.0 + view.offsetX);
+        int y = (int) Math.round((height - h) / 2.0 + view.offsetY);
+        graphics.enableScissor(0, 25, width, height - 23);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, view.texture, x, y, 0, 0, w, h,
+                view.imageWidth, view.imageHeight, view.imageWidth, view.imageHeight);
+        graphics.disableScissor();
+        var footer = ClientBridge.text("ui_image_viewer_help", (int) Math.round(view.zoom * 100));
+        graphics.drawCenteredString(font, font.plainSubstrByWidth(footer.getString(), Math.max(0, width - 12)),
+                width / 2, height - 15, 0xffabbdcd);
+    }
+
+    private static void drawButton(GuiGraphics graphics, Component text, int left, int right, int mx, int my) {
+        var font = Minecraft.getInstance().font;
+        graphics.fill(left, 3, right, 21, mx >= left && mx < right && my >= 3 && my < 21 ? 0xff435b70 : 0xff2a3d50);
+        graphics.drawCenteredString(font, font.plainSubstrByWidth(text.getString(), right - left - 6),
+                (left + right) / 2, 8, 0xfff2f6ff);
+    }
+
+    public static boolean click(Screen owner, MouseButtonEvent event, boolean repeated) {
+        if (!active(owner)) return false;
+        if (event.button() == 0) {
+            double x = event.x(), y = event.y();
+            if (y >= 3 && y < 21 && x >= owner.width - 56 && x < owner.width - 6) close(owner);
+            else if (current.save != null && y >= 3 && y < 21 && x >= owner.width - 153 && x < owner.width - 60)
+                current.save.run();
+            else if (repeated && y >= 24) current.reset();
+        }
+        return true;
+    }
+
+    public static boolean scroll(Screen owner, double x, double y, double vertical) {
+        if (!active(owner)) return false;
+        if (vertical != 0) current.zoom(owner, x, y, Math.pow(1.2, Math.clamp(vertical, -4, 4)));
+        return true;
+    }
+
+    public static boolean key(Screen owner, KeyEvent event) {
+        if (!active(owner)) return false;
+        var view = current;
+        switch (event.key()) {
+            case GLFW_KEY_ESCAPE -> close(owner);
+            case GLFW_KEY_0, GLFW_KEY_HOME -> view.reset();
+            case GLFW_KEY_EQUAL, GLFW_KEY_KP_ADD -> view.zoom(owner, owner.width / 2.0, owner.height / 2.0, 1.2);
+            case GLFW_KEY_MINUS, GLFW_KEY_KP_SUBTRACT -> view.zoom(owner, owner.width / 2.0, owner.height / 2.0, 1 / 1.2);
+            case GLFW_KEY_LEFT -> view.offsetX += 32;
+            case GLFW_KEY_RIGHT -> view.offsetX -= 32;
+            case GLFW_KEY_UP -> view.offsetY += 32;
+            case GLFW_KEY_DOWN -> view.offsetY -= 32;
+            default -> { }
+        }
+        return true;
+    }
+
+    private void zoom(Screen screen, double x, double y, double factor) {
+        double next = Math.clamp(zoom * factor, 1, 5);
+        double ratio = next / zoom;
+        offsetX = (offsetX + screen.width / 2.0 - x) * ratio - screen.width / 2.0 + x;
+        offsetY = (offsetY + screen.height / 2.0 - y) * ratio - screen.height / 2.0 + y;
+        zoom = next;
+    }
+
+    private void reset() {
+        zoom = 1;
+        offsetX = offsetY = 0;
+    }
+
+    private double fit(Screen screen) {
+        return Math.min(Math.max(1, screen.width - 20) / (double) imageWidth,
+                Math.max(1, screen.height - 58) / (double) imageHeight);
+    }
+
+    private void clamp(Screen screen, int width, int height) {
+        double maxX = Math.max(0, (width - screen.width + 20) / 2.0);
+        double maxY = Math.max(0, (height - screen.height + 58) / 2.0);
+        offsetX = Math.clamp(offsetX, -maxX, maxX);
+        offsetY = Math.clamp(offsetY, -maxY, maxY);
+    }
+}

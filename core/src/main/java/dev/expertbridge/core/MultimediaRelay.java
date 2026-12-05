@@ -78,13 +78,11 @@ public final class MultimediaRelay implements Closeable {
         listener = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
         try {
             listener.setEnabledProtocols(new String[] { "TLSv1.3" });
-            if (medium == Medium.VIDEO) {
-                var parameters = listener.getSSLParameters();
-                parameters.setApplicationProtocols(new String[] {
-                        MultimediaData.H264_PROTOCOL, MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
-                        MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
-                listener.setSSLParameters(parameters);
-            }
+            var parameters = listener.getSSLParameters();
+            parameters.setApplicationProtocols(medium == Medium.AUDIO ? new String[] { MultimediaData.PCM48_PROTOCOL }
+                    : new String[] { MultimediaData.H264_PROTOCOL, MultimediaData.MESH_SCREEN_PROTOCOL, MultimediaData.BLOCK_SCREEN_PROTOCOL,
+                            MultimediaData.VIDEO_INPUT_PROTOCOL, MultimediaData.VIDEO_REVOKE_PROTOCOL });
+            listener.setSSLParameters(parameters);
             listener.bind(bind, 32);
         } catch (IOException | RuntimeException error) {
             closeQuietly(listener);
@@ -300,6 +298,7 @@ public final class MultimediaRelay implements Closeable {
         final boolean supportsBlockScreens;
         final boolean supportsMeshScreens;
         volatile boolean supportsH264;
+        final boolean supportsPcm48;
         List<MultimediaData.Screen> pendingScreens;
         List<MultimediaData.MeshView> pendingMeshScreens;
         final Semaphore ready = new Semaphore(0, false);
@@ -316,6 +315,7 @@ public final class MultimediaRelay implements Closeable {
             supportsBlockScreens = MultimediaData.supportsBlockScreens(protocol);
             supportsMeshScreens = MultimediaData.supportsMeshScreens(protocol);
             supportsH264 = MultimediaData.H264_PROTOCOL.equals(protocol);
+            supportsPcm48 = MultimediaData.PCM48_PROTOCOL.equals(protocol);
             typedVideo = supportsBlockScreens || MultimediaData.VIDEO_INPUT_PROTOCOL.equals(protocol);
             scopedVideoRevocation = typedVideo || MultimediaData.VIDEO_REVOKE_PROTOCOL.equals(protocol);
         }
@@ -326,6 +326,7 @@ public final class MultimediaRelay implements Closeable {
         }
 
         @Override public boolean supportsH264() { return supportsH264; }
+        @Override public boolean supportsPcm48() { return supportsPcm48; }
 
         @Override public void videoGrant(UUID channel, Access access, Set<VideoInput> allowed, Format preferred) {
             int inputs = MultimediaData.videoMask(allowed);

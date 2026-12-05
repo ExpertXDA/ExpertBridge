@@ -39,6 +39,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             grant(channel, legacyVideoAccess(access, allowed), Format.JPEG);
         }
         default boolean supportsH264() { return false; }
+        default boolean supportsPcm48() { return false; }
         default void videoGrant(UUID channel, Access access, Set<VideoInput> allowed, Format preferred) {
             videoGrant(channel, access, allowed);
         }
@@ -103,7 +104,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
             boolean audio = frame.format().medium() == Medium.AUDIO;
             int size = frame.size();
-            if (frames >= (audio ? 60 : 16) || bytes + size > (audio ? 40_000 : 3_000_000)) return false;
+            long budget = audio ? frame.format() == Format.PCM_48K_MONO ? 120_000 : 40_000 : 3_000_000;
+            if (frames >= (audio ? 60 : 16) || bytes + size > budget) return false;
             frames++;
             bytes += size;
             sequence = frame.sequence();
@@ -375,6 +377,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                     || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
             if (medium == Medium.VIDEO && !channel.permitsVideoInput(player, input)) return false;
             if (frame.format() == Format.H264_IDR && (input == null || !channel.h264Available(player))) return false;
+            if (frame.format() == Format.PCM_48K_MONO
+                    && (!endpoint.supportsPcm48() || channel.policy.category() != Category.SPEECH)) return false;
             if (endpoint.provider() != Provider.NATIVE && !channelId.equals(selectedAudioChannel(player, endpoint)))
                 return false;
             if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
@@ -407,8 +411,13 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 }
             }
         }
-        if (listeners != null) observe(listeners, publication);
+        if (listeners != null) observe(listeners, legacyAudio(publication));
         return true;
+    }
+
+    private static Publication legacyAudio(Publication publication) {
+        return publication.frame().format() == Format.PCM_48K_MONO
+                ? new Publication(publication.source(), publication.player(), VoicePcm.legacy(publication.frame())) : publication;
     }
 
     public synchronized boolean canDeliver(UUID player, Endpoint endpoint, Delivery delivery) {
@@ -651,7 +660,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (policy.format().medium() == Medium.VIDEO)
                 endpoint.videoGrant(id, access, access.publish() ? videoInputs(player) : Set.of(),
                         access.publish() && h264Available(player) ? Format.H264_IDR : Format.JPEG);
-            else endpoint.grant(id, access, policy.format());
+            else endpoint.grant(id, access, endpoint.supportsPcm48() && policy.category() == Category.SPEECH
+                    ? Format.PCM_48K_MONO : policy.format());
         }
 
         void revokeVideoSource(UUID source) {
@@ -754,6 +764,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         }
 
         void deliver(Publication publication, Position position) {
+            Publication legacy = null;
             for (var entry : members.entrySet()) {
                 var id = entry.getKey();
                 if (!entry.getValue().receive() || id.equals(publication.player())) continue;
@@ -768,7 +779,9 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 float gain = gain(position, positions.get(id));
                 if (gain > 0) {
                     if (policy.format().medium() == Medium.AUDIO) audioEgress.merge(endpoint.provider(), 1L, Long::sum);
-                    endpoint.offer(new Delivery(this.id, publication, policy.category(), gain,
+                    boolean adapt = publication.frame().format() == Format.PCM_48K_MONO && !endpoint.supportsPcm48();
+                    if (adapt && legacy == null) legacy = legacyAudio(publication);
+                    endpoint.offer(new Delivery(this.id, adapt ? legacy : publication, policy.category(), gain,
                             policy.routing() == Routing.SPATIAL ? position : null, revision, audience.revision()));
                 }
             }

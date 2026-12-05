@@ -7,6 +7,7 @@ import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
 import dev.expertbridge.core.MultimediaClientLink;
+import dev.expertbridge.core.VoicePcm;
 import dev.expertbridge.core.MultimediaControl;
 import java.net.InetAddress;
 import java.util.EnumMap;
@@ -40,7 +41,7 @@ final class ClientMultimedia {
         if (owner == null) return null;
         synchronized (owner) {
             if (owner.openedInput == null || owner.talkChannel == null) return null;
-            var input = new VoiceNoteCapture.LiveInput(owner);
+            var input = new VoiceNoteCapture.LiveInput(owner, owner.openedInput.rate());
             return NOTE_INPUT.compareAndSet(null, input) ? input : null;
         }
     }
@@ -75,7 +76,7 @@ final class ClientMultimedia {
 
         void receive(MultimediaClientLink.Output output) {
             if (!alive) return;
-            if (output.frame().format() == Format.PCM_16K_MONO) {
+            if (output.frame().format().medium() == Medium.AUDIO) {
                 var playback = ears;
                 if (listen && playback != null) playback.offer(new Heard(this, output));
             } else {
@@ -117,9 +118,11 @@ final class ClientMultimedia {
                         if (!capturing(channel, generation)) return;
                         openedInput = input;
                     }
+                    Format voiceFormat = link.preferredAudioFormat(channel);
+                    int rate = voiceFormat == Format.PCM_48K_MONO ? 48_000 : 16_000;
                     if (settings.processing().enabled()) {
                         try {
-                            processing = new VoiceProcessing(settings.processing());
+                            processing = new VoiceProcessing(settings.processing(), rate);
                             synchronized (this) {
                                 if (!capturing(channel, generation)) return;
                                 processingFailed = false;
@@ -131,13 +134,14 @@ final class ClientMultimedia {
                     }
                     var gate = new VoiceInput.Gate();
                     while (capturing(channel, generation)) {
-                        byte[] data = input.next();
-                        if (data == null) {
+                        byte[] raw = input.nextRaw();
+                        if (raw == null) {
                             if (capturing(channel, generation)) throw new IllegalStateException("Microphone stopped");
                             break;
                         }
                         var note = NOTE_INPUT.get();
-                        if (note != null) note.offer(this, data);
+                        if (note != null) note.offer(this, raw);
+                        byte[] data = raw.length == voiceFormat.limit() ? raw : VoiceInput.normalize(raw, 1, rate / 50);
                         if (processing != null) {
                             try {
                                 processing.process(data);
@@ -148,10 +152,10 @@ final class ClientMultimedia {
                             }
                         }
                         if (settings.activation() && !gate.audible(VoiceInput.level(data), settings.threshold())) continue;
-                        VoiceInput.amplify(data, settings.gain());
+                        VoiceInput.amplifyWithHeadroom(data, settings.gain());
                         synchronized (this) {
                             if (capturing(channel, generation))
-                                link.publish(channel, new Frame(Format.PCM_16K_MONO, sequence.getAndIncrement(), data), true);
+                                link.publish(channel, new Frame(voiceFormat, sequence.getAndIncrement(), data), true);
                         }
                     }
                 }
@@ -213,7 +217,9 @@ final class ClientMultimedia {
     private static final AtomicReference<Listener> LISTENER = new AtomicReference<>(new Listener(0, 0, 1, 0));
 
     private static final class Ear {
-        private static final short[] SILENCE = new short[640];
+        private static final int RATE = 48_000;
+        private static final int STEREO_FRAME = RATE / 25;
+        private static final short[] SILENCE = new short[STEREO_FRAME];
         final LinkedBlockingDeque<Heard> queue = new LinkedBlockingDeque<>(32);
         final Thread worker;
         final String device;
@@ -246,7 +252,7 @@ final class ClientMultimedia {
                         // Keep the playback clock advancing through network gaps while AEC consumes the reference.
                         short[] samples = SILENCE;
                         if (first != null) {
-                            var mix = new int[640];
+                            var mix = new int[STEREO_FRAME];
                             var sources = new java.util.HashSet<UUID>();
                             var currentVolumes = volumes;
                             add(first, mix, sources, currentVolumes);
@@ -255,12 +261,14 @@ final class ClientMultimedia {
                                 var heard = queue.pollFirst();
                                 if (heard != null) add(heard, mix, sources, currentVolumes);
                             }
-                            samples = new short[640];
-                            for (int i = 0; i < mix.length; i++)
-                                samples[i] = (short) Math.clamp(mix[i], Short.MIN_VALUE, Short.MAX_VALUE);
+                            int peak = Short.MAX_VALUE;
+                            for (int value : mix) peak = Math.max(peak, Math.abs(value));
+                            float gain = (float) Short.MAX_VALUE / peak;
+                            samples = new short[STEREO_FRAME];
+                            for (int i = 0; i < mix.length; i++) samples[i] = (short) Math.round(mix[i] * gain);
                         }
                         if (running && listen) {
-                            line.submit(samples);
+                            line.submit(samples, RATE);
                             var processing = CAPTURE_PROCESSING.get();
                             if (processing != null && processing.needsReference()) {
                                 processing.played(samples, line.queuedDelayBeforeLastFrame());
@@ -297,15 +305,15 @@ final class ClientMultimedia {
                     right *= (float) Math.sqrt((1 + pan) / 2);
                 }
             }
-            byte[] pcm = output.frame().payload();
+            short[] pcm = VoicePcm.decode48k(output.frame(), 1);
             long energy = 0;
-            for (int i = 0; i < pcm.length; i += 2) {
-                short sample = (short) ((pcm[i] & 255) | pcm[i + 1] << 8);
-                mix[i] += Math.round(left * sample);
-                mix[i + 1] += Math.round(right * sample);
+            for (int i = 0; i < pcm.length; i++) {
+                int sample = pcm[i];
+                mix[i * 2] += Math.round(left * sample);
+                mix[i * 2 + 1] += Math.round(right * sample);
                 if (speech) energy += (long) sample * sample;
             }
-            if (speech) ClientVoiceMix.heard(output.channel(), output.source(), energy, pcm.length / 2);
+            if (speech) ClientVoiceMix.heard(output.channel(), output.source(), energy, pcm.length);
         }
     }
 
@@ -423,10 +431,11 @@ final class ClientMultimedia {
             var settings = inputSettings();
             boolean voiceScreen = client.screen == null
                     || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo()
-                    || client.screen instanceof RemoteUiScreen remote && remote.allowsVoiceForLiveVideo(video());
+                    || client.screen instanceof RemoteUiScreen remote
+                        && (remote.allowsVoiceForCall(publisher) || remote.allowsVoiceForLiveVideo(video()));
             boolean listeningForSpeech = publisher != null && captureReady
                     && client.isWindowActive() && client.getOverlay() == null && voiceScreen
-                    && (settings.activation() || BridgeKeyControls.talkMapping().isDown());
+                    && (settings.activation() || BridgeKeyControls.talking(client));
             UUID wanted = listeningForSpeech ? publisher : null;
             if (!Objects.equals(audio.talkChannel, wanted)) {
                 audio.stopCapture();

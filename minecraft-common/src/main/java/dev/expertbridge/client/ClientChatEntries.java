@@ -105,8 +105,8 @@ public final class ClientChatEntries {
         return nativeMessage;
     }
 
-    public static void bind(GuiMessage source, List<FormattedCharSequence> lines) {
-        if (lines.isEmpty()) return;
+    public static List<FormattedCharSequence> bind(GuiMessage source, List<FormattedCharSequence> lines) {
+        if (lines.isEmpty()) return lines;
         Key key = null;
         if (appearances.get(source.content()) != null) {
             for (var entry : systems.entrySet()) if (entry.getValue() == source.content()) {
@@ -120,13 +120,16 @@ public final class ClientChatEntries {
                 break;
             }
         }
-        if (key == null) return;
+        if (key == null) return lines;
         if (lineKeys.size() >= 512) lineKeys.clear();
         lineKeys.put(lines.getLast(), key);
+        return ClientChatInline.reserve(key, lines);
     }
 
     public static Key key(FormattedCharSequence line) { return lineKeys.get(line); }
-    public static void clearLines() { lineKeys.clear(); }
+    public static void clearLines() { lineKeys.clear(); ClientChatInline.clearLines(); }
+
+    static void refreshLayout() { refresh(); }
 
     private static Component component(ClientNotices.ChatEntry entry) {
         String text = text(entry);

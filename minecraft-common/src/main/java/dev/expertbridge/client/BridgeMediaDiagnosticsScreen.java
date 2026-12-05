@@ -147,7 +147,8 @@ final class BridgeMediaDiagnosticsScreen extends Screen {
         return switch (format) {
             case JPEG -> "JPEG";
             case H264_IDR -> "H.264";
-            case PCM_16K_MONO -> "PCM";
+            case PCM_16K_MONO -> "PCM 16 kHz";
+            case PCM_48K_MONO -> "PCM 48 kHz";
         };
     }
 

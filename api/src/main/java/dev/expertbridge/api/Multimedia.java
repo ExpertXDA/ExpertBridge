@@ -70,7 +70,8 @@ public interface Multimedia {
         PCM_16K_MONO(Medium.AUDIO, 640),
         JPEG(Medium.VIDEO, 192 * 1024),
         /** An independent H.264 IDR access unit negotiated for native capture. */
-        H264_IDR(Medium.VIDEO, 192 * 1024);
+        H264_IDR(Medium.VIDEO, 192 * 1024),
+        PCM_48K_MONO(Medium.AUDIO, 1920);
 
         private final Medium medium;
         private final int limit;
@@ -93,7 +94,7 @@ public interface Multimedia {
             Objects.requireNonNull(format);
             Objects.requireNonNull(routing);
             Objects.requireNonNull(category);
-            if (format == Format.H264_IDR || !Double.isFinite(radius) || radius < 0 || radius > 256 || !Float.isFinite(gain) || gain < 0 || gain > 2
+            if (format == Format.H264_IDR || format == Format.PCM_48K_MONO || !Double.isFinite(radius) || radius < 0 || radius > 256 || !Float.isFinite(gain) || gain < 0 || gain > 2
                     || (routing == Routing.SPATIAL) != (radius > 0) || format.medium() == Medium.VIDEO && routing == Routing.SPATIAL)
                 throw new IllegalArgumentException("Invalid multimedia channel policy");
         }
@@ -118,7 +119,7 @@ public interface Multimedia {
             Objects.requireNonNull(format);
             Objects.requireNonNull(payload);
             if (sequence < 0 || payload.length == 0 || payload.length > format.limit()
-                    || format == Format.PCM_16K_MONO && payload.length != format.limit())
+                    || format.medium() == Medium.AUDIO && payload.length != format.limit())
                 throw new IllegalArgumentException("Invalid multimedia frame");
             payload = payload.clone();
         }

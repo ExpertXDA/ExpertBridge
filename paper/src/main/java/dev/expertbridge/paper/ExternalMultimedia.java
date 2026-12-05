@@ -6,6 +6,7 @@ import dev.expertbridge.api.Multimedia.Frame;
 import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
 import dev.expertbridge.core.MultimediaRouter;
+import dev.expertbridge.core.VoicePcm;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,6 +59,7 @@ interface ExternalMultimedia extends AutoCloseable {
 
         final void start() { worker = Thread.startVirtualThread(this::run); }
         @Override public final Provider provider() { return provider; }
+        @Override public final boolean supportsPcm48() { return true; }
         @Override public final void grant(UUID channel, Access access, Format format) { }
         @Override public final void offer(MultimediaRouter.Delivery value) { enqueue(value); }
         final boolean capture(byte[] encoded, boolean stereo) {
@@ -84,15 +86,15 @@ interface ExternalMultimedia extends AutoCloseable {
                             if (!voice.channel().equals(router.selectedAudioChannel(id, this))) continue;
                             try {
                                 short[] decoded = decode(voice.encoded(), voice.stereo());
-                                byte[] pcm = toPcm(decoded, voice.stereo() ? 2 : 1);
+                                byte[] pcm = VoicePcm.encode48k(decoded, voice.stereo() ? 2 : 1);
                                 if (pcm != null && !stopped.get())
                                     router.publishExternalVoice(id, this, voice.channel(),
-                                            new Frame(Format.PCM_16K_MONO, sequence++, pcm), voice.consent());
+                                            new Frame(Format.PCM_48K_MONO, sequence++, pcm), voice.consent());
                             } catch (Exception ignored) { }
                         }
                         case MultimediaRouter.Delivery delivery -> {
                             if (!stopped.get() && router.canDeliver(id, this, delivery)) {
-                                try { send(delivery, fromPcm(delivery.publication().frame().payload(), delivery.gain())); }
+                                try { send(delivery, VoicePcm.decode48k(delivery.publication().frame(), delivery.gain())); }
                                 catch (Exception ignored) { }
                             }
                         }
@@ -118,32 +120,5 @@ interface ExternalMultimedia extends AutoCloseable {
             queue.clear();
             worker.interrupt();
         }
-    }
-
-    static byte[] toPcm(short[] audio, int stride) {
-        if (audio == null || audio.length != 960 * stride) return null;
-        byte[] pcm = new byte[640];
-        for (int i = 0; i < 320; i++) {
-            int sample = 0;
-            for (int j = 0; j < 3 * stride; j++) sample += audio[i * 3 * stride + j];
-            sample /= 3 * stride;
-            pcm[i * 2] = (byte) sample;
-            pcm[i * 2 + 1] = (byte) (sample >> 8);
-        }
-        return pcm;
-    }
-
-    static short[] fromPcm(byte[] pcm, float gain) {
-        short[] result = new short[960];
-        for (int i = 0; i < 320; i++) {
-            short sample = (short) ((pcm[i * 2] & 255) | pcm[i * 2 + 1] << 8);
-            short next = i < 319 ? (short) ((pcm[i * 2 + 2] & 255) | pcm[i * 2 + 3] << 8) : sample;
-            for (int j = 0; j < 3; j++) {
-                float fraction = j / 3.0f;
-                result[i * 3 + j] = (short) Math.clamp(Math.round(gain * (sample + (next - sample) * fraction)),
-                        Short.MIN_VALUE, Short.MAX_VALUE);
-            }
-        }
-        return result;
     }
 }

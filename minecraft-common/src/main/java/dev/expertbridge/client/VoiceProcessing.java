@@ -14,24 +14,29 @@ final class VoiceProcessing implements AutoCloseable {
 
     private record Playback(short[] stereo, int delay, long queuedAt) { }
 
-    private static final int BLOCK_BYTES = VoiceInput.FRAME_BYTES / 2;
     private static final long MAX_REFERENCE_AGE = TimeUnit.MILLISECONDS.toNanos(200);
     // The remaining device latency is estimated by WebRTC from the signal.
     private static final int DEVICE_DELAY_ESTIMATE_MS = 40;
     private static final float ECHO_INPUT_LEVEL = .75f;
     private static final int ECHO_OUTPUT_GAIN_PERCENT = 200;
     private final AudioProcessing processor;
-    private final AudioProcessingStreamConfig mono = new AudioProcessingStreamConfig(16_000, 1);
+    private final AudioProcessingStreamConfig mono;
+    private final int blockBytes;
+    private final int referenceStride;
     private final boolean echoCancellation;
     private final boolean compensateEchoAttenuation;
     private final ArrayBlockingQueue<Playback> playback = new ArrayBlockingQueue<>(8);
-    private final byte[] input = new byte[BLOCK_BYTES];
-    private final byte[] output = new byte[BLOCK_BYTES];
-    private final byte[] processed = new byte[VoiceInput.FRAME_BYTES];
-    private final byte[] reference = new byte[BLOCK_BYTES];
-    private final byte[] reverseOutput = new byte[BLOCK_BYTES];
+    private final byte[] input, output, processed, reference, reverseOutput;
 
-    VoiceProcessing(Options options) {
+    VoiceProcessing(Options options, int rate) {
+        mono = new AudioProcessingStreamConfig(rate, 1);
+        blockBytes = rate / 50;
+        referenceStride = 48_000 / rate;
+        input = new byte[blockBytes];
+        output = new byte[blockBytes];
+        processed = new byte[blockBytes * 2];
+        reference = new byte[blockBytes];
+        reverseOutput = new byte[blockBytes];
         echoCancellation = options.echoCancellation();
         compensateEchoAttenuation = echoCancellation && !options.automaticGain();
         var config = new AudioProcessingConfig();
@@ -77,19 +82,23 @@ final class VoiceProcessing implements AutoCloseable {
                 processor.setStreamDelayMs(Math.clamp(frame.delay() + DEVICE_DELAY_ESTIMATE_MS - (int) ageMs, 0, 200));
             }
         }
-        for (int offset = 0; offset < pcm.length; offset += BLOCK_BYTES) {
+        for (int offset = 0; offset < pcm.length; offset += blockBytes) {
             if (echoCancellation) {
-                for (int sample = 0; sample < BLOCK_BYTES; sample += 2) {
-                    int index = offset + sample;
-                    int value = frame == null ? 0 : (frame.stereo()[index] + frame.stereo()[index + 1]) / 2;
+                for (int sample = 0; sample < blockBytes; sample += 2) {
+                    int value = 0;
+                    if (frame != null) {
+                        int start = (offset + sample) * referenceStride;
+                        for (int channel = 0; channel < referenceStride * 2; channel++) value += frame.stereo()[start + channel];
+                        value /= referenceStride * 2;
+                    }
                     reference[sample] = (byte) value;
                     reference[sample + 1] = (byte) (value >> 8);
                 }
                 check(processor.processReverseStream(reference, mono, mono, reverseOutput));
             }
-            System.arraycopy(pcm, offset, input, 0, BLOCK_BYTES);
+            System.arraycopy(pcm, offset, input, 0, blockBytes);
             check(processor.processStream(input, mono, mono, output));
-            System.arraycopy(output, 0, processed, offset, BLOCK_BYTES);
+            System.arraycopy(output, 0, processed, offset, blockBytes);
         }
         System.arraycopy(processed, 0, pcm, 0, pcm.length);
         if (compensateEchoAttenuation) VoiceInput.amplifyWithHeadroom(pcm, ECHO_OUTPUT_GAIN_PERCENT);

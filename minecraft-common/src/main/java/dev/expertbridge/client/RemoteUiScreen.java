@@ -59,6 +59,12 @@ public final class RemoteUiScreen extends Screen {
                         && videoVoice.view().equals(placed.node().control()));
     }
 
+    boolean allowsVoiceForCall(UUID channel) {
+        if (channel == null || textWidget(getFocused()) || ClientImageViewer.active(this)) return false;
+        return nodes.values().stream().anyMatch(node -> enabled.contains(node.key())
+                && node.control() instanceof UiVoiceParticipant participant && channel.equals(participant.channel()));
+    }
+
     private void updateVideoGesture(UiDocument document, Map<String, UiDocument.Node> nextNodes) {
         if (videoVoice != null) {
             var next = nextNodes.get(videoVoice.key());
@@ -705,7 +711,8 @@ public final class RemoteUiScreen extends Screen {
                         ClientBridge.text("ui_graph_narration", Component.literal(node.text())));
             } else if (widget instanceof RemoteSlider slider) {
                 if (!pending.containsKey(node.key()))
-                    slider.serverValue((UiDocument.Numeric) node.control());
+                    slider.serverValue(MediaView.VOICE_VOLUME.equals(node.tooltip()) ? VoiceNoteVolume.range()
+                            : (UiDocument.Numeric) node.control());
             } else if (widget instanceof VoiceParticipantSlider slider) {
                 slider.ready(enabled.contains(node.key()));
             } else if (widget instanceof RemoteTableRow row)
@@ -784,7 +791,18 @@ public final class RemoteUiScreen extends Screen {
         String hint = node.tooltip();
         if (hint.isBlank() || hint.startsWith("bridge.draft.insert/1:")
                 || hint.startsWith(RemoteMeasuredList.BUBBLE_PREFIX)) return null;
+        if (MediaView.PREVIEW_BUTTON.equals(hint)) return Tooltip.create(Component.literal(node.text()));
         return Tooltip.create(Component.literal(ComposerIcon.from(hint) == null ? hint : node.text()));
+    }
+
+    private void submitEditor(UiDocument.Node editor) {
+        if (!(editor.control() instanceof UiDraft draft) || !enabled.contains(editor.key())
+                || pending.containsKey(editor.key())) return;
+        String text = drafts.getOrDefault(editor.key(), "");
+        if (draft.accepts(text)) {
+            stopDraftActivity();
+            action(editor, "S:" + text);
+        } else feedback = ClientBridge.text("ui_draft_invalid").getString();
     }
 
     private boolean insertDraftText(UiDocument.Node button) {
@@ -1068,6 +1086,9 @@ public final class RemoteUiScreen extends Screen {
                                         drafts.put(current.key(), value);
                                         b.setMessage(label(current));
                                         action(current, value);
+                                    } else if (ComposerIcon.from(current.tooltip()) == ComposerIcon.SEND) {
+                                        var draft = nodes.get(current.tooltip().substring(ComposerIcon.SEND_PREFIX.length()));
+                                        if (draft != null) submitEditor(draft);
                                     } else if (!insertDraftText(current)) action(current, "");
                                 });
                 widget.active = enabled.contains(node.key()) && !pending.containsKey(node.key());
@@ -1086,6 +1107,7 @@ public final class RemoteUiScreen extends Screen {
                 clips.put(node.key(), clip);
                 addRenderableWidget(slider);
             } else if (node.kind() == UiDocument.Kind.SLIDER) {
+                boolean localVolume = MediaView.VOICE_VOLUME.equals(node.tooltip());
                 var slider =
                         new RemoteSlider(
                                 x,
@@ -1093,11 +1115,11 @@ public final class RemoteUiScreen extends Screen {
                                 w,
                                 Math.min(h, 24),
                                 node.text(),
-                                (UiDocument.Numeric) node.control(),
-                                value -> action(nodes.get(node.key()), value));
+                                localVolume ? VoiceNoteVolume.range() : (UiDocument.Numeric) node.control(),
+                                localVolume ? VoiceNoteVolume::set : value -> action(nodes.get(node.key()), value));
                 slider.active = enabled.contains(node.key()) && !pending.containsKey(node.key());
                 slider.setTooltip(
-                        node.tooltip().isBlank()
+                        localVolume || node.tooltip().isBlank()
                                 ? null
                                 : Tooltip.create(Component.literal(node.tooltip())));
                 controls.put(node.key(), slider);
@@ -1166,6 +1188,10 @@ public final class RemoteUiScreen extends Screen {
             } else if (node.control() instanceof MediaView media) {
                 var widget = new RemoteMediaView(font, x, y, w, h, media,
                         mediaResources.computeIfAbsent(node.key(), key -> new RemoteMediaView.Resource()));
+                if (MediaView.PREVIEW_BUTTON.equals(node.tooltip())) {
+                    widget.previewAction(() -> action(nodes.get(node.key()), ""));
+                    widget.setTooltip(Tooltip.create(Component.literal(node.text())));
+                }
                 widget.active = enabled.contains(node.key());
                 controls.put(node.key(), widget);
                 clips.put(node.key(), clip);
@@ -1424,6 +1450,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double horizontal, double vertical) {
+        if (ClientImageViewer.scroll(this, mx, my, vertical)) return true;
         if(styled!=null)return styled.wheel(mx,my,vertical);
         for (var widget : controls.values())
             if (widget instanceof RemoteDropdown dropdown && dropdown.popupScroll(mx, my, vertical))
@@ -1461,7 +1488,13 @@ public final class RemoteUiScreen extends Screen {
     }
 
     @Override
+    public boolean charTyped(net.minecraft.client.input.CharacterEvent event) {
+        return ClientImageViewer.active(this) || super.charTyped(event);
+    }
+
+    @Override
     public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+        if (ClientImageViewer.key(this, event)) return true;
         if(sceneOverlay!=null){if(sceneOverlay.closeKey(event.key())){onClose();return true;}return super.keyPressed(event);}
         if(styled!=null){if(styled.closeKey(event.key())){onClose();return true;}return super.keyPressed(event);}
         int key = event.key();
@@ -1482,11 +1515,7 @@ public final class RemoteUiScreen extends Screen {
                 && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)
                 && (event.modifiers() == org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL
                         || draft.enterSubmits() && event.modifiers() == 0)) {
-            String text = drafts.getOrDefault(editor.key(), "");
-            if (draft.accepts(text)) {
-                stopDraftActivity();
-                action(editor, "S:" + text);
-            } else feedback = ClientBridge.text("ui_draft_invalid").getString();
+            submitEditor(editor);
             return true;
         }
         String graph = graphPlaces.containsKey(focused) ? focused : graphParents.get(focused);
@@ -1581,6 +1610,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean twice) {
+        if (ClientImageViewer.click(this, event, twice)) return true;
         if(sceneOverlay!=null){if(super.mouseClicked(event,twice))return true;return sceneOverlay.click(event.x(),event.y(),event.button());}
         if(styled!=null){if(super.mouseClicked(event,twice))return true;return styled.click(event.x(),event.y(),event.button());}
         for (var widget : List.copyOf(controls.values()))
@@ -1663,6 +1693,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean mouseReleased(net.minecraft.client.input.MouseButtonEvent event) {
+        if (ClientImageViewer.active(this)) return true;
         if(sceneOverlay!=null){super.mouseReleased(event);return sceneOverlay.release(event.button());}
         if(styled!=null){if(minecraft.screen!=this||!minecraft.isWindowActive()||minecraft.getOverlay()!=null){styled.cancel();return true;}super.mouseReleased(event);return styled.release(event.x(),event.y(),event.button());}
         if (draggingPreview != null) {
@@ -1774,7 +1805,7 @@ public final class RemoteUiScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mx, int my, float dt) {
         if(sceneOverlay!=null){sceneOverlay.render(g,width,height,mx,my,dt);return;}
-        if(styled!=null){syncStyledWidgets();styled.render(g,width,height,mx,my,localNow());syncStyledWidgets();return;}
+        if(styled!=null){syncStyledWidgets();styled.render(g,width,height,mx,my,localNow());syncStyledWidgets();ClientImageViewer.render(this,g,mx,my);return;}
         var style = presentation();
         var theme = style.theme();
         long now = localNow();
@@ -2058,6 +2089,7 @@ public final class RemoteUiScreen extends Screen {
                 height);
         for (var widget : controls.values())
             if (widget instanceof RemoteDropdown dropdown) dropdown.renderPopup(g, mx, my);
+        ClientImageViewer.render(this, g, mx, my);
     }
 
     private void renderEntityScene(
@@ -2221,6 +2253,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void removed() {
+        ClientImageViewer.close(this);
         if (openingVideoPicker) return;
         ClientVoiceMix.save();
         if (ClientBridge.active()) for (var label : labels) {

@@ -12,10 +12,17 @@ class ExternalVoiceConsentTest {
     private static final class Endpoint implements MultimediaRouter.Endpoint {
         private final Provider provider;
         private final ArrayList<MultimediaRouter.Delivery> received = new ArrayList<>();
-        Endpoint(Provider provider) { this.provider = provider; }
+        private final boolean fullBand;
+        private Format granted;
+        Endpoint(Provider provider) { this(provider, false); }
+        Endpoint(Provider provider, boolean fullBand) {
+            this.provider = provider;
+            this.fullBand = fullBand;
+        }
         @Override public Provider provider() { return provider; }
+        @Override public boolean supportsPcm48() { return fullBand; }
         @Override public void offer(MultimediaRouter.Delivery delivery) { received.add(delivery); }
-        @Override public void grant(UUID channel, Access access, Format format) { }
+        @Override public void grant(UUID channel, Access access, Format format) { granted = format; }
     }
 
     @Test void externalSpeechNeedsCurrentRoomConsentAtCaptureAndPublication() {
@@ -240,6 +247,41 @@ class ExternalVoiceConsentTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test void fullBandVoiceKeepsSamplesAndAdaptsToLegacyReceiversAndObservers() {
+        var speaker = UUID.randomUUID();
+        var listener = UUID.randomUUID();
+        var fallback = UUID.randomUUID();
+        var source = new Endpoint(Provider.NATIVE, true);
+        var upgraded = new Endpoint(Provider.PLASMO_VOICE, true);
+        var legacy = new Endpoint(Provider.NATIVE);
+        var raw = new ArrayList<Publication>();
+        try (var router = new MultimediaRouter(unused -> {}, failure -> fail(failure))) {
+            var owner = router.owner("Voices");
+            var channel = owner.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+            channel.subscribe(raw::add);
+            router.connect(speaker, Medium.AUDIO, source);
+            router.connect(listener, Medium.AUDIO, upgraded);
+            router.connect(fallback, Medium.AUDIO, legacy);
+            for (var player : Set.of(speaker, listener, fallback)) channel.access(player, Access.BOTH);
+            assertEquals(Format.PCM_48K_MONO, source.granted);
+            assertEquals(Format.PCM_16K_MONO, legacy.granted);
+
+            short[] samples = new short[960];
+            for (int i = 0; i < samples.length; i++) samples[i] = (short) Math.round(12_000 * Math.sin(i * 2 * Math.PI * 10_000 / 48_000));
+            var encoded = VoicePcm.encode48k(samples, 1);
+            for (int i = 0; i < 50; i++)
+                assertTrue(router.publishPlayer(speaker, source, channel.id(), new Frame(Format.PCM_48K_MONO, i, encoded), true));
+            var high = upgraded.received.getLast().publication().frame();
+            assertEquals(Format.PCM_48K_MONO, high.format());
+            assertArrayEquals(samples, VoicePcm.decode48k(high, 1));
+            var downsampled = legacy.received.getLast().publication().frame();
+            assertEquals(Format.PCM_16K_MONO, downsampled.format());
+            assertArrayEquals(VoicePcm.legacy(high).payload(), downsampled.payload());
+            assertArrayEquals(downsampled.payload(), raw.getLast().frame().payload());
+            assertFalse(router.publishPlayer(fallback, legacy, channel.id(), new Frame(Format.PCM_48K_MONO, 0, encoded), true));
         }
     }
 

@@ -24,6 +24,7 @@ public final class MultimediaData {
     public static final int MAGIC = 0x45424d31;
     static final String VIDEO_REVOKE_PROTOCOL = "expertbridge-video-revoke/1";
     static final String VIDEO_INPUT_PROTOCOL = "expertbridge-video-input/2";
+    static final String PCM48_PROTOCOL = "expertbridge-audio-pcm48/1";
     static final String H264_PROTOCOL = "expertbridge-video-idr/5";
     static final String MESH_SCREEN_PROTOCOL = "expertbridge-video-mesh-screen/4";
     static final String BLOCK_SCREEN_PROTOCOL = "expertbridge-video-block-screen/3";
@@ -88,7 +89,7 @@ public final class MultimediaData {
         long sequence = in.readLong();
         int size = in.readInt();
         if (sequence < 0 || size <= 0 || size > format.limit()
-                || format == Format.PCM_16K_MONO && size != format.limit()) throw new IOException("Invalid media frame bounds");
+                || format.medium() == Medium.AUDIO && size != format.limit()) throw new IOException("Invalid media frame bounds");
         byte[] bytes = new byte[size];
         in.readFully(bytes);
         return new Frame(format, sequence, bytes);

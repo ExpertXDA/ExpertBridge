@@ -331,12 +331,14 @@ public final class ServerUis implements Uis {
         }
         if (w.document.surface() == UiDocument.Surface.CHAT_COMPOSER) {
             if (node.kind() == UiDocument.Kind.CHAT_TOOLBAR) {
-                boolean opening = action.value().equals("OPEN");
-                if (w.composerOpen == opening) {
-                    result(player, w, action, Outcome.DISPATCHED);
-                    return;
+                if (action.value().equals("OPEN") || action.value().equals("CLOSE")) {
+                    boolean opening = action.value().equals("OPEN");
+                    if (w.composerOpen == opening) {
+                        result(player, w, action, Outcome.DISPATCHED);
+                        return;
+                    }
+                    w.composerOpen = opening;
                 }
-                w.composerOpen = opening;
             } else if (!w.composerOpen) {
                 result(player, w, action, Outcome.INVALID);
                 return;

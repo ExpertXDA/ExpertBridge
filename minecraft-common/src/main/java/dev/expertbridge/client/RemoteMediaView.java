@@ -35,14 +35,16 @@ final class RemoteMediaView extends AbstractWidget {
             new ArrayBlockingQueue<>(8), task -> Thread.ofPlatform().name("ExpertBridge media worker").daemon().unstarted(task));
     static { WORKERS.allowCoreThreadTimeOut(true); }
 
-    private record VoiceNote(short[] samples, float[] waveform) {
+    record VoiceNote(short[] samples, int rate, float[] waveform) {
         static VoiceNote decode(byte[] wave) throws Exception {
             try (var stream = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wave))) {
                 var format = stream.getFormat();
                 long frames = stream.getFrameLength();
-                if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding()) || format.getSampleRate() != 16000
+                int rate = (int) format.getSampleRate();
+                if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())
+                        || rate != 16_000 && rate != 44_100 && rate != 48_000
                         || format.getSampleSizeInBits() != 16 || format.getChannels() != 1 || format.isBigEndian()
-                        || frames <= 0 || frames > 160000) throw new IOException("Invalid voice note format");
+                        || frames <= 0 || frames > rate * 10L) throw new IOException("Invalid voice note format");
                 int bytes = Math.toIntExact(frames * 2);
                 byte[] pcm = stream.readNBytes(bytes);
                 if (pcm.length != bytes) throw new IOException("Truncated voice note");
@@ -59,7 +61,7 @@ final class RemoteMediaView extends AbstractWidget {
                     peak = Math.max(peak, waveform[i]);
                 }
                 if (peak > 0) for (int i = 0; i < waveform.length; i++) waveform[i] /= peak;
-                return new VoiceNote(samples, waveform);
+                return new VoiceNote(samples, rate, waveform);
             }
         }
     }
@@ -84,7 +86,11 @@ final class RemoteMediaView extends AbstractWidget {
         private long elapsed, lastFrameTime;
         private boolean playing, failed;
         private boolean saved, saveFailed;
+        private net.minecraft.client.gui.screens.Screen viewerRequestedBy;
+        private Component viewerTitle;
         private MediaView.Ref attemptedAutoLoad;
+        private long nextAutoLoad;
+        private int autoAttempts;
 
         void update(MediaView value) {
             if (!value.equals(view) && (view == null || !value.origin().equals(view.origin())
@@ -115,16 +121,24 @@ final class RemoteMediaView extends AbstractWidget {
 
         boolean voice() { return view.content().format() == MediaView.Format.WAV; }
 
+        boolean needsChatGrant() { return expired() || failed; }
+
+        void loadChatPreview() { loadSameServerPreview(); }
+
         void loadSameServerPreview() {
-            if (view.content().equals(attemptedAutoLoad) || image != null || pending != null || expired() || voice()
-                    || MediaView.httpsPin(view.origin()).isEmpty() || !ClientBridge.active()) return;
+            if (image != null || pending != null || expired() || voice() || !ClientBridge.active()
+                    || MediaView.httpsPin(view.origin()).isEmpty()) return;
+            long now = System.nanoTime();
+            if (view.content().equals(attemptedAutoLoad) && (autoAttempts >= 3 || now < nextAutoLoad)) return;
             var listener = Minecraft.getInstance().getConnection();
             if (listener == null || !(listener.getConnection().getRemoteAddress() instanceof java.net.InetSocketAddress address)
                     || address.getAddress() == null) return;
             String host = view.origin().getHost();
             if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
             if (!host.equalsIgnoreCase(address.getAddress().getHostAddress())) return;
+            if (!view.content().equals(attemptedAutoLoad)) autoAttempts = 0;
             attemptedAutoLoad = view.content();
+            nextAutoLoad = now + TimeUnit.SECONDS.toNanos(1L << autoAttempts++);
             click();
         }
 
@@ -145,7 +159,7 @@ final class RemoteMediaView extends AbstractWidget {
                             System.nanoTime() + TimeUnit.SECONDS.toNanos(12)));
                     if (Thread.currentThread().isInterrupted()) return null;
                     try (var playback = new MultimediaPlayback(device)) {
-                        playback.playVoiceNote(state.note.samples(), frame -> state.position = frame);
+                        playback.playVoiceNote(state.note.samples(), state.note.rate(), frame -> state.position = frame);
                     }
                     return null;
                 });
@@ -177,6 +191,8 @@ final class RemoteMediaView extends AbstractWidget {
                 return;
             } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) {
                 pending = null;
+                viewerRequestedBy = null;
+                viewerTitle = null;
                 failed = true;
                 return;
             }
@@ -189,6 +205,25 @@ final class RemoteMediaView extends AbstractWidget {
             playing = view.animate() && image.frames().size() > 1
                     && ClientUiPreferences.enabled(ClientUiPreferences.Option.ANIMATED_IMAGES)
                     && !ClientUiPreferences.enabled(ClientUiPreferences.Option.REDUCE_MOTION);
+            if (viewerRequestedBy != null && viewerRequestedBy == Minecraft.getInstance().screen) openImage(viewerTitle);
+            viewerRequestedBy = null;
+            viewerTitle = null;
+        }
+
+        void activate(Component title) {
+            if (voice()) click();
+            else if (!openImage(title) && !expired()) {
+                viewerRequestedBy = Minecraft.getInstance().screen;
+                viewerTitle = title;
+                click();
+            }
+        }
+
+        private boolean openImage(Component title) {
+            var selected = image;
+            return selected != null && !expired()
+                    && ClientImageViewer.show(textureId, selected.width(), selected.height(), title,
+                            () -> image == selected && !expired(), this::paintFrame, this::save);
         }
 
         void save() {
@@ -255,6 +290,8 @@ final class RemoteMediaView extends AbstractWidget {
             frame = 0;
             failed = playing = saved = saveFailed = false;
             attemptedAutoLoad = null;
+            viewerRequestedBy = null;
+            viewerTitle = null;
         }
     }
 
@@ -262,7 +299,7 @@ final class RemoteMediaView extends AbstractWidget {
     private final Resource resource;
     private UiPresentation.Theme theme = UiPresentation.DEFAULT;
     private boolean limitedMotion;
-    private boolean zoom;
+    private java.util.function.BooleanSupplier previewAction;
     private float hover;
     private long drawAt;
 
@@ -278,6 +315,8 @@ final class RemoteMediaView extends AbstractWidget {
         this.limitedMotion = reducedMotion;
     }
 
+    void previewAction(java.util.function.BooleanSupplier action) { previewAction = action; }
+
     void update(MediaView view) {
         resource.update(view);
         setMessage(Component.literal(view.fallback()));
@@ -285,23 +324,22 @@ final class RemoteMediaView extends AbstractWidget {
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
         if (!active || !isMouseOver(event.x(), event.y())) return false;
+        if (previewAction != null && event.button() == 0) return previewAction.getAsBoolean();
         if (event.button() == 0 && resource.image != null && height >= 32 && event.y() >= getY() + height - 14) resource.save();
-        else if (event.button() == 0 && resource.image != null && resource.image.frames().size() == 1) zoom = !zoom;
-        else if (event.button() == 0) resource.click();
-        else if (event.button() == 1 && resource.image != null) zoom = !zoom;
+        else if (event.button() == 0) resource.activate(getMessage());
         else return false;
         return true;
     }
 
     @Override public boolean keyPressed(KeyEvent event) {
         if (!active || !isFocused()) return false;
-        if (event.key() == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE && zoom) { zoom = false; return true; }
         if (event.key() == org.lwjgl.glfw.GLFW.GLFW_KEY_S && event.modifiers() == org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL) {
             resource.save();
             return true;
         }
         if (event.key() != org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER && event.key() != org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE) return false;
-        resource.click();
+        if (previewAction != null) return previewAction.getAsBoolean();
+        resource.activate(getMessage());
         return true;
     }
 
@@ -313,7 +351,8 @@ final class RemoteMediaView extends AbstractWidget {
         drawAt = now;
         float target = active && (isFocused() || isMouseOver(mx, my)) ? 1 : 0;
         hover = motion ? hover + (target - hover) * elapsed : target;
-        fillCard(graphics, x, y, width, height, blend(theme.panel(), theme.elevated(), hover));
+        if (previewAction == null || hover > .05f)
+            fillCard(graphics, x, y, width, height, blend(theme.panel(), theme.elevated(), hover));
         if (resource.voice()) {
             renderVoice(graphics, x, y);
             return;
@@ -332,8 +371,8 @@ final class RemoteMediaView extends AbstractWidget {
         }
         resource.paintFrame();
         var image = resource.image;
-        int imageHeight = height >= 32 ? height - 14 : height;
-        double scale = (zoom ? 1.8 : 1.0) * Math.min((double) width / image.width(), (double) imageHeight / image.height());
+        int imageHeight = previewAction == null && height >= 32 ? height - 14 : height;
+        double scale = Math.min((double) width / image.width(), (double) imageHeight / image.height());
         int iw = Math.max(1, (int) (image.width() * scale));
         int ih = Math.max(1, (int) (image.height() * scale));
         graphics.enableScissor(x, y, x + width, y + imageHeight);
@@ -368,8 +407,8 @@ final class RemoteMediaView extends AbstractWidget {
         if (space < 10) return;
         boolean error = resource.failed || resource.expired();
         String label = error ? ClientBridge.text(resource.expired() ? "ui_media_expired" : "ui_voice_playback_failed").getString()
-                : data == null ? (playing ? ClientBridge.text("ui_media_loading").getString() : getMessage().getString())
-                : timeLabel(playing ? state.position : data.samples().length);
+                : data == null ? (playing ? ClientBridge.text("ui_voice_loading").getString() : getMessage().getString())
+                : timeLabel(playing ? state.position : data.samples().length, data.rate());
         if (data != null && !error) {
             int bars = Math.min(32, space / 3);
             int progress = Math.clamp(state.position * bars / data.samples().length, 0, bars);
@@ -387,8 +426,8 @@ final class RemoteMediaView extends AbstractWidget {
                 error ? theme.error() : theme.muted(), false);
     }
 
-    private static String timeLabel(int frames) {
-        int tenths = frames / 1600;
+    private static String timeLabel(int frames, int rate) {
+        int tenths = frames * 10 / rate;
         return tenths / 10 + "." + tenths % 10 + " s";
     }
 

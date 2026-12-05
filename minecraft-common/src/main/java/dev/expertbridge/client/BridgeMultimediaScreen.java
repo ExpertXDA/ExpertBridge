@@ -157,6 +157,7 @@ final class BridgeMultimediaScreen extends Screen {
         }
         Component activation = ClientMultimedia.inputSettings().activation()
                 ? ClientBridge.text("media_mic_activated")
+                : BridgeKeyControls.talkMapping().isUnbound() ? ClientBridge.text("media_ptt_unbound")
                 : ClientBridge.text("media_ptt", BridgeKeyControls.talkMapping().getTranslatedKeyMessage());
         graphics.drawCenteredString(font, activation, width / 2, 37, 0xffcccccc);
         var preferred = ClientMultimedia.preferred();

@@ -226,7 +226,9 @@ public final class UiSupport {
                 throw new IllegalArgumentException("Layout row cannot capture actions");
             if (document.surface() == UiDocument.Surface.HUD && node.action() != null)
                 throw new IllegalArgumentException("HUD cannot capture actions");
-            if (node.enabled() && interactive(node.kind()) && node.action() == null
+            boolean localVolume = node.kind() == UiDocument.Kind.SLIDER
+                    && MediaView.VOICE_VOLUME.equals(node.tooltip());
+            if (node.enabled() && interactive(node.kind()) && node.action() == null && !localVolume
                     && !(node.control() instanceof UiPreviewEditor editor && editor.bodyView()!=null))
                 throw new IllegalArgumentException(
                         "Interactive component requires a registered action");
@@ -316,7 +318,10 @@ public final class UiSupport {
             case TEXT_FIELD, SEARCH, MULTILINE -> true;
             case LOCAL_DRAFT -> value.equals("START") || value.equals("STOP")
                     || value.startsWith("S:") && ((UiDraft) node.control()).accepts(value.substring(2));
-            case CHAT_TOOLBAR -> value.equals("OPEN") || value.equals("CLOSE");
+            case CHAT_TOOLBAR -> value.equals("OPEN") || value.equals("CLOSE")
+                    || ChatSurface.INLINE.equals(node.tooltip()) && value.startsWith("MEDIA:")
+                    && ((ChatSurface) node.control()).entryMedia().containsKey(value.substring("MEDIA:".length()));
+            case MEDIA_VIEW -> MediaView.PREVIEW_BUTTON.equals(node.tooltip()) && value.isEmpty();
             case ATTACHMENT_INPUT -> AttachmentInput.validId(value);
             case MEASURED_LIST -> {
                 try { yield ((MeasuredList) node.control()).accepts(MeasuredList.Request.parse(value)); }

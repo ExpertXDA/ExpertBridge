@@ -1,6 +1,8 @@
 package dev.expertbridge.mixin;
 
 import dev.expertbridge.client.ClientChatEntries;
+import dev.expertbridge.client.ClientChatInline;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.GuiMessage;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.ChatComponent;
@@ -23,6 +25,7 @@ abstract class ChatComponentEntryMixin implements ClientChatEntries.DisplayRefre
     @Shadow protected abstract void refreshTrimmedMessages();
     @Shadow @Final private List<GuiMessage.Line> trimmedMessages;
     @Shadow public abstract int getLinesPerPage();
+    @Shadow private boolean isChatHidden() { throw new AssertionError(); }
     @Unique private boolean expertbridge$pendingEntries;
 
     @Override public void expertbridge$refreshEntries() {
@@ -50,13 +53,20 @@ abstract class ChatComponentEntryMixin implements ClientChatEntries.DisplayRefre
         return result;
     }
 
+    @Inject(method = "render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/gui/Font;IIIZZ)V",
+            at = @At("TAIL"))
+    private void expertbridge$inlineMedia(GuiGraphics graphics, Font font, int tick, int mx, int my,
+                                          boolean focused, boolean drawTooltips, CallbackInfo info) {
+        if (isChatHidden()) { ClientChatInline.hide(); return; }
+        ClientChatInline.render(graphics, font, trimmedMessages, chatScrollbarPos, getLinesPerPage(), tick, mx, my, focused);
+    }
+
     @Redirect(method = "addMessageToDisplayQueue", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/GuiMessage;splitLines(Lnet/minecraft/client/gui/Font;I)Ljava/util/List;"))
     private List<FormattedCharSequence> expertbridge$displayLines(GuiMessage original, Font font, int width) {
         var message = ClientChatEntries.decorate(original);
         if (message == null) return List.of();
         var lines = message.splitLines(font, width);
-        ClientChatEntries.bind(original, lines);
-        return lines;
+        return ClientChatEntries.bind(original, lines);
     }
 }

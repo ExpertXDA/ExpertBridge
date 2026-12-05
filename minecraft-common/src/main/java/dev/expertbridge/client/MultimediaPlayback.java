@@ -39,28 +39,32 @@ final class MultimediaPlayback implements AutoCloseable {
         }
     }
 
-    void submit(short[] audio) throws InterruptedException {
+    void submit(short[] audio) throws InterruptedException { submit(audio, 16_000); }
+
+    void submit(short[] audio, int rate) throws InterruptedException {
         while (free.isEmpty()) {
             reap();
             if (free.isEmpty()) Thread.sleep(2);
         }
         int buffer = free.removeFirst();
-        alBufferData(buffer, AL_FORMAT_STEREO16, audio, 16_000);
+        alBufferData(buffer, AL_FORMAT_STEREO16, audio, rate);
         alSourceQueueBuffers(source, buffer);
         if (alGetSourcei(source, AL_SOURCE_STATE) != AL_PLAYING) alSourcePlay(source);
         if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL media buffer failed");
     }
 
-    void playVoiceNote(short[] samples, java.util.function.IntConsumer progress) throws InterruptedException {
+    void playVoiceNote(short[] samples, int rate, java.util.function.IntConsumer progress) throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) return;
         int buffer = free.removeFirst();
-        alBufferData(buffer, AL_FORMAT_MONO16, samples, 16_000);
+        alBufferData(buffer, AL_FORMAT_MONO16, samples, rate);
         alSourcei(source, AL_BUFFER, buffer);
+        alSourcef(source, AL_GAIN, VoiceNoteVolume.percent() / 100f);
         alSourcePlay(source);
         if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL voice playback failed");
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
-                + samples.length * 1_000_000_000L / 16_000;
+                + samples.length * 1_000_000_000L / rate;
         while (alGetSourcei(source, AL_SOURCE_STATE) == AL_PLAYING) {
+            alSourcef(source, AL_GAIN, VoiceNoteVolume.percent() / 100f);
             progress.accept(alGetSourcei(source, org.lwjgl.openal.AL11.AL_SAMPLE_OFFSET));
             if (System.nanoTime() > deadline) throw new IllegalStateException("Voice playback timed out");
             Thread.sleep(16);

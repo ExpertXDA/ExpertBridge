@@ -173,7 +173,7 @@ final class BridgeVoiceDeviceScreen extends Screen {
                     testInput = input;
                 }
                 for (int i = 0; i < 100 && generation == testGeneration; i++) {
-                    byte[] data = input.next();
+                    byte[] data = input.nextRaw();
                     if (data == null) break;
                     if (generation == testGeneration)
                         level = Math.max(level, (int) Math.round(VoiceInput.level(data) * 100));
