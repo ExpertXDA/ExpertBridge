@@ -10,7 +10,7 @@
 
 ```groovy
 dependencies {
-    compileOnly files('libs/expertbridge-api-4.0.0-dev.1.jar')
+    compileOnly files('libs/expertbridge-api-4.0.0.jar')
 }
 ```
 

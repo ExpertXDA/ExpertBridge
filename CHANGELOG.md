@@ -1,11 +1,13 @@
 # Changelog
 
-## 4.0.0-dev.1
+## 4.0.0
 
 - Adds audio and video channels to the Paper and Leaf SDK, including direct and spatial audio, programmatic sources, and explicit permissions per participant.
 - Routes one managed voice room across ExpertBridge, Simple Voice Chat and Plasmo Voice. Audio and video transports start on demand and use separate ports.
 - Adds client microphone controls, local video preview, and explicitly started Minecraft, monitor, window and camera capture on supported systems.
 - Adds room-specific permission for plugins to receive raw microphone PCM and runnable multimedia SDK examples.
+- Adds hardware H.264 where available, video in windows and HUD elements, and screens attached to block faces.
+- Bounds multimedia admission and resource assembly, and protects encrypted cache files with owner-only permissions.
 
 ## 3.0.0
 
@@ -13,7 +15,7 @@
 - Adds a metered physics ABI, server authority, client prediction and reconciliation, and extension SDK examples.
 - Includes chat presentation, local drafts, media and attachments, configurable controls, and loader-specific JAR downloads.
 - Checks GitHub for stable Paper/Leaf updates and can stage verified updates for the next restart.
-- Integrates Daybreak fixes for client resource isolation, input and media budgets, Wasm admission, relay accounting and secret file protection.
+- Limits client resource, input and media work, and strengthens Wasm admission, relay accounting and secret file protection.
 - Preserves a paused resource download when another bundle starts in a free client slot.
 
 ## 3.0.0-dev.42

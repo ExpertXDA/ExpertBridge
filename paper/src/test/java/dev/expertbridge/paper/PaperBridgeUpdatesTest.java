@@ -36,7 +36,7 @@ class PaperBridgeUpdatesTest {
                 """;
         var available = release("v3.0.2", false, false, metadata, "3.0.1").orElseThrow();
         assertNull(available.asset());
-        assertEquals("https://github.com/ExpertXDA/ExpertBridge-3/releases/tag/v3.0.2", available.page().toString());
+        assertEquals("https://github.com/ExpertXDA/ExpertBridge/releases/tag/v3.0.2", available.page().toString());
     }
 
     @Test void rejectsUntrustedAssetRedirects() throws IOException {

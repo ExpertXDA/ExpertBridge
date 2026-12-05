@@ -16,7 +16,7 @@ You may include and distribute an official, unmodified ExpertBridge JAR in a ser
 
 When publicly distributing ExpertBridge or an independent add-on that depends on ExpertBridge, include this credit in the project description, documentation, credits, or equivalent accessible location:
 
-> ExpertBridge — developed by ExpertX_DA. https://github.com/ExpertXDA/ExpertBridge-3
+> ExpertBridge — developed by ExpertX_DA. https://github.com/ExpertXDA/ExpertBridge
 
 The credit identifies the author of ExpertBridge. It does not suggest endorsement of your project or ownership of your independent content.
 

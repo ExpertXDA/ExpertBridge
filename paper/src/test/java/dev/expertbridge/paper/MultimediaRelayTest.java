@@ -43,9 +43,9 @@ class MultimediaRelayTest {
             audio.access(SENDER, Access.BOTH);
             audio.access(VIEWER, Access.BOTH);
             try (var hook = audio.subscribe(incoming -> raw.offer(incoming.frame()));
-                 var sender = client(relay.offer(SENDER, 1, 0), new LinkedBlockingQueue<>());
-                 var viewer = client(relay.offer(VIEWER, 1, 0), frames);
-                 var outsider = client(relay.offer(OUTSIDER, 1, 0), uninvited)) {
+                 var sender = client(relay.offer(SENDER, 1, 0, LOOPBACK), new LinkedBlockingQueue<>());
+                 var viewer = client(relay.offer(VIEWER, 1, 0, LOOPBACK), frames);
+                 var outsider = client(relay.offer(OUTSIDER, 1, 0, LOOPBACK), uninvited)) {
                 await(() -> sender.access(audio.id()).publish() && viewer.access(audio.id()).receive() && outsider.connected());
                 assertFalse(outsider.publish(audio.id(), pcm(0), true));
                 assertTrue(sender.publish(audio.id(), pcm(1), false));
@@ -98,7 +98,7 @@ class MultimediaRelayTest {
              var videoLane = new MultimediaRelay(router, Medium.VIDEO, cert.context(), cert.fingerprint(), new InetSocketAddress(LOOPBACK, 0))) {
             assertNotEquals(audioLane.port(), videoLane.port());
             video.access(VIEWER, new Access(false, true));
-            var offer = videoLane.offer(VIEWER, 2, 0);
+            var offer = videoLane.offer(VIEWER, 2, 0, LOOPBACK);
             var wrongPin = new MultimediaControl.Endpoint(2, Medium.VIDEO, videoLane.port(), new byte[32], offer.ticket());
             var rejected = new java.util.concurrent.CountDownLatch(1);
             try (var bad = new MultimediaClientLink(wrongPin, LOOPBACK, frames::offer, rejected::countDown)) {
@@ -152,13 +152,13 @@ class MultimediaRelayTest {
             video.access(SENDER, new Access(true, false));
             video.access(VIEWER, receive);
             video.access(OUTSIDER, receive);
-            try (var sender = client(relay.offer(SENDER, 3, 0), new LinkedBlockingQueue<>());
-                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 3, 0), LOOPBACK, visible::offer, () -> {},
+            try (var sender = client(relay.offer(SENDER, 3, 0, LOOPBACK), new LinkedBlockingQueue<>());
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 3, 0, LOOPBACK), LOOPBACK, visible::offer, () -> {},
                          (channel, source) -> {
                              assertEquals(video.id(), channel);
                              revoked.add(source);
                          });
-                 var legacy = client(relay.offer(OUTSIDER, 3, 0), other)) {
+                 var legacy = client(relay.offer(OUTSIDER, 3, 0, LOOPBACK), other)) {
                 viewer.start();
                 await(() -> sender.access(video.id()).publish() && viewer.access(video.id()).receive()
                         && legacy.access(video.id()).receive());
@@ -204,10 +204,10 @@ class MultimediaRelayTest {
             video.access(OUTSIDER, Access.BOTH);
             video.access(VIEWER, new Access(false, true));
             var id = video.id();
-            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 4, 0), LOOPBACK, ignored -> {}, () -> {}, (channel, input) -> {});
-                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 4, 0), LOOPBACK, received::offer, () -> {},
+            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 4, 0, LOOPBACK), LOOPBACK, ignored -> {}, () -> {}, (channel, input) -> {});
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 4, 0, LOOPBACK), LOOPBACK, received::offer, () -> {},
                          (channel, source) -> revoked.offer(source));
-                 var legacy = client(relay.offer(OUTSIDER, 4, 0), new LinkedBlockingQueue<>())) {
+                 var legacy = client(relay.offer(OUTSIDER, 4, 0, LOOPBACK), new LinkedBlockingQueue<>())) {
                 sender.start();
                 viewer.start();
                 await(() -> sender.access(id).publish() && viewer.access(id).receive() && legacy.access(id).publish());
@@ -255,9 +255,9 @@ class MultimediaRelayTest {
             video.access(SENDER, new Access(true, false));
             video.access(VIEWER, new Access(false, true));
             video.access(OUTSIDER, new Access(false, true));
-            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 1, 0), LOOPBACK,
+            try (var sender = new MultimediaClientLink(relay.offer(SENDER, 1, 0, LOOPBACK), LOOPBACK,
                          ignored -> {}, () -> {}, (channel, source) -> {}, true);
-                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 1, 0), LOOPBACK,
+                 var viewer = new MultimediaClientLink(relay.offer(VIEWER, 1, 0, LOOPBACK), LOOPBACK,
                          received::offer, () -> {}, (channel, source) -> {}, true)) {
                 sender.start();
                 viewer.start();
@@ -266,7 +266,7 @@ class MultimediaRelayTest {
                 assertTrue(sender.publishVideo(id, screen, new Frame(Format.H264_IDR, 1, unit), VideoInput.SCREEN));
                 assertEquals(Format.H264_IDR, received.poll(4, TimeUnit.SECONDS).frame().format());
 
-                try (var legacy = client(relay.offer(OUTSIDER, 1, 0), oldReceived)) {
+                try (var legacy = client(relay.offer(OUTSIDER, 1, 0, LOOPBACK), oldReceived)) {
                     await(() -> sender.preferredVideoFormat(id) == Format.JPEG && legacy.access(id).receive());
                     assertEquals(screen, sender.videoGrantGeneration(id, VideoInput.SCREEN));
                     assertFalse(sender.publishVideo(id, screen, new Frame(Format.H264_IDR, 2, unit), VideoInput.SCREEN));
