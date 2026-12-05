@@ -9,9 +9,10 @@ import java.util.*;
 public final class ClientNoticeWire {
     public static final int MAX_PACKET = 8192;
     private ClientNoticeWire() {}
-    public sealed interface Message permits Features, Show, EntryFeatures, Entry, ToastFrame, ToastDismiss, ToastGesture {}
+    public sealed interface Message permits Features, Show, EntryFeatures, StyledEntries, Entry, ToastFrame, ToastDismiss, ToastGesture {}
     public record Features(long epoch, int version) implements Message {}
     public record EntryFeatures(long epoch, boolean enabled) implements Message {}
+    public record StyledEntries(long epoch) implements Message {}
     public record ToastFrame(long epoch, long sequence, String namespace, ClientNotices.Toast toast) implements Message {}
     public record ToastDismiss(long epoch, long sequence, String namespace, String id) implements Message {}
     public record ToastGesture(long epoch, long revision, String namespace, String id, ActionId action) implements Message {}
@@ -44,6 +45,7 @@ public final class ClientNoticeWire {
             switch (message) {
                 case Features f -> { out.writeByte(0); out.writeLong(f.epoch()); out.writeInt(f.version()); }
                 case EntryFeatures f -> { out.writeByte(2); out.writeLong(f.epoch()); out.writeBoolean(f.enabled()); }
+                case StyledEntries f -> { out.writeByte(7); out.writeLong(f.epoch()); }
                 case Entry e -> {
                     out.writeByte(3); out.writeLong(e.epoch()); out.writeLong(e.sequence()); out.writeUTF(e.namespace());
                     out.writeByte(e.entry().operation().ordinal());
@@ -86,6 +88,7 @@ public final class ClientNoticeWire {
             Message message = switch (type) {
                 case 0 -> new Features(epoch, in.readInt());
                 case 2 -> new EntryFeatures(epoch, in.readBoolean());
+                case 7 -> new StyledEntries(epoch);
                 case 3 -> {
                     long sequence = in.readLong();
                     String owner = in.readUTF();

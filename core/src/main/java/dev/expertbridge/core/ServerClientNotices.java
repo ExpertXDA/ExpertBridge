@@ -19,6 +19,7 @@ public final class ServerClientNotices implements ClientNotices {
         long sequence;
         boolean enabled;
         boolean entries;
+        boolean styledEntries;
         final ClientNoticeBudget budget = new ClientNoticeBudget();
         final Map<ToastKey, PendingToast> toasts = new LinkedHashMap<>();
         Peer(long epoch) { this.epoch = epoch; }
@@ -47,6 +48,13 @@ public final class ServerClientNotices implements ClientNotices {
         if (peer != null && peer.epoch == epoch && supported(player)) peer.entries = enabled;
     }
     @Override public boolean supportsChatEntries(UUID player) { return supported(player) && peers.get(player).entries; }
+    public void negotiateStyledEntries(UUID player, long epoch) {
+        check();
+        if (supportsChatEntries(player) && peers.get(player).epoch == epoch) peers.get(player).styledEntries = true;
+    }
+    @Override public boolean supportsStyledChatEntries(UUID player) {
+        return supportsChatEntries(player) && peers.get(player).styledEntries;
+    }
     public void gesture(UUID player, ClientNoticeWire.ToastGesture request) {
         check();
         var peer = peers.get(player);
@@ -91,6 +99,7 @@ public final class ServerClientNotices implements ClientNotices {
             check(); Objects.requireNonNull(entry);
             if (closed) throw new IllegalStateException("Notice owner closed");
             if (!supportsChatEntries(player)) return false;
+            if (entry.operation() == ChatOperation.STYLED_SYSTEM && !supportsStyledChatEntries(player)) return false;
             var peer = peers.get(player);
             if (peer.sequence == Long.MAX_VALUE) return false;
             return emit(player, peer, ClientNoticeWire.encode(new ClientNoticeWire.Entry(

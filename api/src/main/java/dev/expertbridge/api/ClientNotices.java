@@ -28,7 +28,9 @@ public interface ClientNotices {
         }
     }
 
-    enum ChatOperation { SYSTEM, SIGNED_DECORATION, REMOVE, CLEAR_OWNER }
+    enum ChatOperation { SYSTEM, SIGNED_DECORATION, REMOVE, CLEAR_OWNER, STYLED_SYSTEM }
+
+    int MAX_STYLED_COMPACT = 600, MAX_STYLED_EXPANDED = 1800;
 
     /** A delivery key belongs to one owner. Only a system delivery has its own displayed text. */
     record ChatEntry(ChatOperation operation, String deliveryId, String signature, String compact, String expanded) {
@@ -39,13 +41,16 @@ public interface ClientNotices {
             Objects.requireNonNull(expanded);
             if (operation != ChatOperation.CLEAR_OWNER) UiDocument.requireOpaqueKey(deliveryId);
             else if (!"".equals(deliveryId)) throw new IllegalArgumentException("Owner clear has no delivery key");
-            if (compact.length() > 160 || expanded.length() > 400)
+            boolean styled = operation == ChatOperation.STYLED_SYSTEM;
+            if (compact.length() > (styled ? MAX_STYLED_COMPACT : 160)
+                    || expanded.length() > (styled ? MAX_STYLED_EXPANDED : 400))
                 throw new IllegalArgumentException("Chat presentation text exceeds its budget");
             if (operation == ChatOperation.SIGNED_DECORATION) {
                 if (!signature.matches("[0-9a-f]{512}") || compact.isBlank() && expanded.isBlank())
                     throw new IllegalArgumentException("Expected the exact vanilla signature and a decoration");
             } else if (!signature.isEmpty()) throw new IllegalArgumentException("Unexpected chat signature");
-            if (operation == ChatOperation.SYSTEM && compact.isBlank()) throw new IllegalArgumentException("Expected a compact system message");
+            if ((operation == ChatOperation.SYSTEM || styled) && compact.isBlank())
+                throw new IllegalArgumentException("Expected a compact system message");
             if ((operation == ChatOperation.REMOVE || operation == ChatOperation.CLEAR_OWNER)
                     && (!compact.isEmpty() || !expanded.isEmpty())) throw new IllegalArgumentException("Unexpected removal contents");
         }
@@ -78,6 +83,8 @@ public interface ClientNotices {
 
     boolean supported(UUID player);
     default boolean supportsChatEntries(UUID player) { return false; }
+    /** Styled text accepts section-sign formatting and hex colors. Escape a literal section sign as §§. */
+    default boolean supportsStyledChatEntries(UUID player) { return false; }
     Owner register(String namespace);
 
     interface Owner extends AutoCloseable {

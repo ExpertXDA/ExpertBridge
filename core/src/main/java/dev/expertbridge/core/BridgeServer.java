@@ -599,6 +599,8 @@ public final class BridgeServer implements ExpertBridgeApi {
                         clientNoticeService.negotiate(player, s.epoch, f.version());
                     else if (message instanceof ClientNoticeWire.EntryFeatures f && f.epoch() == s.epoch)
                         clientNoticeService.negotiateEntries(player, s.epoch, f.enabled());
+                    else if (message instanceof ClientNoticeWire.StyledEntries f && f.epoch() == s.epoch)
+                        clientNoticeService.negotiateStyledEntries(player, s.epoch);
                     else if (message instanceof ClientNoticeWire.ToastGesture gesture && gesture.epoch() == s.epoch)
                         clientNoticeService.gesture(player, gesture);
                 } catch (IllegalArgumentException invalid) { /* Malformed client notice frames are ignored. */ }

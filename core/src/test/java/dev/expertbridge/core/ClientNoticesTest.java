@@ -83,6 +83,28 @@ class ClientNoticesTest {
         Thread thread = new Thread(() -> { try { service.supported(viewer); } catch (Throwable e) { failure.set(e); } });
         thread.start(); thread.join(); assertInstanceOf(IllegalStateException.class, failure.get());
     }
+    @Test void styledChatRequiresAnExplicitCapabilityForTheCurrentEpoch() {
+        var sent = new ArrayList<byte[]>();
+        var service = new ServerClientNotices(player -> true, (player, bytes) -> sent.add(bytes), () -> 0);
+        try (var owner = service.register("example")) {
+            var styled = new ClientNotices.ChatEntry(ClientNotices.ChatOperation.STYLED_SYSTEM, "example", "", "§ahello", "");
+            var feature = new ClientNoticeWire.StyledEntries(10);
+            assertEquals(feature, ClientNoticeWire.decode(ClientNoticeWire.encode(feature)));
+            service.negotiate(viewer, 10, ClientNotices.VERSION);
+            service.negotiateEntries(viewer, 10, true);
+            service.negotiateStyledEntries(viewer, 9);
+            assertFalse(owner.entry(viewer, styled));
+            service.negotiateStyledEntries(viewer, 10);
+            assertTrue(owner.entry(viewer, styled));
+            assertEquals(1, sent.size());
+            var wire = (Wire.ClientNoticeData) Wire.decode(sent.getFirst());
+            assertEquals(styled, ((ClientNoticeWire.Entry) ClientNoticeWire.decode(wire.payload())).entry());
+            service.negotiate(viewer, 11, ClientNotices.VERSION);
+            service.negotiateEntries(viewer, 11, true);
+            assertFalse(owner.entry(viewer, styled));
+        }
+    }
+
     @Test void rateLimitsAreSlidingGlobalAcrossOwnersAndDoNotResetOnRepeatedFeatures() {
         var now = new AtomicLong(999); var service = new ServerClientNotices(p -> true, (p,b) -> {}, now::get);
         var a = service.register("example"); var b = service.register("other");

@@ -19,6 +19,8 @@ final class ClientNoticeDisplay {
                 new ClientNoticeWire.Features(ClientBridge.epoch(), ClientNotices.VERSION))));
         ClientBridge.send(new Wire.ClientNoticeData(ClientNoticeWire.encode(
                 new ClientNoticeWire.EntryFeatures(ClientBridge.epoch(), true))));
+        ClientBridge.send(new Wire.ClientNoticeData(ClientNoticeWire.encode(
+                new ClientNoticeWire.StyledEntries(ClientBridge.epoch()))));
     }
     static void receive(byte[] payload) {
         final ClientNoticeWire.Message message;
