@@ -79,6 +79,12 @@ public final class ClientChatToolbar {
             boolean hover = item.contains(mx) && my >= y && my < y + HEIGHT;
             int bg = enabled && hover ? 0x996a707a : minecraft.options.getBackgroundColor(0x90000000);
             graphics.fill(item.x(), y, item.x() + item.width(), y + HEIGHT, bg);
+            var icon = ComposerIcon.from(item.node().tooltip());
+            if (icon != null) {
+                icon.draw(graphics, item.x() + (item.width() - 14) / 2, y + (HEIGHT - 14) / 2,
+                        enabled ? 0xffe6f4ff : 0xff72839b);
+                continue;
+            }
             boolean dropdown = item.node().control() instanceof UiDocument.Choice;
             String label = font.plainSubstrByWidth(item.node().text(), item.width() - (dropdown ? 19 : 8));
             if (dropdown) graphics.drawString(font, item.node().key().equals(dropdownKey) ? "▾" : "▴",
@@ -256,7 +262,7 @@ public final class ClientChatToolbar {
         if (!root.enabled() || nodes.isEmpty() || available < nodes.size() * 18) return List.of();
         int maximum = Math.min(120, available / nodes.size());
         var font = Minecraft.getInstance().font;
-        var widths = nodes.stream().map(node -> Math.clamp(font.width(node.text()) + 8, 18, maximum)).toList();
+        var widths = nodes.stream().map(node -> Math.clamp(ComposerIcon.from(node.tooltip()) == null ? font.width(node.text()) + 8 : 24, 18, maximum)).toList();
         int total = widths.stream().mapToInt(Integer::intValue).sum() + (nodes.size() - 1) * 2;
         var toolbar = (ChatSurface) root.control();
         boolean split = root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR);

@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.MediaView;
 import dev.expertbridge.api.MeasuredList;
 import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.Minecraft;
@@ -22,7 +23,7 @@ import static org.lwjgl.glfw.GLFW.*;
 
 final class RemoteMeasuredList extends AbstractWidget {
     private static final int MENU_ROW = 15;
-    private static final String BUBBLE_PREFIX = "bridge.measured/bubbles/1:";
+    static final String BUBBLE_PREFIX = "bridge.measured/bubbles/1:";
     private static final int GUTTER = 6;
     private static final int BUBBLE_PADDING = 7;
 
@@ -46,6 +47,8 @@ final class RemoteMeasuredList extends AbstractWidget {
     private String bubbleSides = "";
     private boolean bubbles;
     private UiPresentation.Theme theme = UiPresentation.DEFAULT;
+    private boolean reducedMotion;
+    private final java.util.Map<String, Long> arriving = new HashMap<>();
     private List<Row> rows = List.of();
     private final java.util.Map<String, InlineMedia> media = new HashMap<>();
     private int scroll, totalHeight;
@@ -61,7 +64,10 @@ final class RemoteMeasuredList extends AbstractWidget {
         update(list, presentation);
     }
 
-    void theme(UiPresentation.Theme theme) { this.theme = theme; }
+    void style(UiPresentation.Theme theme, boolean reducedMotion) {
+        this.theme = theme;
+        this.reducedMotion = reducedMotion;
+    }
 
     void update(MeasuredList value, String presentation) {
         String sides = presentation.startsWith(BUBBLE_PREFIX) ? presentation.substring(BUBBLE_PREFIX.length()) : "";
@@ -77,6 +83,7 @@ final class RemoteMeasuredList extends AbstractWidget {
             state.follow = value.initiallyFollowTail();
             state.pageRequested = false;
         }
+        animateTail(value);
         list = value;
         menu = null;
         totalHeight = 0;
@@ -105,9 +112,28 @@ final class RemoteMeasuredList extends AbstractWidget {
         retainMedia(allowed);
     }
 
+    private void animateTail(MeasuredList next) {
+        if (list == null || list.generation() != next.generation() || !bubbles || !state.follow || reducedMotion) {
+            arriving.clear();
+            return;
+        }
+        if (list.rows().isEmpty()) return;
+        String oldTail = list.rows().getLast().key();
+        int tail = -1;
+        for (int i = 0; i < next.rows().size(); i++) {
+            if (next.rows().get(i).key().equals(oldTail)) {
+                tail = i;
+                break;
+            }
+        }
+        if (tail < 0) return;
+        long now = System.nanoTime();
+        for (int i = tail + 1; i < next.rows().size(); i++) arriving.put(next.rows().get(i).key(), now);
+    }
+
     private Row measurePlain(MeasuredList.Row row, int estimatedHeight) {
         var lines = font.split(Component.literal(row.text()), Math.max(12, width - 18));
-        int height = Math.max(estimatedHeight, lines.size() * font.lineHeight + 10 + mediaHeight(row, mediaWidth()));
+        int height = Math.max(estimatedHeight, lines.size() * font.lineHeight + 10 + mediaHeight(row, mediaWidth(row)));
         return new Row(row, totalHeight, height, lines, "", width, false);
     }
 
@@ -119,21 +145,25 @@ final class RemoteMeasuredList extends AbstractWidget {
         var lines = font.split(Component.literal(body), lineLimit);
         int textWidth = lines.stream().mapToInt(font::width).max().orElse(0);
         int contents = Math.max(textWidth, font.width(caption));
-        if (row.media() != null) contents = Math.max(contents, mediaWidth());
+        if (row.media() != null) contents = Math.max(contents, mediaWidth(row));
         int bubbleWidth = Math.clamp(contents + 2 * BUBBLE_PADDING, Math.min(42, maxBubbleWidth()), maxBubbleWidth());
         int height = 13 + lines.size() * font.lineHeight + (caption.isEmpty() ? 0 : font.lineHeight + 1)
-                + mediaHeight(row, mediaWidth());
+                + mediaHeight(row, mediaWidth(row));
         return new Row(row, totalHeight, height, lines, caption, bubbleWidth, outgoing);
     }
 
     private int maxBubbleWidth() { return Math.min(width - 2 * GUTTER, Math.max(26, width * 68 / 100)); }
 
-    private int mediaWidth() { return Math.min(120, bubbles ? maxBubbleWidth() - 2 * BUBBLE_PADDING : width - 14); }
+    private int mediaWidth(MeasuredList.Row row) {
+        int maximum = row.media() != null && row.media().content().format() == MediaView.Format.WAV ? 168 : 236;
+        return Math.max(12, Math.min(maximum, bubbles ? maxBubbleWidth() - 2 * BUBBLE_PADDING : width - 14));
+    }
 
     private static int mediaHeight(MeasuredList.Row row, int previewWidth) {
         if (row.media() == null) return 0;
         var ref = row.media().content();
-        return Math.clamp((int) ((long) previewWidth * ref.height() / ref.width()), 30, 76) + 4;
+        if (ref.format() == MediaView.Format.WAV) return 34;
+        return Math.clamp((int) ((long) previewWidth * ref.height() / ref.width()), 44, 156) + 4;
     }
 
     private int topPadding() { return bubbles ? Math.max(0, height - totalHeight) : 0; }
@@ -287,7 +317,10 @@ final class RemoteMeasuredList extends AbstractWidget {
         graphics.enableScissor(x, y, x + width, y + height);
         boolean light = (theme.text() & 255) < 128;
         int textColor = bubbles ? theme.text() : 0xffeeeeff;
-        graphics.fill(x, y, x + width, y + height, bubbles ? (light ? 0xffe6edf5 : 0xff121e2d) : 0xdd151821);
+        int background = bubbles ? (light ? 0xffe6edf5 : 0xff121e2d) : 0xdd151821;
+        graphics.fill(x, y, x + width, y + height, background);
+        long now = System.nanoTime();
+        if (!arriving.isEmpty()) arriving.values().removeIf(start -> now - start >= 180_000_000L);
         var visibleMedia = new HashSet<String>();
         for (var row : rows) {
             int top = y + topPadding() + row.top() - scroll;
@@ -298,6 +331,11 @@ final class RemoteMeasuredList extends AbstractWidget {
             if (bubbles) {
                 int bubbleX = row.outgoing() ? x + width - GUTTER - row.bubbleWidth() : x + GUTTER;
                 int bubbleColor = row.outgoing() ? (light ? 0xffc9e6f4 : 0xff294c64) : (light ? 0xfff6f9fd : 0xff23364b);
+                Long start = reducedMotion ? null : arriving.get(row.value().key());
+                if (start != null) {
+                    float progress = Math.clamp((now - start) / 180_000_000f, 0, 1);
+                    bubbleColor = RemoteMediaView.blend(bubbleColor, background, (1 - progress) * (1 - progress) * .5f);
+                }
                 fillBubble(graphics, bubbleX, top + 1, row.bubbleWidth(), row.height() - 4, bubbleColor);
                 textX = bubbleX + BUBBLE_PADDING;
                 if (!row.caption().isEmpty()) {
@@ -329,7 +367,7 @@ final class RemoteMeasuredList extends AbstractWidget {
 
     private void renderInline(GuiGraphics graphics, Row row, int x, int y, int viewTop, int mx, int my, float delta,
                               java.util.Set<String> visible) {
-        int previewWidth = mediaWidth();
+        int previewWidth = mediaWidth(row.value());
         int previewHeight = mediaHeight(row.value(), previewWidth) - 4;
         if (previewHeight <= 0 || y + previewHeight <= viewTop || y >= viewTop + height || visible.size() >= 3) return;
         String key = row.value().key();
@@ -338,6 +376,7 @@ final class RemoteMeasuredList extends AbstractWidget {
             var resource = new RemoteMediaView.Resource();
             return new InlineMedia(resource, new RemoteMediaView(font, x, y, previewWidth, previewHeight, row.value().media(), resource));
         });
+        inline.widget().style(theme, reducedMotion);
         inline.widget().setX(x);
         inline.widget().setY(y);
         inline.widget().render(graphics, mx, my, delta);

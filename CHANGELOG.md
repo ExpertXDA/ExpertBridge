@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.3
+
+- Added public-key pinning for HTTPS attachment grants in UI schema 38.
+- Added larger inline photo and GIF previews, a waveform player for voice notes, and reduced-motion-aware transitions.
+- Added photo, microphone and expression icons and local draft insertion from picker buttons.
+- Fixed voice-note playback and layout in measured chat history.
+
 ## 4.0.2
 
 - Added viewport-sized UI layouts and scrollable menus in the standard chat composer.

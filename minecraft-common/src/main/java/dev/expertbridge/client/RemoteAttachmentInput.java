@@ -240,7 +240,12 @@ final class RemoteAttachmentInput extends AbstractWidget {
                     : state.recording != null ? "ui_voice_stop"
                     : state.choosing != null ? "ui_media_loading" : voice() ? "ui_voice_record" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();
-            graphics.drawCenteredString(font, font.plainSubstrByWidth(label, width - 8), x + width / 2, y + 10, 0xffeeeeff);
+            if (voice() && width >= 46 && height >= 28) {
+                int center = x + width / 2;
+                graphics.fill(center - 11, y + 4, center + 11, y + 25, 0xff2e506a);
+                ComposerIcon.MICROPHONE.draw(graphics, center - 7, y + 7, 0xffddf6ff);
+                if (height >= 39) graphics.drawCenteredString(font, font.plainSubstrByWidth(label, width - 8), center, y + 27, 0xffeeeeff);
+            } else graphics.drawCenteredString(font, font.plainSubstrByWidth(label, width - 8), x + width / 2, y + 10, 0xffeeeeff);
             return;
         }
         if (state.textureInstalled) {

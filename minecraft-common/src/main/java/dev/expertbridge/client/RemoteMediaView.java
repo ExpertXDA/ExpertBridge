@@ -2,6 +2,7 @@ package dev.expertbridge.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.expertbridge.api.MediaView;
+import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -17,6 +18,12 @@ import net.minecraft.resources.Identifier;
 import java.util.UUID;
 import java.util.Locale;
 import java.nio.file.Path;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,21 +35,60 @@ final class RemoteMediaView extends AbstractWidget {
             new ArrayBlockingQueue<>(8), task -> Thread.ofPlatform().name("ExpertBridge media worker").daemon().unstarted(task));
     static { WORKERS.allowCoreThreadTimeOut(true); }
 
+    private record VoiceNote(short[] samples, float[] waveform) {
+        static VoiceNote decode(byte[] wave) throws Exception {
+            try (var stream = AudioSystem.getAudioInputStream(new ByteArrayInputStream(wave))) {
+                var format = stream.getFormat();
+                long frames = stream.getFrameLength();
+                if (!AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding()) || format.getSampleRate() != 16000
+                        || format.getSampleSizeInBits() != 16 || format.getChannels() != 1 || format.isBigEndian()
+                        || frames <= 0 || frames > 160000) throw new IOException("Invalid voice note format");
+                int bytes = Math.toIntExact(frames * 2);
+                byte[] pcm = stream.readNBytes(bytes);
+                if (pcm.length != bytes) throw new IOException("Truncated voice note");
+                var samples = new short[(int) frames];
+                ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples);
+                float[] waveform = new float[32];
+                float peak = 0;
+                for (int i = 0; i < waveform.length; i++) {
+                    int start = i * samples.length / waveform.length;
+                    int end = (i + 1) * samples.length / waveform.length;
+                    double sum = 0;
+                    for (int sample = start; sample < end; sample++) sum += (double) samples[sample] * samples[sample];
+                    waveform[i] = (float) Math.sqrt(sum / Math.max(1, end - start));
+                    peak = Math.max(peak, waveform[i]);
+                }
+                if (peak > 0) for (int i = 0; i < waveform.length; i++) waveform[i] /= peak;
+                return new VoiceNote(samples, waveform);
+            }
+        }
+    }
+
+    private static final class VoiceState {
+        volatile VoiceNote note;
+        volatile int position;
+        VoiceState(VoiceNote note) { this.note = note; }
+    }
+
     static final class Resource {
         private final Identifier textureId = Identifier.fromNamespaceAndPath("expertbridge", "ui_media/" + UUID.randomUUID());
         private MediaView view;
         private Future<UiImageTransfer.Image> pending;
         private Future<Boolean> saving;
         private Future<?> audio;
+        private VoiceState voice = new VoiceState(null);
+        private long openedAt;
         private UiImageTransfer.Image image;
         private DynamicTexture texture;
         private int frame;
         private long elapsed, lastFrameTime;
         private boolean playing, failed;
-        private boolean saved, saveFailed;
+        private boolean saved, saveFailed, autoStarted;
 
         void update(MediaView value) {
-            if (!value.equals(view)) clear();
+            if (!value.equals(view) && (view == null || !value.origin().equals(view.origin())
+                    || !value.content().id().equals(view.content().id())
+                    || !value.content().sha256().equals(view.content().sha256()) || value.animate() != view.animate())) clear();
             view = value;
         }
 
@@ -68,30 +114,37 @@ final class RemoteMediaView extends AbstractWidget {
 
         boolean voice() { return view.content().format() == MediaView.Format.WAV; }
 
+        void loadSameServerPreview() {
+            if (autoStarted || image != null || pending != null || expired() || voice()
+                    || MediaView.httpsPin(view.origin()).isEmpty() || !ClientBridge.active()) return;
+            var listener = Minecraft.getInstance().getConnection();
+            if (listener == null || !(listener.getConnection().getRemoteAddress() instanceof java.net.InetSocketAddress address)
+                    || address.getAddress() == null) return;
+            String host = view.origin().getHost();
+            if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+            if (!host.equalsIgnoreCase(address.getAddress().getHostAddress())) return;
+            autoStarted = true;
+            click();
+        }
+
         private void toggleVoice() {
             if (audio != null) {
                 audio.cancel(true);
                 audio = null;
+                voice = new VoiceState(voice.note);
                 return;
             }
             MediaView requested = view;
+            String device = Minecraft.getInstance().options.soundDevice().get();
+            var state = new VoiceState(voice.note);
+            voice = state;
             try {
                 audio = WORKERS.submit(() -> {
-                    byte[] data = UiImageTransfer.fetch(requested, System.nanoTime() + TimeUnit.SECONDS.toNanos(12));
-                    try (var bytes = new java.io.ByteArrayInputStream(data);
-                         var stream = javax.sound.sampled.AudioSystem.getAudioInputStream(bytes);
-                         var line = javax.sound.sampled.AudioSystem.getClip()) {
-                        var format = stream.getFormat();
-                        if (!javax.sound.sampled.AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())
-                                || format.getSampleRate() != 16000 || format.getSampleSizeInBits() != 16
-                                || format.getChannels() != 1 || format.isBigEndian()
-                                || stream.getFrameLength() <= 0 || stream.getFrameLength() > 160000)
-                            throw new java.io.IOException("Invalid voice note format");
-                        if (Thread.currentThread().isInterrupted()) return null;
-                        line.open(stream);
-                        line.start();
-                        while (line.getFramePosition() < line.getFrameLength() && !Thread.currentThread().isInterrupted())
-                            Thread.sleep(25L);
+                    if (state.note == null) state.note = VoiceNote.decode(UiImageTransfer.fetch(requested,
+                            System.nanoTime() + TimeUnit.SECONDS.toNanos(12)));
+                    if (Thread.currentThread().isInterrupted()) return null;
+                    try (var playback = new MultimediaPlayback(device)) {
+                        playback.playVoiceNote(state.note.samples(), frame -> state.position = frame);
                     }
                     return null;
                 });
@@ -128,6 +181,7 @@ final class RemoteMediaView extends AbstractWidget {
             }
             pending = null;
             image = decoded;
+            openedAt = System.nanoTime();
             texture = new DynamicTexture(() -> "ExpertBridge UI media", new NativeImage(image.width(), image.height(), false));
             fill(0);
             Minecraft.getInstance().getTextureManager().register(textureId, texture);
@@ -194,21 +248,32 @@ final class RemoteMediaView extends AbstractWidget {
             if (texture != null) Minecraft.getInstance().getTextureManager().release(textureId);
             texture = null;
             image = null;
+            voice = new VoiceState(null);
+            openedAt = 0;
             elapsed = lastFrameTime = 0;
             frame = 0;
-            failed = playing = saved = saveFailed = false;
+            failed = playing = saved = saveFailed = autoStarted = false;
         }
     }
 
     private final Font font;
     private final Resource resource;
+    private UiPresentation.Theme theme = UiPresentation.DEFAULT;
+    private boolean limitedMotion;
     private boolean zoom;
+    private float hover;
+    private long drawAt;
 
     RemoteMediaView(Font font, int x, int y, int width, int height, MediaView view, Resource resource) {
         super(x, y, width, height, Component.literal(view.fallback()));
         this.font = font;
         this.resource = resource;
         resource.update(view);
+    }
+
+    void style(UiPresentation.Theme theme, boolean reducedMotion) {
+        this.theme = theme;
+        this.limitedMotion = reducedMotion;
     }
 
     void update(MediaView view) {
@@ -219,6 +284,7 @@ final class RemoteMediaView extends AbstractWidget {
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
         if (!active || !isMouseOver(event.x(), event.y())) return false;
         if (event.button() == 0 && resource.image != null && height >= 32 && event.y() >= getY() + height - 14) resource.save();
+        else if (event.button() == 0 && resource.image != null && resource.image.frames().size() == 1) zoom = !zoom;
         else if (event.button() == 0) resource.click();
         else if (event.button() == 1 && resource.image != null) zoom = !zoom;
         else return false;
@@ -239,15 +305,27 @@ final class RemoteMediaView extends AbstractWidget {
 
     @Override protected void renderWidget(GuiGraphics graphics, int mx, int my, float delta) {
         int x = getX(), y = getY();
-        graphics.fill(x, y, x + width, y + height, 0xee151821);
+        boolean motion = !limitedMotion && !ClientUiPreferences.enabled(ClientUiPreferences.Option.REDUCE_MOTION);
+        long now = System.nanoTime();
+        float elapsed = drawAt == 0 ? 1f : Math.min(1f, (now - drawAt) / 140_000_000f);
+        drawAt = now;
+        float target = active && (isFocused() || isMouseOver(mx, my)) ? 1 : 0;
+        hover = motion ? hover + (target - hover) * elapsed : target;
+        fillCard(graphics, x, y, width, height, blend(theme.panel(), theme.elevated(), hover));
+        if (resource.voice()) {
+            renderVoice(graphics, x, y);
+            return;
+        }
+        if (active) resource.loadSameServerPreview();
         if (resource.image == null || resource.expired() || !active) {
             String text = resource.expired() ? ClientBridge.text("ui_media_expired").getString()
                     : resource.pending != null ? ClientBridge.text("ui_media_loading").getString()
                     : resource.failed ? ClientBridge.text("ui_media_failed").getString()
-                    : resource.voice() ? ClientBridge.text(resource.audio == null ? "ui_voice_play" : "ui_voice_play_stop").getString()
                     : ClientBridge.text("ui_media_load", Component.literal(resource.view.origin().getAuthority())).getString();
-            graphics.drawString(font, font.plainSubstrByWidth(text, width - 8), x + 4, y + 4, 0xffeeeeff, false);
-            if (height >= 28) graphics.drawString(font, font.plainSubstrByWidth(getMessage().getString(), width - 8), x + 4, y + 16, 0xffb7bac9, false);
+            int textWidth = Math.max(0, width - 12);
+            graphics.drawString(font, font.plainSubstrByWidth(getMessage().getString(), textWidth), x + 6, y + 5, theme.text(), false);
+            if (height >= 28) graphics.drawString(font, font.plainSubstrByWidth(text, textWidth), x + 6, y + 17,
+                    resource.failed ? theme.error() : theme.muted(), false);
             return;
         }
         resource.paintFrame();
@@ -257,15 +335,72 @@ final class RemoteMediaView extends AbstractWidget {
         int iw = Math.max(1, (int) (image.width() * scale));
         int ih = Math.max(1, (int) (image.height() * scale));
         graphics.enableScissor(x, y, x + width, y + imageHeight);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, resource.textureId, x + (width - iw) / 2, y + (imageHeight - ih) / 2,
+        float entering = motion ? Math.clamp((now - resource.openedAt) / 180_000_000f, 0, 1) : 1;
+        int revealOffset = Math.round(3 * (1 - entering) * (1 - entering));
+        graphics.blit(RenderPipelines.GUI_TEXTURED, resource.textureId, x + (width - iw) / 2, y + (imageHeight - ih) / 2 + revealOffset,
                 0, 0, iw, ih, image.width(), image.height(), image.width(), image.height());
         graphics.disableScissor();
         if (imageHeight < height) {
             String key = resource.saving != null ? "ui_media_saving" : resource.saved ? "ui_media_saved"
                     : resource.saveFailed ? "ui_media_save_failed" : "ui_media_save";
-            graphics.drawCenteredString(font, font.plainSubstrByWidth(ClientBridge.text(key).getString(), width - 8),
-                    x + width / 2, y + imageHeight + 3, 0xffeeeeff);
+            graphics.drawCenteredString(font, font.plainSubstrByWidth(ClientBridge.text(key).getString(), width - 12),
+                    x + width / 2, y + imageHeight + 3, theme.muted());
         }
+    }
+
+    private void renderVoice(GuiGraphics graphics, int x, int y) {
+        var state = resource.voice;
+        VoiceNote data = state.note;
+        boolean playing = resource.audio != null;
+        int centerY = y + height / 2;
+        int iconX = x + 5;
+        int accent = resource.expired() || !active ? theme.border() : theme.interactive();
+        fillCard(graphics, iconX, centerY - 9, 18, 18, accent);
+        int ink = (accent >>> 8 & 255) >= 128 ? 0xff151923 : 0xfff5f7ff;
+        if (playing) graphics.fill(iconX + 6, centerY - 3, iconX + 12, centerY + 3, ink);
+        else for (int i = 0; i < 6; i++)
+            graphics.fill(iconX + 7 + i, centerY - (6 - i) / 2, iconX + 8 + i, centerY + (7 - i) / 2, ink);
+
+        int start = x + 29;
+        int space = width - 35;
+        if (space < 10) return;
+        boolean error = resource.failed || resource.expired();
+        String label = error ? ClientBridge.text(resource.expired() ? "ui_media_expired" : "ui_media_failed").getString()
+                : data == null ? (playing ? ClientBridge.text("ui_media_loading").getString() : getMessage().getString())
+                : timeLabel(playing ? state.position : data.samples().length);
+        if (data != null && !error) {
+            int bars = Math.min(32, space / 3);
+            int progress = Math.clamp(state.position * bars / data.samples().length, 0, bars);
+            int center = y + Math.max(8, (height - 12) / 2);
+            for (int index = 0; index < bars; index++) {
+                int px = start + index * space / bars;
+                int amplitude = 1 + Math.round(5 * data.waveform()[index * data.waveform().length / bars]);
+                graphics.fill(px, center - amplitude, px + 2, center + amplitude, index < progress ? accent : theme.border());
+            }
+        } else {
+            int center = y + Math.max(8, (height - 12) / 2);
+            graphics.fill(start, center, x + width - 6, center + 1, theme.border());
+        }
+        graphics.drawString(font, font.plainSubstrByWidth(label, space), start, y + Math.max(13, height - 12),
+                error ? theme.error() : theme.muted(), false);
+    }
+
+    private static String timeLabel(int frames) {
+        int tenths = frames / 1600;
+        return tenths / 10 + "." + tenths % 10 + " s";
+    }
+
+    private static void fillCard(GuiGraphics graphics, int x, int y, int width, int height, int color) {
+        graphics.fill(x + 2, y, x + width - 2, y + height, color);
+        graphics.fill(x, y + 2, x + 2, y + height - 2, color);
+        graphics.fill(x + width - 2, y + 2, x + width, y + height - 2, color);
+    }
+
+    static int blend(int base, int target, float ratio) {
+        int result = 0;
+        for (int shift = 0; shift <= 24; shift += 8)
+            result |= Math.round((base >>> shift & 255) * (1 - ratio) + (target >>> shift & 255) * ratio) << shift;
+        return result;
     }
 
     @Override protected void updateWidgetNarration(NarrationElementOutput output) {

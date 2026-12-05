@@ -652,10 +652,7 @@ public final class RemoteUiScreen extends Screen {
                     enabled.contains(node.key())
                             && (textWidget(widget) || !pending.containsKey(e.getKey()))
                             && !pending.containsKey(graphParents.get(e.getKey()));
-            widget.setTooltip(
-                    node.tooltip().isBlank()
-                            ? null
-                            : Tooltip.create(Component.literal(node.tooltip())));
+            widget.setTooltip(controlTooltip(node));
             if (!enabled.contains(node.key()) && widget == getFocused()) setFocused(null);
             if (node.control() instanceof UiDocument.Toggle toggle
                     && !pending.containsKey(node.key()))
@@ -776,6 +773,31 @@ public final class RemoteUiScreen extends Screen {
                                         : "[ ] ")
                                 + node.text()
                         : node.text());
+    }
+
+    private static Tooltip controlTooltip(UiDocument.Node node) {
+        String hint = node.tooltip();
+        if (hint.isBlank() || hint.startsWith("bridge.draft.insert/1:")
+                || hint.startsWith(RemoteMeasuredList.BUBBLE_PREFIX)) return null;
+        return Tooltip.create(Component.literal(ComposerIcon.from(hint) == null ? hint : node.text()));
+    }
+
+    private boolean insertDraftText(UiDocument.Node button) {
+        String prefix = "bridge.draft.insert/1:";
+        if (!button.tooltip().startsWith(prefix)) return false;
+        String key = button.tooltip().substring(prefix.length());
+        var node = nodes.get(key);
+        if (node == null || !enabled.contains(key) || !enabled.contains(button.key()) || pending.containsKey(key)
+                || !(node.control() instanceof UiDraft draft) || !(controls.get(key) instanceof MultiLineEditBox field)) return true;
+        String insert = button.text();
+        if (insert.isEmpty() || insert.codePointCount(0, insert.length()) > 8 || insert.codePoints().anyMatch(Character::isISOControl))
+            return true;
+        String value = field.getValue() + insert;
+        if (draft.accepts(value)) {
+            field.setValue(value);
+            setFocused(field);
+        }
+        return true;
     }
 
     private boolean action(UiDocument.Node node, String value) {
@@ -1042,13 +1064,11 @@ public final class RemoteUiScreen extends Screen {
                                         drafts.put(current.key(), value);
                                         b.setMessage(label(current));
                                         action(current, value);
-                                    } else action(current, "");
+                                    } else if (!insertDraftText(current)) action(current, "");
                                 });
                 widget.active = enabled.contains(node.key()) && !pending.containsKey(node.key());
-                widget.setTooltip(
-                        node.tooltip().isBlank()
-                                ? null
-                                : Tooltip.create(Component.literal(node.tooltip())));
+                widget.icon(ComposerIcon.from(node.tooltip()));
+                widget.setTooltip(controlTooltip(node));
                 controls.put(node.key(), widget);
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
@@ -1606,7 +1626,7 @@ public final class RemoteUiScreen extends Screen {
             if (clips.get(key).contains(event.x(), event.y())
                     && widget.isMouseOver(event.x(), event.y())) {
                 if (widget.mouseClicked(event, twice)) {
-                    setFocused(widget);
+                    if (!nodes.get(key).tooltip().startsWith("bridge.draft.insert/1:")) setFocused(widget);
                     setDragging(event.button() == 0);
                 }
                 return true;
@@ -1952,6 +1972,7 @@ public final class RemoteUiScreen extends Screen {
             }
             if (widget instanceof BridgeButton button) {
                 button.flat(flatWindow());
+                button.icon(node == null ? null : ComposerIcon.from(node.tooltip()));
                 button.presentation(
                         style,
                         node != null
@@ -1964,7 +1985,8 @@ public final class RemoteUiScreen extends Screen {
                         pending.containsKey(entry.getKey()));
             }
             if (widget instanceof RemoteTableRow row) row.flat(flatWindow() ? theme : null);
-            if (widget instanceof RemoteMeasuredList list) list.theme(theme);
+            if (widget instanceof RemoteMeasuredList list) list.style(theme, presentation().reducedMotion());
+            if (widget instanceof RemoteMediaView media) media.style(theme, presentation().reducedMotion());
             var clip = clips.get(entry.getKey());
             g.enableScissor(clip.x, clip.y, clip.right, clip.bottom);
             entry.getValue()

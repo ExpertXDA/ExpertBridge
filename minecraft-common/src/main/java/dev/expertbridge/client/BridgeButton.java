@@ -10,6 +10,11 @@ public class BridgeButton extends Button {
     private dev.expertbridge.api.UiPresentation presentation =
             dev.expertbridge.api.UiPresentation.DEFAULTS;
     private boolean selected, pending, flat;
+    private ComposerIcon icon;
+    private float hover;
+    private long iconRenderAt;
+
+    void icon(ComposerIcon icon) { this.icon = icon; }
 
     public void flat(boolean value) { flat = value; }
 
@@ -27,6 +32,10 @@ public class BridgeButton extends Button {
 
     @Override
     protected void renderContents(GuiGraphics g, int mx, int my, float dt) {
+        if (icon != null) {
+            renderIcon(g);
+            return;
+        }
         if (presentation == dev.expertbridge.api.UiPresentation.DEFAULTS) {
             legacyContents(g);
             return;
@@ -74,6 +83,22 @@ public class BridgeButton extends Button {
                 getX() + width / 2,
                 getY() + (height - 8) / 2,
                 active || pending ? theme.text() : theme.muted());
+    }
+
+    private void renderIcon(GuiGraphics graphics) {
+        var theme = presentation.theme();
+        long now = System.nanoTime();
+        float elapsed = iconRenderAt == 0 ? 1f : Math.min(1f, (now - iconRenderAt) / 120_000_000f);
+        iconRenderAt = now;
+        float target = active && (isHoveredOrFocused() || selected) ? 1 : 0;
+        hover = presentation.reducedMotion() ? target : hover + (target - hover) * elapsed;
+        int x = getX(), y = getY();
+        int fill = RemoteMediaView.blend(theme.panel(), theme.elevated(), hover);
+        graphics.fill(x + 2, y + 1, x + width - 2, y + height - 1, fill);
+        graphics.fill(x + 1, y + 3, x + width - 1, y + height - 3, fill);
+        if (selected || isFocused()) graphics.fill(x + 5, y + height - 2, x + width - 5, y + height - 1, theme.interactive());
+        int ink = active ? RemoteMediaView.blend(theme.text(), theme.interactive(), hover) : theme.muted();
+        if (width >= 14 && height >= 14) icon.draw(graphics, x + (width - 14) / 2, y + (height - 14) / 2, ink);
     }
 
     private void legacyContents(GuiGraphics g) {
