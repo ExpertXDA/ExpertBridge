@@ -126,6 +126,7 @@ final class PaperClientMessages {
                 // Fall back to the official asset when a custom URL is invalid.
             }
         }
+        if ("ExpertXDA/ExpertBridge-3".equalsIgnoreCase(repository)) repository = GitHubBridgeReleases.REPOSITORY;
         if (!REPOSITORY.matcher(repository).matches() || !GitHubBridgeReleases.isStableVersion(version)) return null;
         return URI.create("https://github.com/" + repository + "/releases/download/v" + version
                 + "/expertbridge-" + version + "-" + loader.id() + ".jar");

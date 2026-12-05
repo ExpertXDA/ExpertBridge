@@ -1,0 +1,133 @@
+package dev.expertbridge.paper;
+
+import de.maxhenkel.voicechat.api.BukkitVoicechatService;
+import de.maxhenkel.voicechat.api.VoicechatConnection;
+import de.maxhenkel.voicechat.api.VoicechatPlugin;
+import de.maxhenkel.voicechat.api.VoicechatServerApi;
+import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
+import de.maxhenkel.voicechat.api.events.EventRegistration;
+import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
+import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
+import de.maxhenkel.voicechat.api.events.SoundPacketEvent;
+import de.maxhenkel.voicechat.api.events.StaticSoundPacketEvent;
+import de.maxhenkel.voicechat.api.events.VoicechatServerStartedEvent;
+import de.maxhenkel.voicechat.api.events.VoicechatServerStoppedEvent;
+import de.maxhenkel.voicechat.api.opus.OpusDecoder;
+import de.maxhenkel.voicechat.api.opus.OpusEncoder;
+import dev.expertbridge.api.Multimedia.Provider;
+import dev.expertbridge.core.MultimediaRouter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin {
+    private final MultimediaRouter router;
+    private final Map<UUID, SimpleLink> links = new ConcurrentHashMap<>();
+    private volatile VoicechatServerApi api;
+    private volatile boolean closed;
+
+    static ExternalMultimedia register(BridgePlugin plugin, MultimediaRouter router) {
+        var service = plugin.getServer().getServicesManager().load(BukkitVoicechatService.class);
+        if (service == null) throw new IllegalStateException("Simple Voice Chat service unavailable");
+        var integration = new SimpleVoiceMultimedia(router);
+        service.registerPlugin(integration);
+        return integration;
+    }
+
+    private SimpleVoiceMultimedia(MultimediaRouter router) { this.router = router; }
+    @Override public String getPluginId() { return "expertbridge"; }
+    @Override public Provider provider() { return Provider.SIMPLE_VOICE_CHAT; }
+
+    @Override public void registerEvents(EventRegistration registration) {
+        registration.registerEvent(VoicechatServerStartedEvent.class, event -> {
+            if (!closed) api = event.getVoicechat();
+        });
+        registration.registerEvent(VoicechatServerStoppedEvent.class, event -> {
+            api = null;
+            links.values().forEach(Link::close);
+        });
+        registration.registerEvent(MicrophonePacketEvent.class, this::microphone);
+        registration.registerEvent(StaticSoundPacketEvent.class, this::isolate);
+        registration.registerEvent(EntitySoundPacketEvent.class, this::isolate);
+        registration.registerEvent(LocationalSoundPacketEvent.class, this::isolate);
+    }
+
+    private void microphone(MicrophonePacketEvent event) {
+        var connection = event.getSenderConnection();
+        if (event.isCancelled() || connection == null) return;
+        var link = links.get(connection.getPlayer().getUuid());
+        if (link != null && link.capture(event.getPacket().getOpusEncodedData(), false)) event.cancel();
+    }
+
+    private void isolate(SoundPacketEvent<?> event) {
+        var receiver = event.getReceiverConnection();
+        if (receiver != null && !SoundPacketEvent.SOURCE_PLUGIN.equals(event.getSource())
+                && links.containsKey(receiver.getPlayer().getUuid())) event.cancel();
+    }
+
+    private static boolean active(VoicechatConnection link) {
+        return link != null && link.isInstalled() && link.isConnected();
+    }
+
+    @Override public boolean canConnect(UUID id) {
+        var current = api;
+        return current != null && active(current.getConnectionOf(id));
+    }
+
+    @Override public Link attach(UUID id) {
+        var current = api;
+        if (current == null || !active(current.getConnectionOf(id))) return null;
+        var link = new SimpleLink(id, current);
+        links.put(id, link);
+        link.start();
+        return link;
+    }
+
+    @Override public void close() {
+        closed = true;
+        api = null;
+        links.values().forEach(Link::close);
+    }
+
+    private final class SimpleLink extends Link {
+        private final VoicechatServerApi service;
+        private final LinkedHashMap<StreamKey, PlaybackStream<UUID, OpusEncoder>> encoders = new LinkedHashMap<>(16, .75f, true);
+        private OpusDecoder decoder;
+
+        SimpleLink(UUID id, VoicechatServerApi service) {
+            super(id, SimpleVoiceMultimedia.this.router, Provider.SIMPLE_VOICE_CHAT);
+            this.service = service;
+        }
+
+        @Override short[] decode(byte[] audio, boolean stereo) {
+            var sender = service.getConnectionOf(id);
+            if (!active(sender) || sender.isDisabled()) return null;
+            if (decoder == null) decoder = service.createDecoder();
+            return decoder.decode(audio);
+        }
+
+        @Override void send(MultimediaRouter.Delivery delivery, short[] samples) {
+            var receiver = service.getConnectionOf(id);
+            if (!active(receiver) || receiver.isDisabled()) return;
+            var publication = delivery.publication();
+            var key = new StreamKey(delivery);
+            var stream = encoders.get(key);
+            if (stream == null) {
+                if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().encoder.close();
+                stream = new PlaybackStream<>(UUID.randomUUID(), service.createEncoder());
+                encoders.put(key, stream);
+            }
+            byte[] encoded = stream.encoder.encode(samples);
+            var packet = service.createPacket().staticSoundPacketBuilder().channelId(stream.channel)
+                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(stream.nextSequence()).build();
+            if (router.canDeliver(id, this, delivery)) service.sendStaticSoundPacketTo(receiver, packet);
+        }
+
+        @Override void release() {
+            if (decoder != null) decoder.close();
+            encoders.values().forEach(value -> value.encoder.close());
+        }
+        @Override void detach() { links.remove(id, this); }
+    }
+}

@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = 33, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = 36, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
 
     public static boolean validOpaqueKey(String value) {
@@ -66,7 +66,9 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         MEASURED_LIST,
         MEDIA_VIEW,
         ATTACHMENT_INPUT,
-        ITEM_GRID
+        ITEM_GRID,
+        LIVE_VIDEO,
+        VOICE_PARTICIPANT
     }
 
     public sealed interface Control
@@ -94,7 +96,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                     UiRadial,
                     UiPreviewEditor,
                     UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram, UiDraft, ChatSurface, MeasuredList,
-                    MediaView, AttachmentInput, UiItemGrid {}
+                    MediaView, AttachmentInput, UiItemGrid, UiLiveVideo, UiVoiceParticipant {}
 
     /** One, two or three semantic panes selected by logical viewport width. */
     public record Adaptive(String primary, String secondary, int twoColumnsAt, int threeColumnsAt)
@@ -292,6 +294,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         case CHAT_TOOLBAR -> control instanceof ChatSurface;
                         case MEASURED_LIST -> control instanceof MeasuredList;
                         case MEDIA_VIEW -> control instanceof MediaView;
+                        case LIVE_VIDEO -> control instanceof UiLiveVideo;
+                        case VOICE_PARTICIPANT -> control instanceof UiVoiceParticipant;
                         case ATTACHMENT_INPUT -> control instanceof AttachmentInput;
                         case ITEM_GRID -> control instanceof UiItemGrid;
                         case SCROLL_LIST -> control instanceof UiScrollList;
@@ -331,8 +335,11 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                 throw new IllegalArgumentException("A local draft requires a submit action and is a leaf");
             if (kind == Kind.MEASURED_LIST && (!children.isEmpty() || action == null || bounds.width() < 36 || bounds.height() < 20))
                 throw new IllegalArgumentException("A measured list requires a data action and is a leaf");
-            if (kind == Kind.MEDIA_VIEW && (!children.isEmpty() || action != null || bounds.width() < 24 || bounds.height() < 18))
+            if ((kind == Kind.MEDIA_VIEW || kind == Kind.LIVE_VIDEO) && (!children.isEmpty() || action != null || bounds.width() < 24 || bounds.height() < 18))
                 throw new IllegalArgumentException("Media view requires a presentation-only rectangle");
+            if (kind == Kind.VOICE_PARTICIPANT && (!children.isEmpty() || action != null
+                    || bounds.width() < 60 || bounds.height() < 14 || text.isBlank()))
+                throw new IllegalArgumentException("Invalid local voice participant control");
             if (kind == Kind.ATTACHMENT_INPUT && (!children.isEmpty() || action == null || bounds.width() < 84 || bounds.height() < 44))
                 throw new IllegalArgumentException("Attachment input requires an action and a preview rectangle");
             if (control instanceof UiItemGrid grid && (bounds.width() < grid.columns() * 18 || bounds.height() < grid.rows() * 18))
@@ -504,6 +511,12 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Measured list schema or action ownership");
         if ((node.kind() == Kind.MEDIA_VIEW || node.kind() == Kind.ATTACHMENT_INPUT || node.kind() == Kind.ITEM_GRID) && schema < 33)
             throw new IllegalArgumentException("Media view requires UI schema 33");
+        if (node.kind() == Kind.VOICE_PARTICIPANT && schema < 36)
+            throw new IllegalArgumentException("Voice participant controls require UI schema 36");
+        if (node.kind() == Kind.LIVE_VIDEO && schema < 34)
+            throw new IllegalArgumentException("Live video requires UI schema 34");
+        if (node.control() instanceof UiLiveVideo video && video.overlayOnClose() && schema < 35)
+            throw new IllegalArgumentException("Floating video requires UI schema 35");
         if (node.control() instanceof UiPresentation presentation && presentation.extended() && schema < 33)
             throw new IllegalArgumentException("Window effects require UI schema 33");
         if(node.control() instanceof UiHudProgram p){if(schema<32||depth!=1||p.contact()!=null&&!p.contact().owner().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("HUD program schema/ownership/root");}
@@ -586,6 +599,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
     public static int minimumSchema(Kind kind) {
         return switch (kind) {
             case LOCAL_DRAFT, CHAT_TOOLBAR, MEASURED_LIST, MEDIA_VIEW, ATTACHMENT_INPUT, ITEM_GRID -> 33;
+            case LIVE_VIDEO -> 34;
+            case VOICE_PARTICIPANT -> 36;
             case ACTOR_SCENE, PLAYER_PORTRAIT -> 22;
             case MESH -> 21;
             case ENTITY_PREVIEW -> 20;
@@ -641,6 +656,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                                                                         VirtualPage
                                                                                 ? 10
                                                                                 : MIN_SCHEMA);
+        if (node.control() instanceof UiLiveVideo video && video.overlayOnClose()) required = Math.max(required, 35);
         for (var child : node.children()) required = Math.max(required, minimumSchema(child));
         return required;
     }

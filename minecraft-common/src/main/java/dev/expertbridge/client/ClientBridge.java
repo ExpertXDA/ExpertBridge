@@ -201,7 +201,11 @@ public final class ClientBridge {
             case Wire.VisualCryptoAccept accept -> acceptVisualCrypto(accept);
             case Wire.VisualEncrypted encrypted -> {
                 if (active() && encrypted.epoch() == epoch && visualCrypto != null) {
-                    try { receiveProtectedVisual(Wire.decode(visualCrypto.open(encrypted.bytes()))); }
+                    try {
+                        byte[] clear = visualCrypto.open(encrypted.bytes());
+                        if (clear.length > 0 && (clear[0] & 0xff) == dev.expertbridge.core.MultimediaControl.TYPE) receiveMultimedia(clear);
+                        else receiveProtectedVisual(Wire.decode(clear));
+                    }
                     catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
                         beginVisualCrypto();
                     }
@@ -289,8 +293,40 @@ public final class ClientBridge {
 
     private static void beginVisualCrypto() {
         if (!active() || pendingVisualCrypto != null) return;
+        ClientMultimedia.reset();
         pendingVisualCrypto = new VisualSessionCrypto();
         send(new Wire.VisualCryptoOffer(epoch, pendingVisualCrypto.publicKey()));
+    }
+
+    private static void receiveMultimedia(byte[] clear) throws java.security.GeneralSecurityException {
+        dev.expertbridge.core.MultimediaControl.Message message;
+        try { message = dev.expertbridge.core.MultimediaControl.decode(clear); }
+        catch (IllegalArgumentException invalid) { return; }
+        if (message.epoch() != epoch) return;
+        switch (message) {
+            case dev.expertbridge.core.MultimediaControl.Hello hello -> {
+                ClientMultimedia.hello(hello.epoch());
+                sendMultimediaPreference();
+            }
+            case dev.expertbridge.core.MultimediaControl.Endpoint endpoint -> {
+                var connection = physicalConnection;
+                if (connection != null && connection.getRemoteAddress() instanceof java.net.InetSocketAddress address)
+                    ClientMultimedia.endpoint(endpoint, address.getAddress());
+            }
+            case dev.expertbridge.core.MultimediaControl.Stop stop -> ClientMultimedia.stop(stop);
+            case dev.expertbridge.core.MultimediaControl.AudioStatus status -> ClientMultimedia.audioStatus(status);
+            case dev.expertbridge.core.MultimediaControl.Preference ignored -> { }
+        }
+    }
+
+    static void sendMultimediaPreference() {
+        if (!active() || visualCrypto == null || !ClientMultimedia.available()) return;
+        try {
+            var preference = new dev.expertbridge.core.MultimediaControl.Preference(epoch, ClientMultimedia.preferred());
+            send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(dev.expertbridge.core.MultimediaControl.encode(preference))));
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
+            beginVisualCrypto();
+        }
     }
 
     private static void acceptVisualCrypto(Wire.VisualCryptoAccept accept) {
@@ -467,6 +503,7 @@ public final class ClientBridge {
         ClientAnimations.tick();
         ClientWorldVisuals.tick();
         ClientPhysics.tick(minecraft);
+        ClientMultimedia.tick(minecraft);
         ClientCameras.tick();
         ClientSceneMedia.tick();
         ClientActorControl.tick();
@@ -518,6 +555,7 @@ public final class ClientBridge {
     }
 
     private static void resetVisuals(long epoch) {
+        ClientMultimedia.reset();
         RESOURCE_READINESS.clear();
         catalogNegotiated = false;
         visualAnnounced = false;

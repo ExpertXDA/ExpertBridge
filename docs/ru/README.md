@@ -10,6 +10,9 @@
 | Границы модулей и владельцы состояния | [Архитектура](ARCHITECTURE.md) |
 | Каталоги, ERP и применение ресурсов | [Ресурсы](RESOURCES.md) |
 | Движение, снимки и Wasm ABI | [Физика](PHYSICS.md), [справочник ABI](PHYSICS_ABI_V1.md) |
+| Голос, видео и программные источники | [Multimedia API](MULTIMEDIA_API.md) |
+| Настройка голоса и интеграция с 4.0 | [Совместимость голоса](VOICE_COMPATIBILITY.md), [архитектура медиа](MULTIMEDIA_ARCHITECTURE.md), [миграция SDK](API_MIGRATION_3_TO_4.md) |
+| Зависимые плагины | [Проекты на Bridge](DEPENDENT_PROJECTS.md), [совместимость экосистемы](ECOSYSTEM_COMPATIBILITY.md) |
 | Согласие, прокси и жизненный цикл сессии | [Протокол](PROTOCOL.md) |
 | Сборка, тесты и откат | [Сборка](BUILD.md) |
 | Состав дистрибутива и контрольные суммы | [Релиз](RELEASE.md) |

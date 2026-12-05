@@ -6,7 +6,7 @@ damage, consent or gameplay mechanism.
 
 ## Admission
 
-The client negotiates contact version 1 through wire envelope 38 only when the
+The client negotiates contact version 4 through wire envelope 38 only when the
 installed avatar runtime supports full replacement, local surface picking and
 contact deformation. The server does not infer support from the mod version.
 
@@ -27,6 +27,12 @@ A grant has an opaque token distinct from its scene UUID, a monotonically increa
 revision and a 50–10,000 ms lease. Range is bounded to 0.01–6 blocks. A viewer has at
 most one active grant; another owner cannot replace it. Same-owner replacement
 stops the previous token first. Expired or stopped tokens cannot be renewed.
+
+Use `observe` to present the same interaction to a recipient or spectator with
+valid bindings. An observation does not authorize client input. The optional
+`Snapshot` seeds pointer and pressure state. Apply server-owned targets with
+`state` to observers and use `release` for the six-tick exit while consent remains
+valid. Stop immediately when authorization is withdrawn.
 
 ## Contact shape and input
 

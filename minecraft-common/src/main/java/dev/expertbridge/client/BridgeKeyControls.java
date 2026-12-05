@@ -18,6 +18,8 @@ public final class BridgeKeyControls {
             InputConstants.Type.KEYSYM,
             InputConstants.UNKNOWN.getValue(),
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("expertbridge", "controls")));
+    private static final KeyMapping TALK = new KeyMapping(
+            "key.expertbridge.push_to_talk", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), OPEN.getCategory());
 
     private static Function<String, String> modNames = ignored -> null;
 
@@ -26,6 +28,8 @@ public final class BridgeKeyControls {
     public static KeyMapping openMapping() {
         return OPEN;
     }
+
+    public static KeyMapping talkMapping() { return TALK; }
 
     public static void modNames(Function<String, String> lookup) {
         modNames = lookup;

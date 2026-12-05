@@ -1,0 +1,84 @@
+package dev.expertbridge.client;
+
+import java.nio.IntBuffer;
+import java.util.ArrayDeque;
+import org.lwjgl.openal.AL;
+import org.lwjgl.openal.ALC;
+import org.lwjgl.openal.EXTThreadLocalContext;
+import static org.lwjgl.openal.AL10.*;
+import static org.lwjgl.openal.ALC10.*;
+
+/** Uses the same OpenAL output selection as Minecraft, with short, bounded buffers. */
+final class MultimediaPlayback implements AutoCloseable {
+    private final long device;
+    private long context;
+    private int source;
+    private final int[] buffers = new int[4];
+    private final ArrayDeque<Integer> free = new ArrayDeque<>();
+
+    MultimediaPlayback(String selectedDevice) {
+        device = alcOpenDevice(selectedDevice.isBlank() ? null : selectedDevice);
+        if (device == 0) throw new IllegalStateException("Cannot open multimedia audio output");
+        try {
+            var capabilities = ALC.createCapabilities(device);
+            if (!capabilities.ALC_EXT_thread_local_context)
+                throw new IllegalStateException("OpenAL thread-local context unavailable");
+            context = alcCreateContext(device, (IntBuffer) null);
+            if (context == 0 || !EXTThreadLocalContext.alcSetThreadContext(context))
+                throw new IllegalStateException("Cannot create multimedia playback context");
+            AL.createCapabilities(capabilities);
+            source = alGenSources();
+            alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
+            alSourcef(source, AL_ROLLOFF_FACTOR, 0);
+            alGenBuffers(buffers);
+            for (int buffer : buffers) free.addLast(buffer);
+            if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("Cannot allocate multimedia playback buffers");
+        } catch (RuntimeException failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    void submit(short[] audio) throws InterruptedException {
+        while (free.isEmpty()) {
+            reap();
+            if (free.isEmpty()) Thread.sleep(2);
+        }
+        int buffer = free.removeFirst();
+        alBufferData(buffer, AL_FORMAT_STEREO16, audio, 16_000);
+        alSourceQueueBuffers(source, buffer);
+        if (alGetSourcei(source, AL_SOURCE_STATE) != AL_PLAYING) alSourcePlay(source);
+        if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL media buffer failed");
+    }
+
+    int queuedDelayBeforeLastFrame() {
+        int queued = alGetSourcei(source, AL_BUFFERS_QUEUED);
+        int played = alGetSourcei(source, AL_BUFFERS_PROCESSED);
+        return Math.max(0, queued - played - 1) * 20;
+    }
+
+    private void reap() {
+        int count = alGetSourcei(source, AL_BUFFERS_PROCESSED);
+        for (int i = 0; i < count; i++) free.addLast(alSourceUnqueueBuffers(source));
+        if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL media queue failed");
+    }
+
+    @Override public void close() {
+        try {
+            if (source != 0) {
+                alSourceStop(source);
+                alDeleteSources(source);
+                for (int buffer : buffers) if (buffer != 0) alDeleteBuffers(buffer);
+            }
+        } finally {
+            if (context != 0) {
+                if (EXTThreadLocalContext.alcGetThreadContext() == context) {
+                    EXTThreadLocalContext.alcSetThreadContext(0);
+                    AL.setCurrentThread(null);
+                }
+                alcDestroyContext(context);
+            }
+            alcCloseDevice(device);
+        }
+    }
+}

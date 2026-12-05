@@ -148,6 +148,7 @@ public final class BridgePlugin extends JavaPlugin
         // already gone. Animation owners are deliberately server-thread confined, and there is
         // no safe scheduler path left at that point. The process is terminating anyway.
         if (e.getPlugin() == this || runtime == null || !runtime.isOwnerThread()) return;
+        runtime.releaseMultimedia(e.getPlugin().getName());
         var animations = runtime.animations();
         if (animations != null) animations.release(e.getPlugin().getName());
     }
@@ -165,6 +166,7 @@ public final class BridgePlugin extends JavaPlugin
     @Override
     public void onDisable() {
         if (updates != null) updates.close();
+        if (runtime != null) runtime.closeMultimedia();
         // Paper/Leaf invokes plugin shutdown from ServerShutdownThread. Do not call Bridge or
         // Animation APIs there: both own mutable state on the primary server thread, which has
         // already stopped. Regular plugin disables still run the complete cleanup below.
@@ -217,8 +219,21 @@ public final class BridgePlugin extends JavaPlugin
             getServer().getScheduler().runTask(this, () -> {
                 if (sender instanceof Player player && Bukkit.getPlayer(player.getUniqueId()) != player)
                     return;
-                commands.onCommand(sender, command, label, arguments);
+                runCommand(sender, command, label, arguments);
             });
+            return true;
+        }
+        return runCommand(sender, command, label, args);
+    }
+
+    private boolean runCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && args[0].equalsIgnoreCase("voice-share")) {
+            if (sender instanceof Player player) runtime.voiceSharing(player, args);
+            else sender.sendMessage("Only players can grant microphone consent.");
+            return true;
+        }
+        if (args.length == 1 && args[0].equalsIgnoreCase("multimedia") && sender.hasPermission("expertbridge.admin.status")) {
+            sender.sendMessage(runtime.multimediaStatus());
             return true;
         }
         return commands.onCommand(sender, command, label, args);

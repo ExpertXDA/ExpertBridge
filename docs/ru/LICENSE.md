@@ -16,7 +16,7 @@ ExpertX_DA предоставляет всемирное неисключите�
 
 При публичном распространении ExpertBridge или независимого дополнения, которое зависит от ExpertBridge, нужно добавить эту строку в описание проекта, документацию, раздел с авторами или другое доступное место:
 
-> ExpertBridge — разработчик ExpertX_DA. https://github.com/ExpertXDA/ExpertBridge-3
+> ExpertBridge — разработчик ExpertX_DA. https://github.com/ExpertXDA/ExpertBridge
 
 Эта строка указывает автора ExpertBridge и не означает, что он одобрил проект или является автором твоего независимого контента.
 

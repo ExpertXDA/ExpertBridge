@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "dev.expertbridge.forge.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["ForgeCameraSnapshotMixin"],
+  "client": ["ForgeCameraSnapshotMixin", "ForgeBridgeLoginMixin"],
   "injectors": {"defaultRequire": 1}
 }

@@ -1,0 +1,134 @@
+package dev.expertbridge.core;
+
+import static dev.expertbridge.api.Multimedia.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.ArrayList;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+class ExternalVoiceConsentTest {
+    private static final class Endpoint implements MultimediaRouter.Endpoint {
+        private final Provider provider;
+        private final ArrayList<MultimediaRouter.Delivery> received = new ArrayList<>();
+        Endpoint(Provider provider) { this.provider = provider; }
+        @Override public Provider provider() { return provider; }
+        @Override public void offer(MultimediaRouter.Delivery delivery) { received.add(delivery); }
+        @Override public void grant(UUID channel, Access access, Format format) { }
+    }
+
+    @Test void externalSpeechNeedsCurrentRoomConsentAtCaptureAndPublication() {
+        var player = UUID.randomUUID();
+        try (var router = new MultimediaRouter(unused -> { }, failure -> fail(failure))) {
+            var owner = router.owner("VoiceDemo");
+            var room = owner.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+            var endpoint = new Endpoint(Provider.PLASMO_VOICE);
+            var observations = new ArrayList<Publication>();
+            room.subscribe(observations::add);
+            room.access(player, Access.BOTH);
+            router.connect(player, Medium.AUDIO, endpoint);
+
+            assertFalse(router.allowExternalVoice(player, UUID.randomUUID()));
+            assertFalse(router.externalVoiceRoom(player).sharing());
+            long unconsented = router.externalVoiceToken(player, endpoint, room.id());
+            assertEquals(0, unconsented);
+            assertTrue(router.allowExternalVoice(player, room.id()));
+            long consent = router.externalVoiceToken(player, endpoint, room.id());
+            assertNotEquals(0, consent);
+            assertTrue(router.publishExternalVoice(player, endpoint, room.id(), frame(1), unconsented));
+            assertTrue(router.publishPlayer(player, endpoint, room.id(), frame(2), true));
+            assertTrue(observations.isEmpty());
+            assertTrue(router.publishExternalVoice(player, endpoint, room.id(), frame(3), consent));
+            assertEquals(1, observations.size());
+            assertEquals(player, observations.getFirst().player());
+
+            router.revokeExternalVoice(player);
+            assertTrue(router.allowExternalVoice(player, room.id()));
+            assertTrue(router.publishExternalVoice(player, endpoint, room.id(), frame(4), consent));
+            assertEquals(1, observations.size());
+            long replacement = router.externalVoiceToken(player, endpoint, room.id());
+            assertNotEquals(consent, replacement);
+            room.access(player, new Access(false, true));
+            assertFalse(router.publishExternalVoice(player, endpoint, room.id(), frame(5), replacement));
+            room.access(player, Access.BOTH);
+            assertFalse(router.externalVoiceRoom(player).sharing());
+            assertTrue(router.publishExternalVoice(player, endpoint, room.id(), frame(6), replacement));
+            assertEquals(1, observations.size());
+
+            assertTrue(router.allowExternalVoice(player, room.id()));
+            var other = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+            router.connect(player, Medium.AUDIO, other);
+            assertFalse(router.externalVoiceRoom(player).sharing());
+            assertEquals(0, router.externalVoiceToken(player, other, room.id()));
+        }
+    }
+
+    @Test void excludingAPlayerDropsQueuedVoiceOnlyForThatListenerAndChannel() {
+        var speaker = UUID.randomUUID();
+        var listener = UUID.randomUUID();
+        var bystander = UUID.randomUUID();
+        var send = new Endpoint(Provider.NATIVE);
+        var hear = new Endpoint(Provider.PLASMO_VOICE);
+        var other = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+        var policy = new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1);
+        try (var router = new MultimediaRouter(unused -> { }, failure -> fail(failure))) {
+            var owner = router.owner("VoiceDemo");
+            var room = owner.open(policy);
+            var separate = router.owner("OtherPlugin").open(policy);
+            router.connect(speaker, Medium.AUDIO, send);
+            router.connect(listener, Medium.AUDIO, hear);
+            router.connect(bystander, Medium.AUDIO, other);
+            for (var channel : java.util.List.of(room, separate)) {
+                channel.access(speaker, Access.BOTH);
+                channel.access(listener, Access.BOTH);
+                channel.access(bystander, Access.BOTH);
+            }
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(1), false));
+            var queued = hear.received.getLast();
+            var unrelated = other.received.getLast();
+            room.access(listener, Access.BOTH, Set.of(speaker));
+            assertFalse(router.canDeliver(listener, hear, queued));
+            assertTrue(router.canDeliver(bystander, other, unrelated));
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(2), false));
+            assertEquals(1, hear.received.size());
+            assertEquals(2, other.received.size());
+            assertTrue(router.publishPlayer(speaker, send, separate.id(), frame(3), false));
+            assertEquals(separate.id(), hear.received.getLast().channel());
+
+            room.access(listener, Access.BOTH, Set.of());
+            assertFalse(router.canDeliver(listener, hear, queued));
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(4), false));
+            assertTrue(router.canDeliver(listener, hear, hear.received.getLast()));
+        }
+    }
+
+    @Test void restrictedVideoKindsAreDeniedBeforeDistribution() {
+        var publisher = UUID.randomUUID();
+        var viewer = UUID.randomUUID();
+        var sender = new Endpoint(Provider.NATIVE);
+        var receiver = new Endpoint(Provider.NATIVE);
+        try (var router = new MultimediaRouter(unused -> {}, error -> fail(error))) {
+            var room = router.owner("VideoDemo").open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+            router.connect(publisher, Medium.VIDEO, sender);
+            router.connect(viewer, Medium.VIDEO, receiver);
+            room.access(publisher, Access.BOTH);
+            room.access(viewer, Access.BOTH);
+            var frame = new Frame(Format.JPEG, 1, new byte[] {1});
+            assertTrue(router.publishVideo(publisher, sender, room.id(), frame, false, VideoInput.CAMERA));
+            var queued = receiver.received.getLast();
+            room.videoAccess(publisher, Access.BOTH, Set.of(VideoInput.SCREEN), Set.of());
+            assertFalse(router.canDeliver(viewer, receiver, queued));
+            var next = new Frame(Format.JPEG, 2, new byte[] {1});
+            assertFalse(router.publishPlayer(publisher, sender, room.id(), next, false));
+            assertFalse(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.CAMERA));
+            assertFalse(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.OTHER));
+            assertTrue(router.publishVideo(publisher, sender, room.id(), next, false, VideoInput.SCREEN));
+            assertEquals(2, receiver.received.size());
+        }
+    }
+
+    private static Frame frame(long sequence) {
+        return new Frame(Format.PCM_16K_MONO, sequence, new byte[640]);
+    }
+}

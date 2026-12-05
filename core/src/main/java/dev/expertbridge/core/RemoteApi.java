@@ -67,6 +67,14 @@ public final class RemoteApi implements ExpertBridgeApi {
         return state(player) == ClientState.ACTIVE && contextPeers.contains(player);
     }
 
+    @Override
+    public boolean supportsWheelInput(UUID player) {
+        check();
+        var peer = peers.get(player);
+        return peer != null && peer.state == ClientState.ACTIVE && peer.version != null
+                && BridgeServer.wheelVersion(peer.version);
+    }
+
     private void sendContexts(UUID player) {
         var peer = peers.get(player);
         if (peer == null) return;

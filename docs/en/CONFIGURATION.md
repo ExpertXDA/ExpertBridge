@@ -35,6 +35,10 @@ On direct Paper connections, a compatible Fabric client advertises support for m
 
 Use `resources.optional-startup-pack` to configure a separate optional play-phase offer. Set `url`, `id`, `sha1` and `prompt`. If you are migrating a pack to this setting, clear the old `resource-pack` value to avoid duplicate offers on older clients. When using this setting, a client without Bridge receives its offer after five seconds.
 
+## Multimedia in 4.0
+
+Standalone Paper and Leaf can disable the entire multimedia service with `multimedia.enabled: false`. Set `multimedia.audio` or `multimedia.video` to `false` to disable one medium. See [voice compatibility](VOICE_COMPATIBILITY.md) for provider modes, ports and ExpertChat setup.
+
 ## Velocity
 
 Install the Velocity build on the proxy and the Paper build on each backend. Set `proxy.enabled` and the relay secret on the backends. Configure the same secret in the Velocity plugin's `config.properties`. Keep that file and the backend secret readable by the service owner. Give every backend a unique server ID. Restart the affected processes after a coordinated update and check that switching backends retires the previous session.

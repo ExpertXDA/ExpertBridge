@@ -55,10 +55,13 @@ public final class ClientHud {
                 || mc.level == null
                 || mc.options.hideGui
                 || mc.screen != null) return;
+        if (!ClientMultimediaVideo.sharing()) ClientMultimediaVideo.VIEWS.renderOverlay(graphics);
+        if (!mc.options.keyPlayerList.isDown() && !mc.gui.getDebugOverlay().showDebugScreen())
+            BridgeVoiceLevelsScreen.renderHud(graphics);
         for (var group : groups.values()){
             boolean inWorld=group.snapshot.document().root().control() instanceof UiStyledWindow style&&style.presentation().hudVisibility()==UiWidgetPresentation.HudVisibility.IN_WORLD||group.snapshot.document().root().control() instanceof UiHudProgram p&&p.visibility()==UiWidgetPresentation.HudVisibility.IN_WORLD;
             if(!inWorld&&(mc.player.isSpectator()||mc.player.isDeadOrDying()||mc.options.keyPlayerList.isDown()||mc.gui.getDebugOverlay().showDebugScreen()))continue;
-            if(group.program!=null)group.program.render(graphics);else if(group.styled!=null)group.styled.render(graphics,mc.getWindow().getGuiScaledWidth(),mc.getWindow().getGuiScaledHeight(),-10000,-10000,System.nanoTime()/1000000);else node(graphics, group.snapshot.document().root(), 0, 0, group.icons);
+            if(group.program!=null)group.program.render(graphics);else if(group.styled!=null)group.styled.render(graphics,mc.getWindow().getGuiScaledWidth(),mc.getWindow().getGuiScaledHeight(),-10000,-10000,System.nanoTime()/1000000);else node(graphics, group.snapshot.document().root(), 0, 0, group.icons, true);
         }
     }
 
@@ -67,8 +70,10 @@ public final class ClientHud {
             UiDocument.Node node,
             int parentX,
             int parentY,
-            Map<String, net.minecraft.world.item.ItemStack> icons) {
+            Map<String, net.minecraft.world.item.ItemStack> icons,
+            boolean parentEnabled) {
         var mc = Minecraft.getInstance();
+        boolean enabled = parentEnabled && node.enabled();
         int x = parentX + (int) node.bounds().x(),
                 y = parentY + (int) node.bounds().y(),
                 w = (int) node.bounds().width(),
@@ -96,6 +101,10 @@ public final class ClientHud {
             graphics.fill(x, y, x + w, y + h, 0xff252333);
             graphics.fill(x, y, x + (int) (w * Math.clamp(progress, 0, 1)), y + h, 0xff79dfff);
         }
+        if (node.control() instanceof UiLiveVideo video) {
+            ClientMultimediaVideo.VIEWS.renderEmbedded(graphics, video, node.text(), enabled,
+                    x, y, w, h, 0xc0111825, 0xffe9e4f4);
+        }
         if (node.kind() == UiDocument.Kind.ICON) {
             var stack = icons.get(node.key());
             graphics.renderItem(stack, x, y);
@@ -108,7 +117,8 @@ public final class ClientHud {
                     child,
                     x + (node.kind() == UiDocument.Kind.ROW ? flow : 0),
                     y + (node.kind() == UiDocument.Kind.COLUMN ? flow : 0),
-                    icons);
+                    icons,
+                    enabled);
             if (node.kind() == UiDocument.Kind.ROW) flow += (int) child.bounds().width() + 4;
             else if (node.kind() == UiDocument.Kind.COLUMN)
                 flow += (int) child.bounds().height() + 4;

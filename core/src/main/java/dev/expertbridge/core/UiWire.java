@@ -232,6 +232,12 @@ public final class UiWire {
             entityPreview(out, actor.actor());
             mesh(out, actor.model());
             out.writeByte(actor.pose().ordinal());
+        } else if (node.control() instanceof UiVoiceParticipant voice) {
+            out.writeByte(42);
+            out.writeLong(voice.channel().getMostSignificantBits());
+            out.writeLong(voice.channel().getLeastSignificantBits());
+            out.writeLong(voice.player().getMostSignificantBits());
+            out.writeLong(voice.player().getLeastSignificantBits());
         } else if (node.control() instanceof UiPlayerPortrait portrait) {
             out.writeByte(19);
             out.writeLong(portrait.player().getMostSignificantBits());
@@ -254,6 +260,15 @@ public final class UiWire {
             int formats = 0;
             for (var format : input.formats()) formats |= 1 << format.ordinal();
             out.writeByte(formats);
+        } else if (node.control() instanceof UiLiveVideo video) {
+            out.writeByte(video.overlayOnClose() ? 41 : 40);
+            out.writeLong(video.channel().getMostSignificantBits());
+            out.writeLong(video.channel().getLeastSignificantBits());
+            out.writeBoolean(video.source() != null);
+            if (video.source() != null) {
+                out.writeLong(video.source().getMostSignificantBits());
+                out.writeLong(video.source().getLeastSignificantBits());
+            }
         } else if (node.control() instanceof MediaView view) {
             out.writeByte(36);
             media(out, view);
@@ -334,8 +349,9 @@ public final class UiWire {
         ActionId action = bool(in) ? new ActionId(text(in, 128)) : null;
         boolean enabled = bool(in);
         String tooltip = text(in, 1024);
+        int tag = in.readUnsignedByte();
         UiDocument.Control control =
-                switch (in.readUnsignedByte()) {
+                switch (tag) {
                     case 0 -> new UiDocument.Plain();
                     case 1 -> new UiDocument.Toggle(bool(in));
                     case 2 ->
@@ -411,6 +427,10 @@ public final class UiWire {
                     case 37 -> attachment(in);
                     case 38 -> itemGrid(in);
                     case 39 -> windowEffects(in);
+                    case 40, 41 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
+                            bool(in) ? new UUID(in.readLong(), in.readLong()) : null, tag == 41);
+                    case 42 -> new UiVoiceParticipant(new UUID(in.readLong(), in.readLong()),
+                            new UUID(in.readLong(), in.readLong()));
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();

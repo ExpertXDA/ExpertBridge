@@ -6,10 +6,13 @@ import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryFlag;
@@ -26,7 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-/** Owner-only, no-follow access for configuration files that contain reusable secrets. */
+/** Owner-only, no-follow access for files that contain reusable secrets. */
 public final class OwnerOnlyFile {
     private static final Path LINUX_THREAD_STATUS = Path.of("/proc/thread-self/status");
     private static final Set<PosixFilePermission> DIRECTORY_PERMISSIONS =
@@ -116,6 +119,8 @@ public final class OwnerOnlyFile {
             channel =
                     Files.newByteChannel(
                             path, options, creationAttributes(parent, owner, false, purpose));
+        } catch (FileAlreadyExistsException error) {
+            throw error;
         } catch (IOException | UnsupportedOperationException error) {
             throw refuse(
                     path, purpose, "filesystem cannot create an owner-only secret file", error);
@@ -135,6 +140,73 @@ public final class OwnerOnlyFile {
             }
             throw error;
         }
+    }
+
+    /** Atomically replaces a file through an owner-only temporary file in the same directory. */
+    public static void replace(Path path, String purpose, IOConsumer<OutputStream> writer)
+            throws IOException {
+        path = normalize(path);
+        purpose = Objects.requireNonNull(purpose, "purpose");
+        Objects.requireNonNull(writer, "writer");
+        Path parent = path.getParent();
+        if (parent == null) throw refuse(path, purpose, "secret file has no parent directory");
+        ServiceAccount owner = currentUser(path, purpose);
+
+        Path temporary;
+        try {
+            temporary =
+                    Files.createTempFile(
+                            parent,
+                            ".expertbridge-",
+                            ".tmp",
+                            creationAttributes(parent, owner, false, purpose));
+        } catch (IOException | UnsupportedOperationException error) {
+            throw refuse(
+                    path,
+                    purpose,
+                    "filesystem cannot create an owner-only replacement file",
+                    error);
+        }
+
+        boolean replaced = false;
+        try {
+            secure(temporary, owner, false, purpose);
+            Set<OpenOption> options =
+                    Set.of(
+                            StandardOpenOption.WRITE,
+                            StandardOpenOption.TRUNCATE_EXISTING,
+                            LinkOption.NOFOLLOW_LINKS);
+            try (var channel = Files.newByteChannel(temporary, options)) {
+                writer.accept(Channels.newOutputStream(channel));
+            }
+            secure(temporary, owner, false, purpose);
+            try {
+                Files.move(
+                        temporary,
+                        path,
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException error) {
+                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+            replaced = true;
+            secure(path, owner, false, purpose);
+        } catch (IOException | RuntimeException error) {
+            if (replaced) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException cleanup) {
+                    error.addSuppressed(cleanup);
+                }
+            }
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException cleanup) {
+                error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+        Files.deleteIfExists(temporary);
     }
 
     /** Tightens and verifies an existing owner-owned regular file. */

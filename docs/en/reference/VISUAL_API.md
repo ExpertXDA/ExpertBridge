@@ -200,36 +200,10 @@ LastThread supplies separate bare-body and chestplate collar fits. Custom armour
 with different dimensions require matching consumer geometry or a corresponding fit.
 
 
-## v2: замещение удерживаемого предмета
+## v2 held-item replacement
 
-`Visuals.version(viewer)` возвращает согласованную0/1/2. Новый клиент объявляет2 и1,
-поэтому старый сервер продолжает v1. Новый сервер выбирает максимальную доступную
-версию и не понижает2 после дополнительного объявления1. Обычные Define/Put/Animate/
-Remove/Clear/Nodes/Heartbeat сохраняют прежний wire-v1. Только новый `Mask` использует
-wire-v2 и отправляется после явной v2 capability. Клиент принимает1/2, неизвестный op
-запрашивает authoritative resync. Proxy сохраняет прежний11-byte STATE; опциональная
-версия visuals передаётся через VERSION/Wire.VisualFeatures. Старый backend игнорирует
-этот пакет и остаётся на v1; новый проверяет epoch/ACTIVE/authenticated token.
+The client advertises both v1 and v2 to older servers. The server keeps the highest negotiated version. Define, Put, Animate, Remove, Clear, Nodes and Heartbeat retain their v1 encoding. Mask requires explicit v2 capability. Unknown operations request an authoritative resync. Proxy STATE keeps its 11-byte format, with the optional feature version carried in VERSION/Wire.VisualFeatures. Older backends stay on v1.
 
-`heldMask(viewer,new HeldMask(instance,item,tagKey,tagByte,firstPersonOffset))` привязывает
-замещение к существующей instance, напрямую прикреплённой к ENTITY. `item` — точный
-Minecraft item ID; `tagKey` — PDC BYTE в CustomData.PublicBukkitValues, namespace обязан
-совпадать с владельцем asset. Это точное совпадение, не wildcard. Значения вне byte,
-плохие resource ID и камера выше допустимого нижнего сектора отвергаются.
-Первое лицо использует переданный camera-local offset с ориентацией по yaw; третье
-лицо — обычный Attachment/NativeBones. Геометрия/модели остаются обычными Part/Model.
-Потребитель сам задаёт размер, наклон, material IDs и локальную Animation.
+`heldMask(viewer, new HeldMask(instance, item, tagKey, tagByte, firstPersonOffset))` selects an existing instance attached directly to an entity. It matches the exact Minecraft item ID and a PDC BYTE in CustomData.PublicBukkitValues. The tag namespace must match the asset owner. The first-person offset is camera-local and limited to the lower view. Third person uses the usual attachment and bone transforms.
 
-Native held item скрывается только если замещающая модель реально отрисована в этом
-кадре, исходная сущность загружена и реальный стек совпадает с selector. При смене
-слота/материала/PDC, отсутствующей модели/цели/instance, resync gap, TTL5s, disconnect,
-отзыве согласия или снятии instance маска освобождается. Generation/asset/attachment
-замены также освобождают прежнюю маску; новая маска задаётся явно. Нативные ItemStack,
-инвентарь, количество, PDC, pose сущности, физика и пакеты игрового действия не меняются.
-Клиентские ItemDisplay — только визуал; серверных Entity/блоков этот backend не создаёт.
-На v1 и vanilla потребитель оставляет обычный предмет, не скрывает его заранее.
-
-Пример потребителя в Magic — закрытый составной том. Это обычные SDK Part/Model,
-не hardcode клиента, не Enchanting Book GUI и не мировые TemporaryBlockService blocks.
-Функциональные/визуальные результаты и их реальные ограничения — per-hash evidence;
-полный исходный Bridge item/container/resources/HUD acceptance этим не закрывается.
+The native held model is hidden only when the replacement renders in the current frame, the entity is loaded and the actual stack matches. Slot, item or PDC changes, missing geometry, loss of tracking, resync and expiry deactivate the mask. Replacing the generation, asset or attachment requires a new mask. The real stack, inventory, pose, physics and gameplay packets remain under the ordinary game path. Viewers below v2 retain the vanilla held model.

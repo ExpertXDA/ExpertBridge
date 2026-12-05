@@ -7,6 +7,40 @@ import java.util.function.*;
 
 /** Confined to the owning platform thread. Transport UUID comes from authenticated connection, never a packet. */
 public final class BridgeServer implements ExpertBridgeApi {
+    private MultimediaRouter multimedia;
+    private BiConsumer<UUID, MultimediaControl.Preference> mediaPreference;
+    private Consumer<UUID> mediaRetire;
+
+    public void configureMultimedia(MultimediaRouter router, BiConsumer<UUID, MultimediaControl.Preference> preference, Consumer<UUID> retire) {
+        thread();
+        if (multimedia != null || !sessions.isEmpty()) throw new IllegalStateException("Configure multimedia before connections");
+        multimedia = Objects.requireNonNull(router);
+        mediaPreference = Objects.requireNonNull(preference);
+        mediaRetire = Objects.requireNonNull(retire);
+    }
+
+    @Override public boolean hasMultimedia() { return multimedia != null; }
+    @Override public Multimedia multimedia() {
+        if (multimedia == null) throw new UnsupportedOperationException("Multimedia unavailable");
+        return multimedia;
+    }
+
+    public boolean sendMultimedia(UUID player, MultimediaControl.Message message, Runnable failed) {
+        thread();
+        var session = sessions.get(player);
+        if (multimedia == null || session == null || session.state != ClientState.ACTIVE
+                || session.epoch != message.epoch() || !ModVersion.supportsMultimedia(session.version)) return false;
+        byte[] payload = MultimediaControl.encode(message);
+        if (completionDispatch != null)
+            return completionDispatch.submitCritical(player, payload, ignored -> {}, reason -> failed.run());
+        try {
+            return trySendProtectedVisual(player, payload);
+        } catch (IllegalStateException failure) {
+            failed.run();
+            return false;
+        }
+    }
+
     public enum OutboundRuntimeMode { LEGACY, ASYNC_PREPARATION_ONLY, ASYNC_PREPARATION_AND_PROTECTED_DISPATCH }
     /** Owner-only snapshot of configured implementation, not configuration text or throughput readiness. */
     public OutboundRuntimeMode outboundRuntimeMode(){
@@ -378,7 +412,7 @@ public final class BridgeServer implements ExpertBridgeApi {
         visualService.vanillaPackPlan((viewer, plan) -> {
             var session = sessions.get(viewer);
             if (session == null || session.state != ClientState.ACTIVE || session.visualCrypto == null
-                    || session.version == null || !session.version.startsWith("3.")) return false;
+                    || !ModVersion.supportsCatalog(session.version)) return false;
             transport.send(viewer, Wire.encode(plan));
             return true;
         });
@@ -448,6 +482,7 @@ public final class BridgeServer implements ExpertBridgeApi {
     /** Every service is attempted. Only a real teardown/new epoch may forget pending identities. */
     private void teardownServices(UUID player, long epoch, Uis.CloseReason reason, boolean epochReset,
             ExactRetirements.Failures failures) {
+        if (mediaRetire != null) failures.run(() -> mediaRetire.accept(player));
         if (reason == null) failures.run(() -> uiService.disconnect(player));
         else failures.run(() -> uiService.disable(player, reason));
         failures.run(() -> visualService.disconnect(player));
@@ -647,6 +682,7 @@ public final class BridgeServer implements ExpertBridgeApi {
                 try {
                     var crypto = new VisualSessionCrypto();
                     if (s.visualCrypto != null) {
+                        if (mediaRetire != null) mediaRetire.accept(player);
                         visualService.disconnect(player);
                         worldService.disconnect(player);
                         if (physicsService != null) physicsService.disconnect(player);
@@ -654,7 +690,7 @@ public final class BridgeServer implements ExpertBridgeApi {
                     crypto.establish(offer.publicKey(), s.epoch);
                     s.visualCrypto = crypto;
                     transport.send(player, Wire.encode(new Wire.VisualCryptoAccept(s.epoch, crypto.publicKey())));
-                    if (s.version != null && s.version.startsWith("3.")) {
+                    if (ModVersion.supportsCatalog(s.version)) {
                         sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.INITIAL_OPEN);
                         try {
                             initialEnrollmentOpened.accept(player);
@@ -687,6 +723,14 @@ public final class BridgeServer implements ExpertBridgeApi {
                             var report = (Wire.ResourceCatalog) Wire.decode(clear);
                             if (report.status() != 0 && report.epoch() == s.epoch) visualService.catalogReady(player, report);
                         } catch (IllegalArgumentException invalid) { }
+                    } else if (clear.length > 0 && (clear[0] & 0xff) == MultimediaControl.TYPE) {
+                        if (mediaPreference != null && ModVersion.supportsMultimedia(s.version) && visualService.version(player) >= 13) {
+                            MultimediaControl.Message message = null;
+                            try { message = MultimediaControl.decode(clear); }
+                            catch (IllegalArgumentException invalid) { }
+                            if (message instanceof MultimediaControl.Preference preference && preference.epoch() == s.epoch)
+                                mediaPreference.accept(player, preference);
+                        }
                     } else if (clear.length == 0 || (clear[0] & 0xff) != 47) {
                         var hashes = MeshCacheWire.decode(clear);
                         visualService.cachedHashes(player, s.epoch, hashes);
@@ -695,6 +739,7 @@ public final class BridgeServer implements ExpertBridgeApi {
                 }
                 catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
                     s.visualCrypto = null;
+                    if (mediaRetire != null) mediaRetire.accept(player);
                     visualService.disconnect(player);
                     if (physicsService != null) physicsService.disconnect(player);
                 }
@@ -710,8 +755,10 @@ public final class BridgeServer implements ExpertBridgeApi {
                 sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.CAPABILITY);
                 // Session subscribers can offer preloaded bundles synchronously during negotiation.
                 negotiateVisuals(player, s, features);
-                if (initial && s.version != null && s.version.startsWith("3."))
+                if (initial && ModVersion.supportsCatalog(s.version))
                     sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.INITIAL_SEALED);
+                if (initial && mediaPreference != null && ModVersion.supportsMultimedia(s.version))
+                    sendMultimedia(player, new MultimediaControl.Hello(s.epoch), () -> {});
                 if (physicsService != null) transport.send(player, Wire.encode(new Wire.PhysicsData(
                         PhysicsWire.encode(new PhysicsWire.Features(s.epoch, PhysicsAbi.VERSION)))));
             }
@@ -775,6 +822,7 @@ public final class BridgeServer implements ExpertBridgeApi {
             // A sealed frame may have consumed a sequence or reached the client. Never retry this crypto lane.
             if(sessions.get(player)==s){
                 s.visualCrypto=null;
+                if(mediaRetire!=null)mediaRetire.accept(player);
                 try{visualService.disconnect(player);}catch(RuntimeException cleanup){failure.addSuppressed(cleanup);}
                 try{worldService.disconnect(player);}catch(RuntimeException cleanup){failure.addSuppressed(cleanup);}
             }
@@ -799,7 +847,9 @@ public final class BridgeServer implements ExpertBridgeApi {
             return;
         }
 
-        session.contexts = compatible(session.version, "1.1.0");
+        // The 2.x and later release lines kept the input features introduced in 1.1.
+        session.contexts = compatible(session.version, "1.1.0")
+                || compatible(session.version, "2.0.0");
         session.wheel = wheelVersion(session.version);
         session.state = ClientState.CONSENT_PENDING;
         transport.send(
@@ -912,7 +962,8 @@ public final class BridgeServer implements ExpertBridgeApi {
     }
 
     static boolean wheelVersion(String version) {
-        if (version.equals("1.1.0") || compatible(version, "1.1.1")) return true;
+        if (version.equals("1.1.0") || compatible(version, "1.1.1")
+                || compatible(version, "2.0.0")) return true;
         var matcher =
                 java.util.regex.Pattern.compile("1\\.1\\.0-dev\\.([0-9]+)(?:\\+.*)?")
                         .matcher(version);
@@ -937,7 +988,9 @@ public final class BridgeServer implements ExpertBridgeApi {
             if (a.length != 3 || b.length != 3)
                 return false;
             int major = Integer.parseInt(a[0]), minimumMajor = Integer.parseInt(b[0]);
-            if (major != minimumMajor && !(major == 3 && minimumMajor == 2)) return false;
+            if (major != minimumMajor
+                    && !(major == 3 && minimumMajor == 2)
+                    && !(major == 4 && (minimumMajor == 2 || minimumMajor == 3))) return false;
             for (int i = 0; i < 3; i++) {
                 int d = Integer.compare(Integer.parseInt(a[i]), Integer.parseInt(b[i]));
                 if (d != 0) return d > 0;

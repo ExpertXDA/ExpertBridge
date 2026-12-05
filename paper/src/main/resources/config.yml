@@ -12,7 +12,7 @@ client:
   notify-updates: true
   missing-client-policy: WARN_AND_FALLBACK
   warning-once-per-network-session: true
-  download-repository: 'ExpertXDA/ExpertBridge-3'
+  download-repository: 'ExpertXDA/ExpertBridge'
   download-links:
     fabric: ''
     forge: ''
@@ -50,3 +50,20 @@ proxy:
 transport:
   async-preparation: true
   async-protected-dispatch: true
+multimedia:
+  enabled: true
+  audio: true
+  video: true
+  idle-seconds: 20
+  # AUTO prefers the official plugin when installed and otherwise uses native compatibility.
+  simple-voice-chat: AUTO
+  plasmo-voice: AUTO
+  native:
+    bind-address: "0.0.0.0"
+    audio-port: 25566
+    video-port: 25567
+    svc-port: 24454
+    plasmo-port: 24455
+    # Use a public port override only when the game host forwards a different media port.
+    audio-public-port: 0
+    video-public-port: 0

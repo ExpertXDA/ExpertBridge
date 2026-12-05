@@ -8,4 +8,8 @@ ExpertBridge распространяется на [условиях испол�
 
 Клиенты Fabric, NeoForge и Forge включают декодер WebP из TwelveMonkeys ImageIO 3.15.3 и необходимые библиотеки под BSD 3-Clause License. См. [текст лицензии](../licenses/TwelveMonkeys-LICENSE.txt) и [исходный код этой версии](https://github.com/haraldk/TwelveMonkeys/tree/twelvemonkeys-3.15.3).
 
+В Paper JAR 4.0 входят Bouncy Castle 1.86 для сертификатов медиа и Concentus 1.0.1 для Opus. Тексты их лицензий MIT и BSD находятся в `META-INF/licenses/BouncyCastle-LICENSE.md` и `META-INF/licenses/Concentus-LICENSE.txt` внутри JAR.
+
+В клиенты Fabric, NeoForge и Forge 4.0 входят [webrtc-java 1.0.2 и нативные библиотеки WebRTC](https://github.com/devopvoid/webrtc-java) для обработки микрофона. Лицензии Apache 2.0 и WebRTC BSD, а также уведомления сторонних авторов лежат в `META-INF/licenses/webrtc-java/` внутри каждого JAR.
+
 На Minecraft и API платформ распространяются условия их проектов. Spigot и Velocity API скачиваются при сборке как compile-only зависимости с проверкой хэшей. В архивы исходников и бинарников эти файлы не входят.

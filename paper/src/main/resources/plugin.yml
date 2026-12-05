@@ -3,10 +3,11 @@ version: ${bridgeVersion}
 main: dev.expertbridge.paper.BridgePlugin
 api-version: '1.21.11'
 author: ExpertX_DA
+softdepend: [voicechat, PlasmoVoice]
 commands:
   expertbridge:
     description: ExpertBridge status and download links
-    usage: /expertbridge <status|download|animation|resources|physics|update>
+    usage: /expertbridge <status|download|animation|resources|physics|multimedia|voice-share|update>
 
 
 permissions:

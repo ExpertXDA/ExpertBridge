@@ -15,6 +15,7 @@ import java.util.*;
 public final class VisualExamplesPlugin extends JavaPlugin implements CommandExecutor, Listener {
     private Visuals visuals;
     private SpringExample springs;
+    private MultimediaExample multimedia;
     private final Map<UUID, Set<UUID>> instances = new HashMap<>();
 
     @Override
@@ -26,6 +27,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
         Objects.requireNonNull(getCommand("bridgevisual")).setExecutor(this);
         Bukkit.getPluginManager().registerEvents(this, this);
         if (bridge.hasPhysics()) springs = new SpringExample(this, bridge);
+        if (bridge.hasMultimedia()) multimedia = new MultimediaExample(this, bridge);
     }
 
     @Override
@@ -90,6 +92,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
     @Override
     public void onDisable() {
         if (springs != null) springs.close();
+        if (multimedia != null) multimedia.close();
         if (visuals == null) return;
         for (UUID viewer : List.copyOf(instances.keySet())) clear(viewer);
         visuals.unregister(MobAttachmentExample.ASSET);

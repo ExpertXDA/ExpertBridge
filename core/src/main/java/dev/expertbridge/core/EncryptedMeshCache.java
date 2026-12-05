@@ -14,25 +14,56 @@ import javax.crypto.spec.SecretKeySpec;
 /** Local encrypted content-addressed cache. The client owner can access its key. */
 public final class EncryptedMeshCache {
     private static final int MAGIC = 0x45424d31, IV_BYTES = 12, KEY_BYTES = 32;
+    private static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_STORED_BYTES = MAX_ENTRY_BYTES + 64;
     private static final long MAX_DISK_BYTES = 64L * 1024 * 1024;
     private static final int MAX_DISK_ENTRIES = 900, MAX_SCOPES = 64;
+    private static final String STORAGE_PURPOSE = "encrypted resource cache";
     private final Path directory;
     private final SecretKeySpec key;
     private final SecureRandom random = new SecureRandom();
 
     public EncryptedMeshCache(Path directory, Path keyFile) throws IOException {
-        this.directory = directory;
-        Files.createDirectories(directory);
-        Files.createDirectories(keyFile.getParent());
-        byte[] material;
+        keyFile = Objects.requireNonNull(keyFile).toAbsolutePath().normalize();
+        Path keyDirectory = keyFile.getParent();
+        if (keyDirectory == null) throw new IOException("Cache key has no parent directory");
+        OwnerOnlyFile.prepareDirectory(keyDirectory, STORAGE_PURPOSE);
+        this.directory = OwnerOnlyFile.prepareDirectory(directory, STORAGE_PURPOSE);
+        byte[] material = new byte[KEY_BYTES];
         try {
-            material = new byte[KEY_BYTES]; random.nextBytes(material);
-            Files.write(keyFile, material, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-        } catch (FileAlreadyExistsException existing) { material = Files.readAllBytes(keyFile); }
-        if (material.length != KEY_BYTES) throw new IOException("Invalid cache key");
-        key = new SecretKeySpec(material, "AES");
-        Arrays.fill(material, (byte) 0);
+            if (Files.exists(keyFile, LinkOption.NOFOLLOW_LINKS)) readKey(keyFile, material);
+            else {
+                random.nextBytes(material);
+                try {
+                    byte[] generated = material;
+                    OwnerOnlyFile.create(
+                            keyFile, STORAGE_PURPOSE, output -> output.write(generated));
+                } catch (FileAlreadyExistsException existing) {
+                    Arrays.fill(material, (byte) 0);
+                    readKey(keyFile, material);
+                }
+            }
+            key = new SecretKeySpec(material, "AES");
+        } finally {
+            Arrays.fill(material, (byte) 0);
+        }
+        secureExistingArtifacts();
         trim();
+    }
+
+    private static void readKey(Path keyFile, byte[] material) throws IOException {
+        OwnerOnlyFile.read(
+                keyFile,
+                STORAGE_PURPOSE,
+                input -> {
+                    byte[] stored = input.readNBytes(KEY_BYTES + 1);
+                    try {
+                        if (stored.length != KEY_BYTES) throw new IOException("Invalid cache key");
+                        System.arraycopy(stored, 0, material, 0, KEY_BYTES);
+                    } finally {
+                        Arrays.fill(stored, (byte) 0);
+                    }
+                });
     }
 
     public synchronized void put(VisualMesh.Asset mesh) throws IOException {
@@ -45,7 +76,7 @@ public final class EncryptedMeshCache {
 
     public synchronized Set<String> putBytesTracked(byte[] plain) throws IOException {
         Objects.requireNonNull(plain);
-        if (plain.length < 1 || plain.length > 8 * 1024 * 1024) throw new IOException("Cache entry size");
+        if (plain.length < 1 || plain.length > MAX_ENTRY_BYTES) throw new IOException("Cache entry size");
         String hash = VisualMeshAssembly.sha256(plain);
         Path target = directory.resolve(hash + ".ebmc");
         if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && getBytes(hash).isPresent()) return trim();
@@ -57,12 +88,8 @@ public final class EncryptedMeshCache {
             byte[] encrypted = cipher.doFinal(plain);
             var buffer = java.nio.ByteBuffer.allocate(4 + IV_BYTES + encrypted.length);
             buffer.putInt(MAGIC).put(iv).put(encrypted);
-            Path temp = Files.createTempFile(directory, "mesh-", ".tmp");
-            try {
-                Files.write(temp, buffer.array(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
-                try { Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-                catch (AtomicMoveNotSupportedException ex) { Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING); }
-            } finally { Files.deleteIfExists(temp); }
+            OwnerOnlyFile.replace(
+                    target, STORAGE_PURPOSE, output -> output.write(buffer.array()));
             return trim();
         } catch (GeneralSecurityException ex) { throw new IOException("Cannot encrypt mesh cache", ex); }
     }
@@ -78,46 +105,60 @@ public final class EncryptedMeshCache {
         String hash = VisualMeshAssembly.sha256(plain);
         if (evicted.contains(hash)) return evicted;
         if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) trimScopes(scoped);
-        Files.createDirectories(scoped);
+        OwnerOnlyFile.prepareDirectory(scoped.getParent(), STORAGE_PURPOSE);
+        OwnerOnlyFile.prepareDirectory(scoped, STORAGE_PURPOSE);
+        Path reference = scoped.resolve(hash + ".ref");
         try {
-            Files.write(scoped.resolve(hash + ".ref"), new byte[0],
-                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-        } catch (FileAlreadyExistsException ignored) { }
+            OwnerOnlyFile.create(reference, STORAGE_PURPOSE, output -> {});
+        } catch (FileAlreadyExistsException existing) {
+            OwnerOnlyFile.secure(reference, STORAGE_PURPOSE);
+        }
         return evicted;
     }
 
     private Set<String> trim() throws IOException {
-        try (var files = Files.list(directory)) {
-            var owned = files.filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}\\.ebmc"))
-                    .filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
-                    .sorted(Comparator.comparingLong(EncryptedMeshCache::modified)).toList();
-            long total = 0;
-            int count = owned.size();
-            for (Path file : owned) total += Files.size(file);
-            var evicted = new LinkedHashSet<String>();
-            for (Path file : owned) {
-                if (total <= MAX_DISK_BYTES && count <= MAX_DISK_ENTRIES) break;
-                long size = Files.size(file);
-                if (Files.deleteIfExists(file)) {
-                    total -= size;
-                    count--;
-                    evicted.add(file.getFileName().toString().substring(0, 64));
-                }
+        var owned = cacheFiles().stream()
+                .sorted(Comparator.comparingLong(EncryptedMeshCache::modified)).toList();
+        long total = 0;
+        int count = owned.size();
+        for (Path file : owned) total += Files.size(file);
+        var evicted = new LinkedHashSet<String>();
+        for (Path file : owned) {
+            if (total <= MAX_DISK_BYTES && count <= MAX_DISK_ENTRIES) break;
+            long size = Files.size(file);
+            if (Files.deleteIfExists(file)) {
+                total -= size;
+                count--;
+                evicted.add(file.getFileName().toString().substring(0, 64));
             }
-            if (!evicted.isEmpty())
-                for (Path scope : scopes()) for (String hash : evicted)
-                    Files.deleteIfExists(scope.resolve(hash + ".ref"));
-            return Set.copyOf(evicted);
         }
+        if (!evicted.isEmpty())
+            for (Path scope : scopes()) for (String hash : evicted)
+                deleteReference(scope.resolve(hash + ".ref"));
+        return Set.copyOf(evicted);
+    }
+
+    private List<Path> cacheFiles() throws IOException {
+        List<Path> entries;
+        try (var files = Files.list(directory)) {
+            entries = files.filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}\\.ebmc"))
+                    .toList();
+        }
+        for (Path entry : entries) OwnerOnlyFile.secure(entry, STORAGE_PURPOSE);
+        return entries;
     }
 
     private List<Path> scopes() throws IOException {
         Path root = directory.resolve("scopes");
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        OwnerOnlyFile.prepareDirectory(root, STORAGE_PURPOSE);
+        List<Path> scopes;
         try (var files = Files.list(root)) {
-            return files.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
-                    .filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}")).toList();
+            scopes = files.filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}"))
+                    .toList();
         }
+        for (Path scope : scopes) OwnerOnlyFile.prepareDirectory(scope, STORAGE_PURPOSE);
+        return scopes;
     }
 
     private void trimScopes(Path keep) throws IOException {
@@ -139,25 +180,20 @@ public final class EncryptedMeshCache {
     }
 
     public synchronized List<String> hashes() throws IOException {
-        try (var files = Files.list(directory)) {
-            return files.map(p -> p.getFileName().toString())
-                    .filter(n -> n.matches("[0-9a-f]{64}\\.ebmc"))
-                    .map(n -> n.substring(0, 64)).sorted().toList();
-        }
+        return cacheFiles().stream().map(p -> p.getFileName().toString())
+                .map(n -> n.substring(0, 64)).sorted().toList();
     }
 
     /** Returns only content explicitly cached for this origin-plus-network trust scope. */
     public synchronized List<String> hashes(String scope) throws IOException {
         Path scoped = scopeDirectory(scope);
-        if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) return List.of();
-        try (var files = Files.list(scoped)) {
-            return files.filter(Files::isRegularFile)
-                    .map(p -> p.getFileName().toString())
-                    .filter(n -> n.matches("[0-9a-f]{64}\\.ref"))
-                    .map(n -> n.substring(0, 64))
-                    .filter(hash -> Files.isRegularFile(directory.resolve(hash + ".ebmc")))
-                    .sorted().toList();
-        }
+        if (!Files.exists(scoped, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        OwnerOnlyFile.prepareDirectory(scoped, STORAGE_PURPOSE);
+        return referenceFiles(scoped).stream().map(p -> p.getFileName().toString())
+                .map(n -> n.substring(0, 64))
+                .filter(hash -> Files.isRegularFile(
+                        directory.resolve(hash + ".ebmc"), LinkOption.NOFOLLOW_LINKS))
+                .sorted().toList();
     }
 
     public synchronized void clearScope(String scope) throws IOException {
@@ -165,14 +201,27 @@ public final class EncryptedMeshCache {
     }
 
     private void clearScopeDirectory(Path scoped) throws IOException {
-        if (!Files.isDirectory(scoped, LinkOption.NOFOLLOW_LINKS)) return;
-        try (var files = Files.list(scoped)) {
-            for (Path file : files.filter(Files::isRegularFile).toList())
-                if (file.getFileName().toString().matches("[0-9a-f]{64}\\.ref"))
-                    Files.deleteIfExists(file);
-        }
+        if (!Files.exists(scoped, LinkOption.NOFOLLOW_LINKS)) return;
+        OwnerOnlyFile.prepareDirectory(scoped, STORAGE_PURPOSE);
+        for (Path file : referenceFiles(scoped)) Files.deleteIfExists(file);
         try { Files.deleteIfExists(scoped); }
         catch (DirectoryNotEmptyException ignored) { }
+    }
+
+    private List<Path> referenceFiles(Path scoped) throws IOException {
+        List<Path> references;
+        try (var files = Files.list(scoped)) {
+            references = files.filter(p -> p.getFileName().toString().matches("[0-9a-f]{64}\\.ref"))
+                    .toList();
+        }
+        for (Path reference : references) OwnerOnlyFile.secure(reference, STORAGE_PURPOSE);
+        return references;
+    }
+
+    private static void deleteReference(Path reference) throws IOException {
+        if (!Files.exists(reference, LinkOption.NOFOLLOW_LINKS)) return;
+        OwnerOnlyFile.secure(reference, STORAGE_PURPOSE);
+        Files.deleteIfExists(reference);
     }
 
     private Path scopeDirectory(String scope) throws IOException {
@@ -189,11 +238,16 @@ public final class EncryptedMeshCache {
     public synchronized Optional<byte[]> getBytes(String hash) throws IOException {
         if (hash == null || !hash.matches("[0-9a-f]{64}")) return Optional.empty();
         Path file = directory.resolve(hash + ".ebmc");
-        if (!Files.isRegularFile(file)) return Optional.empty();
-        long size = Files.size(file);
-        if (size < 4 + IV_BYTES + 16 || size > 8 * 1024 * 1024 + 64) return Optional.empty();
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+        byte[][] stored = new byte[1][];
+        OwnerOnlyFile.read(
+                file,
+                STORAGE_PURPOSE,
+                input -> stored[0] = input.readNBytes(MAX_STORED_BYTES + 1));
+        if (stored[0].length < 4 + IV_BYTES + 16 || stored[0].length > MAX_STORED_BYTES)
+            return Optional.empty();
         try {
-            var buffer = java.nio.ByteBuffer.wrap(Files.readAllBytes(file));
+            var buffer = java.nio.ByteBuffer.wrap(stored[0]);
             if (buffer.getInt() != MAGIC) return Optional.empty();
             byte[] iv = new byte[IV_BYTES]; buffer.get(iv);
             byte[] encrypted = new byte[buffer.remaining()]; buffer.get(encrypted);
@@ -204,5 +258,19 @@ public final class EncryptedMeshCache {
             if (!hash.equals(VisualMeshAssembly.sha256(plain))) return Optional.empty();
             return Optional.of(plain);
         } catch (GeneralSecurityException | IllegalArgumentException ex) { return Optional.empty(); }
+    }
+
+    private void secureExistingArtifacts() throws IOException {
+        cacheFiles();
+        List<Path> temporary;
+        try (var files = Files.list(directory)) {
+            temporary = files.filter(p -> {
+                String name = p.getFileName().toString();
+                return (name.startsWith("mesh-") || name.startsWith(".expertbridge-"))
+                        && name.endsWith(".tmp");
+            }).toList();
+        }
+        for (Path file : temporary) OwnerOnlyFile.secure(file, STORAGE_PURPOSE);
+        for (Path scope : scopes()) referenceFiles(scope);
     }
 }

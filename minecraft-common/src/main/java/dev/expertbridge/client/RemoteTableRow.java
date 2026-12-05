@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
@@ -8,6 +9,9 @@ import net.minecraft.network.chat.Component;
 public final class RemoteTableRow extends Button {
     private boolean selected;
     private Component description;
+    private UiPresentation.Theme flat;
+
+    public void flat(UiPresentation.Theme theme) { flat = theme; }
 
     public RemoteTableRow(
             int x,
@@ -37,11 +41,17 @@ public final class RemoteTableRow extends Button {
 
     @Override
     protected void renderContents(GuiGraphics g, int mx, int my, float dt) {
+        int x = getX(), y = getY();
+        if (flat != null) {
+            if (selected) g.fill(x, y + 2, x + 2, y + height - 2, flat.interactive());
+            else if (isHoveredOrFocused()) g.fill(x, y + 2, x + 1, y + height - 2, flat.muted());
+            if (isFocused()) g.fill(x + 4, y + height - 1, x + width - 2, y + height, flat.interactive());
+            return;
+        }
         int color =
                 !active
                         ? 0xff34333f
                         : selected ? 0xff79dfff : isHoveredOrFocused() ? 0xffd1b8ff : 0xff48465c;
-        int x = getX(), y = getY();
         g.fill(x, y, x + width, y + 1, color);
         g.fill(x, y + height - 1, x + width, y + height, color);
         g.fill(x, y, x + 1, y + height, color);

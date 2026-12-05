@@ -210,12 +210,15 @@ final class PaperBridgeCommands implements CommandExecutor {
         if (args.length == 1) {
             var prefix = args[0].toLowerCase(Locale.ROOT);
             var choices = sender.hasPermission("expertbridge.admin.status")
-                    ? List.of("status", "download", "animation", "resources", "physics")
+                    ? List.of("status", "download", "animation", "resources", "physics", "multimedia")
                     : List.of("status", "download");
             var result = new java.util.ArrayList<>(choices.stream().filter(v -> v.startsWith(prefix)).toList());
+            if (sender instanceof Player && "voice-share".startsWith(prefix)) result.add("voice-share");
             if (sender.hasPermission(PaperBridgeUpdates.PERMISSION) && "update".startsWith(prefix)) result.add("update");
             return result;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("voice-share") && sender instanceof Player)
+            return List.of("allow", "off").stream().filter(v -> v.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
         if (args.length == 2 && args[0].equalsIgnoreCase("update") && sender.hasPermission(PaperBridgeUpdates.PERMISSION))
             return List.of("check", "install").stream().filter(v -> v.startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
         if (args.length == 2 && args[0].equalsIgnoreCase("download") && "all".startsWith(args[1].toLowerCase(Locale.ROOT)))

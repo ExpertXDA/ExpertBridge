@@ -28,6 +28,11 @@ class PaperClientDownloadsTest {
         assertEquals("/expertbridge download all", row.getExtra().getLast().getClickEvent().getValue());
     }
 
+    @Test void oldConfiguredRepositoryUsesTheRenamedReleaseRepository() {
+        assertEquals("https://github.com/ExpertXDA/ExpertBridge/releases/download/v4.0.0/expertbridge-4.0.0-forge.jar",
+                PaperClientMessages.resolveDownload("ExpertXDA/ExpertBridge-3", "4.0.0", Loader.FORGE, "").toString());
+    }
+
     @Test void unknownOrUnsupportedLoaderGetsTheAvailableChoices() {
         var links = links();
         assertNull(Loader.forBrand("vanilla"));
