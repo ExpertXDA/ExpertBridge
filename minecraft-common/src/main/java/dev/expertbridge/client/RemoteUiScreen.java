@@ -4,6 +4,7 @@ import dev.expertbridge.api.*;
 import dev.expertbridge.client.RemoteUiFocus.FocusState;
 import dev.expertbridge.core.*;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
@@ -1187,7 +1188,8 @@ public final class RemoteUiScreen extends Screen {
                             value -> value.isEmpty() || value.matches("[-+]?[0-9]*\\.?[0-9]*"));
                 if (node.kind() == UiDocument.Kind.SEARCH) {
                     String hint = node.tooltip().isBlank() ? node.text() : node.tooltip();
-                    field.setHint(Component.literal(font.plainSubstrByWidth(hint, Math.max(0, w - 8))));
+                    field.setHint(Component.literal(font.plainSubstrByWidth(hint, Math.max(0, w - 8)))
+                            .withStyle(ChatFormatting.GRAY));
                 }
                 field.setTooltip(
                         node.tooltip().isBlank()
