@@ -1625,8 +1625,9 @@ public final class RemoteUiScreen extends Screen {
             var widget = controls.get(key);
             if (clips.get(key).contains(event.x(), event.y())
                     && widget.isMouseOver(event.x(), event.y())) {
+                var node = nodes.get(key);
                 if (widget.mouseClicked(event, twice)) {
-                    if (!nodes.get(key).tooltip().startsWith("bridge.draft.insert/1:")) setFocused(widget);
+                    if (node == null || !node.tooltip().startsWith("bridge.draft.insert/1:")) setFocused(widget);
                     setDragging(event.button() == 0);
                 }
                 return true;
