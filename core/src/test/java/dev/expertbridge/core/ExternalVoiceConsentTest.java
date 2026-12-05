@@ -64,6 +64,38 @@ class ExternalVoiceConsentTest {
         }
     }
 
+    @Test void delegatedSpeechRequiresRoomAndObserverConsent() {
+        var player = UUID.randomUUID();
+        try (var router = new MultimediaRouter(unused -> {}, failure -> fail(failure))) {
+            var room = router.owner("Rooms").open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+            var observer = router.owner("Recognizer");
+            var external = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+            var received = new ArrayList<Publication>();
+            try (var subscription = observer.observeSpeech(received::add)) {
+                room.access(player, Access.BOTH);
+                router.connect(player, Medium.AUDIO, external);
+                assertTrue(router.allowExternalVoice(player, room.id()));
+                long token = router.externalVoiceToken(player, external, room.id());
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(1), token));
+                assertTrue(received.isEmpty());
+                room.speechDelegates(Set.of("Recognizer"));
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(2), token));
+                observer.speechConsent(player, true);
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(3), 0));
+                assertTrue(received.isEmpty());
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(4), token));
+                assertEquals(1, received.size());
+                assertEquals(player, received.getFirst().player());
+                observer.speechConsent(player, false);
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(5), token));
+                observer.speechConsent(player, true);
+                room.speechDelegates(Set.of());
+                assertTrue(router.publishExternalVoice(player, external, room.id(), frame(6), token));
+                assertEquals(1, received.size());
+            }
+        }
+    }
+
     @Test void excludingAPlayerDropsQueuedVoiceOnlyForThatListenerAndChannel() {
         var speaker = UUID.randomUUID();
         var listener = UUID.randomUUID();

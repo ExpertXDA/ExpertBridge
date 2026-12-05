@@ -106,3 +106,7 @@ var binding = channel.meshScreen(
 The client samples video using the authored mesh UVs and keeps the model's pose, animations, lighting, tint and depth rules. A viewer without a live frame or receive grant sees the original texture. Use a null source to select the first visible publisher. Closing the binding restores the original texture. Close the binding when removing the instance. Older clients keep using the authored texture.
 
 Try `/bridgemedia mesh <viewer> [observer]` in visual-examples. The second player sees the same trapezoid with its authored texture. `/bridgemedia mesh-off` detaches the video while leaving the mesh in the scene.
+
+## Delegated microphone processing
+
+A speech channel owner can name a server plugin in `Channel.speechDelegates`. That plugin opens its own multimedia owner and registers a single `Owner.observeSpeech` callback. A microphone frame reaches the delegate when the channel authorizes publishing, the player shares raw microphone audio for the current room, and the delegate records the player's separate opt-in through `Owner.speechConsent`. The router sends signed 16 kHz mono PCM and clears the observer's grant on disconnect. Program audio and video use their original channel subscriptions. Keep game logic on the owning server thread.

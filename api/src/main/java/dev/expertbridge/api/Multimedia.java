@@ -131,6 +131,19 @@ public interface Multimedia {
 
     interface Owner extends AutoCloseable {
         Channel open(Policy policy);
+
+        /**
+         * Receives microphone frames only from speech channels that delegate to this owner,
+         * for players who explicitly grant both this observer and their current voice channel.
+         */
+        default Subscription observeSpeech(Consumer<Publication> consumer) {
+            throw new UnsupportedOperationException("Shared speech observers unavailable");
+        }
+
+        /** Sets a player's separate consent for this observer. Consent is cleared on disconnect. */
+        default void speechConsent(UUID player, boolean allowed) {
+            throw new UnsupportedOperationException("Shared speech observers unavailable");
+        }
         @Override void close();
     }
 
@@ -151,6 +164,11 @@ public interface Multimedia {
         }
 
         Source source();
+
+        /** Allows named server plugins to receive separately authorized microphone frames. */
+        default void speechDelegates(Set<String> plugins) {
+            throw new UnsupportedOperationException("Shared speech observers unavailable");
+        }
 
         /**
          * Presents this video channel on blocks. A null source selects the first visible

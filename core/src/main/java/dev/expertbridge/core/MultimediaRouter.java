@@ -315,6 +315,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     public synchronized void quit(UUID player) {
         players.remove(player);
         positions.remove(player);
+        owners.forEach(owner -> owner.speechConsent.remove(player));
         availableNative.remove(player);
         for (var channel : channels.values()) channel.setAccess(player, Access.NONE);
     }
@@ -390,7 +391,13 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
             boolean shared = endpoint.provider() == Provider.NATIVE ? shareWithPlugin
                     : consent != 0 && consent == state.voiceConsent && channel.id.equals(state.voiceRoom);
-            listeners = shared ? List.copyOf(channel.listeners) : List.of();
+            if (shared) {
+                listeners = new ArrayList<>(channel.listeners);
+                if (medium == Medium.AUDIO && channel.policy.category() == Category.SPEECH)
+                    for (var owner : owners)
+                        if (channel.speechDelegates.contains(owner.name) && owner.speechConsent.contains(player)
+                                && owner.speechObserver != null) listeners.add(owner.speechObserver);
+            } else listeners = List.of();
         }
         observe(listeners, publication);
         return true;
@@ -438,6 +445,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private final class LiveOwner implements Owner {
         final String name;
         final Set<LiveChannel> owned = new HashSet<>();
+        final Set<UUID> speechConsent = new HashSet<>();
+        Consumer<Publication> speechObserver;
 
         LiveOwner(String name) { this.name = name; }
 
@@ -453,9 +462,38 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             }
         }
 
+        @Override public Subscription observeSpeech(Consumer<Publication> consumer) {
+            synchronized (MultimediaRouter.this) {
+                if (!owners.contains(this) || speechObserver != null)
+                    throw new IllegalStateException("Speech observer unavailable");
+                Consumer<Publication> observer = Objects.requireNonNull(consumer)::accept;
+                speechObserver = observer;
+                return () -> {
+                    synchronized (MultimediaRouter.this) {
+                        if (speechObserver == observer) {
+                            speechObserver = null;
+                            speechConsent.clear();
+                        }
+                    }
+                };
+            }
+        }
+
+        @Override public void speechConsent(UUID player, boolean allowed) {
+            Objects.requireNonNull(player);
+            synchronized (MultimediaRouter.this) {
+                if (!allowed) speechConsent.remove(player);
+                else if (speechObserver != null && speechConsent.size() < MAX_MEMBERS) speechConsent.add(player);
+            }
+        }
+
         @Override public void close() {
             synchronized (MultimediaRouter.this) {
-                if (owners.remove(this)) List.copyOf(owned).forEach(LiveChannel::close);
+                if (owners.remove(this)) {
+                    speechObserver = null;
+                    speechConsent.clear();
+                    List.copyOf(owned).forEach(LiveChannel::close);
+                }
             }
         }
     }
@@ -474,6 +512,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final Map<UUID, LiveSource> sources = new HashMap<>();
         final Map<UUID, LiveScreen> screens = new LinkedHashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
+        Set<String> speechDelegates = Set.of();
         long revision;
         CompatibilityGroup compatibilityGroup;
 
@@ -643,6 +682,19 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 var endpoint = state == null ? null : state.endpoints.get(Medium.VIDEO);
                 if (access.receive() && endpoint != null) sendScreens(viewer, endpoint);
             });
+        }
+
+        @Override public void speechDelegates(Set<String> plugins) {
+            var names = Set.copyOf(plugins);
+            if (names.size() > MAX_LISTENERS || names.stream().anyMatch(name -> !name.matches("[a-zA-Z0-9_.-]{1,64}")))
+                throw new IllegalArgumentException("Invalid speech delegate names");
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (policy.format().medium() != Medium.AUDIO || policy.category() != Category.SPEECH)
+                    throw new IllegalArgumentException("Speech delegates require a speech channel");
+                speechDelegates = names.stream().map(name -> name.toLowerCase(Locale.ROOT))
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            }
         }
 
         @Override public Subscription subscribe(Consumer<Publication> consumer) {
