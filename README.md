@@ -6,8 +6,8 @@ ExpertBridge connects Paper and Leaf plugins to the Minecraft client. Plugins ca
 
 ## Install
 
-1. Run Minecraft 1.21.11 and Java 21. Put the Paper build of Bridge in the Paper or Leaf server's `plugins` directory.
-2. On the client, install Fabric Loader 0.19.2 and Fabric API 0.141.6+1.21.11, then put the Fabric Bridge JAR in `mods`.
+1. Run Minecraft 1.21.11 and Java 21. Put the Paper build of Bridge in the Paper or Leaf server's `plugins` directory. [Download the current release](https://github.com/ExpertXDA/ExpertBridge/releases/latest).
+2. Put the client JAR for Fabric, Forge or NeoForge in `mods`. For Fabric, install Fabric Loader 0.19.2 and Fabric API 0.141.6+1.21.11.
 3. Connect and grant consent to the server's Bridge features. `/expertbridge` shows your session. Admins can use `/expertbridge status <player>`, `/expertbridge resources <player>` and `/expertbridge physics`.
 
 Fabric Bridge includes ERP 1.2.1. The same ERP artifact is available separately. The bundled ERP handles ordinary packs on a server that has no Bridge. When Bridge transfers resources, the ERP interface shows download, verification, apply and preparation progress.
@@ -23,6 +23,6 @@ Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertB
 - [Security](docs/en/SECURITY.md)
 - [License](LICENSE.md)
 
-For the 4.0 development branch, see the [Multimedia API](docs/en/MULTIMEDIA_API.md), [voice setup](docs/en/VOICE_COMPATIBILITY.md) and [SDK migration guide](docs/en/API_MIGRATION_3_TO_4.md). The published 3.0.0 JARs predate this API.
+See the [Multimedia API](docs/en/MULTIMEDIA_API.md), [voice setup](docs/en/VOICE_COMPATIBILITY.md) and [SDK migration guide](docs/en/API_MIGRATION_3_TO_4.md) for ExpertBridge 4.
 
-See the [3.0.0 release notes](CHANGELOG.md#300) for changes and [notices](docs/en/NOTICES.md) for distribution information.
+See the [changelog](CHANGELOG.md) for changes and [notices](docs/en/NOTICES.md) for distribution information.

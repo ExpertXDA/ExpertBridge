@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.1
+
+- Preserves colors and formatting in Bridge chat entries on clients that support styled notices.
+- Enables group creation, passwords and proximity modes in stock Simple Voice Chat clients using the native compatibility listener.
+
 ## 4.0.0
 
 - Adds audio and video channels to the Paper and Leaf SDK, including direct and spatial audio, programmatic sources, and explicit permissions per participant.
