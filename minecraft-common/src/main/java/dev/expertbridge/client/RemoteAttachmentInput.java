@@ -103,7 +103,12 @@ final class RemoteAttachmentInput extends AbstractWidget {
                     selection = choosing.get();
                     if (selection != null && selection.preview() != null) installPreview(selection.preview());
                 } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-                catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) { failed = true; }
+                catch (java.util.concurrent.ExecutionException failure) {
+                    failed = true;
+                    if (recording != null) com.mojang.logging.LogUtils.getLogger().warn(
+                            "ExpertBridge voice-note capture failed: {}", failure.getCause().getClass().getSimpleName());
+                }
+                catch (java.util.concurrent.CancellationException cancelled) { }
                 finally { choosing = null; recording = null; }
             }
             if (uploading != null && uploading.isDone()) {
@@ -236,7 +241,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
         int x = getX(), y = getY();
         graphics.fill(x, y, x + width, y + height, 0xee151821);
         if (state.selection == null) {
-            String key = state.expired() ? "ui_media_expired" : state.failed ? "ui_attachment_failed"
+            String key = state.expired() ? "ui_media_expired" : state.failed ? (voice() ? "ui_voice_capture_failed" : "ui_attachment_failed")
                     : state.recording != null ? "ui_voice_stop"
                     : state.choosing != null ? "ui_media_loading" : voice() ? "ui_voice_record" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();

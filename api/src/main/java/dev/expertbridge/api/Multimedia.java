@@ -140,6 +140,14 @@ public interface Multimedia {
             throw new UnsupportedOperationException("Shared speech observers unavailable");
         }
 
+        /**
+         * Marks a player eligible for configured server speech processing. Independent of raw
+         * sharing consent. Applies only to channels that name this processor and clears on disconnect.
+         */
+        default void speechEligible(UUID player, boolean eligible) {
+            throw new UnsupportedOperationException("Managed speech processing unavailable");
+        }
+
         /** Sets a player's separate consent for this observer. Consent is cleared on disconnect. */
         default void speechConsent(UUID player, boolean allowed) {
             throw new UnsupportedOperationException("Shared speech observers unavailable");
@@ -164,6 +172,14 @@ public interface Multimedia {
         }
 
         Source source();
+
+        /**
+         * Enables configured server-side processing by named plugins for their eligible players.
+         * Microphone mute, publish access and transport selection still apply.
+         */
+        default void speechProcessors(Set<String> plugins) {
+            throw new UnsupportedOperationException("Managed speech processing unavailable");
+        }
 
         /** Allows named server plugins to receive separately authorized microphone frames. */
         default void speechDelegates(Set<String> plugins) {

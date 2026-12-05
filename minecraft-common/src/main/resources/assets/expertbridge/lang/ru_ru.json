@@ -56,6 +56,8 @@
   "expertbridge.ui_voice_play": "Воспроизвести голосовое",
   "expertbridge.ui_voice_play_stop": "Остановить воспроизведение",
   "expertbridge.ui_attachment_choose": "Выбрать изображение",
+  "expertbridge.ui_voice_capture_failed": "Микрофон недоступен. Проверь устройство записи.",
+  "expertbridge.ui_voice_playback_failed": "Не удалось воспроизвести голосовое. Нажми, чтобы повторить.",
   "expertbridge.ui_attachment_failed": "Не удалось открыть изображение",
   "expertbridge.ui_attachment_retry": "Повторить",
   "expertbridge.ui_attachment_upload": "Загрузить",

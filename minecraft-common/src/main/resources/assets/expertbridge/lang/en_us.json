@@ -56,6 +56,8 @@
   "expertbridge.ui_voice_play": "Play voice note",
   "expertbridge.ui_voice_play_stop": "Stop playback",
   "expertbridge.ui_attachment_choose": "Choose image",
+  "expertbridge.ui_voice_capture_failed": "Microphone unavailable. Check your input device.",
+  "expertbridge.ui_voice_playback_failed": "Voice note unavailable. Select to retry.",
   "expertbridge.ui_attachment_failed": "Image could not be opened",
   "expertbridge.ui_attachment_retry": "Retry upload",
   "expertbridge.ui_attachment_upload": "Upload",

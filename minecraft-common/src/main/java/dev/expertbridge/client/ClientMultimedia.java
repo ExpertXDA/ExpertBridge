@@ -32,7 +32,22 @@ final class ClientMultimedia {
     private static final long PROVIDER_SWITCH_GRACE_NANOS = 4_000_000_000L;
     private static final AtomicReference<VoiceProcessing> CAPTURE_PROCESSING = new AtomicReference<>();
     private static final ExternalVoiceCapture EXTERNAL_CAPTURE = new ExternalVoiceCapture();
-    private static Lane captureOwner;
+    private static volatile Lane captureOwner;
+    private static final AtomicReference<VoiceNoteCapture.LiveInput> NOTE_INPUT = new AtomicReference<>();
+
+    static VoiceNoteCapture.LiveInput tapMicrophone() {
+        var owner = captureOwner;
+        if (owner == null) return null;
+        synchronized (owner) {
+            if (owner.openedInput == null || owner.talkChannel == null) return null;
+            var input = new VoiceNoteCapture.LiveInput(owner);
+            return NOTE_INPUT.compareAndSet(null, input) ? input : null;
+        }
+    }
+
+    static void releaseNoteInput(VoiceNoteCapture.LiveInput input) {
+        NOTE_INPUT.compareAndSet(input, null);
+    }
     private static long providerSwitchDeadline;
     private static VoiceInput.Settings inputSettings;
     private static volatile Ear ears;
@@ -121,6 +136,8 @@ final class ClientMultimedia {
                             if (capturing(channel, generation)) throw new IllegalStateException("Microphone stopped");
                             break;
                         }
+                        var note = NOTE_INPUT.get();
+                        if (note != null) note.offer(this, data);
                         if (processing != null) {
                             try {
                                 processing.process(data);
@@ -148,6 +165,8 @@ final class ClientMultimedia {
                 } finally {
                     synchronized (this) {
                         openedInput = null;
+                        var note = NOTE_INPUT.get();
+                        if (note != null) note.sourceClosed(this);
                         recording = false;
                         if (generation == captureGeneration) talkChannel = null;
                     }

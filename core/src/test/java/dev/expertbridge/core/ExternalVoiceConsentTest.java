@@ -96,6 +96,46 @@ class ExternalVoiceConsentTest {
         }
     }
 
+    @Test void processorsReceiveOnlyEligibleUnmutedPlayersWithoutRawSharing() {
+        var player = UUID.randomUUID();
+        try (var router = new MultimediaRouter(unused -> {}, failure -> fail(failure))) {
+            var owner = router.owner("Rooms");
+            var room = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, 16, 1));
+            var processor = router.owner("Recognizer");
+            var unrelated = router.owner("Unrelated");
+            var processed = new ArrayList<Publication>();
+            var raw = new ArrayList<Publication>();
+            room.subscribe(raw::add);
+            processor.observeSpeech(processed::add);
+            unrelated.observeSpeech(raw::add);
+            room.speechProcessors(Set.of("Recognizer"));
+            room.access(player, Access.BOTH);
+            var external = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+            router.connect(player, Medium.AUDIO, external);
+            unrelated.speechEligible(player, true);
+            router.position(player, new Position("minecraft:overworld", 0, 64, 0));
+
+            assertTrue(router.publishExternalVoice(player, external, room.id(), frame(1), 0));
+            assertTrue(processed.isEmpty());
+            processor.speechEligible(player, true);
+            assertTrue(router.publishExternalVoice(player, external, room.id(), frame(2), 0));
+            assertEquals(1, processed.size());
+            assertTrue(raw.isEmpty());
+
+            router.controls(player, true, false);
+            assertFalse(router.publishExternalVoice(player, external, room.id(), frame(3), 0));
+            router.controls(player, false, false);
+            var nativeClient = new Endpoint(Provider.NATIVE);
+            router.connect(player, Medium.AUDIO, nativeClient);
+            assertTrue(router.publishPlayer(player, nativeClient, room.id(), frame(4), false));
+            assertEquals(2, processed.size());
+            processor.speechEligible(player, false);
+            assertTrue(router.publishPlayer(player, nativeClient, room.id(), frame(5), false));
+            assertEquals(2, processed.size());
+            assertTrue(raw.isEmpty());
+        }
+    }
+
     @Test void excludingAPlayerDropsQueuedVoiceOnlyForThatListenerAndChannel() {
         var speaker = UUID.randomUUID();
         var listener = UUID.randomUUID();

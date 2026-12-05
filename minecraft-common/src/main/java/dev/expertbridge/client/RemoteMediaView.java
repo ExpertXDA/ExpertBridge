@@ -83,7 +83,8 @@ final class RemoteMediaView extends AbstractWidget {
         private int frame;
         private long elapsed, lastFrameTime;
         private boolean playing, failed;
-        private boolean saved, saveFailed, autoStarted;
+        private boolean saved, saveFailed;
+        private MediaView.Ref attemptedAutoLoad;
 
         void update(MediaView value) {
             if (!value.equals(view) && (view == null || !value.origin().equals(view.origin())
@@ -115,7 +116,7 @@ final class RemoteMediaView extends AbstractWidget {
         boolean voice() { return view.content().format() == MediaView.Format.WAV; }
 
         void loadSameServerPreview() {
-            if (autoStarted || image != null || pending != null || expired() || voice()
+            if (view.content().equals(attemptedAutoLoad) || image != null || pending != null || expired() || voice()
                     || MediaView.httpsPin(view.origin()).isEmpty() || !ClientBridge.active()) return;
             var listener = Minecraft.getInstance().getConnection();
             if (listener == null || !(listener.getConnection().getRemoteAddress() instanceof java.net.InetSocketAddress address)
@@ -123,7 +124,7 @@ final class RemoteMediaView extends AbstractWidget {
             String host = view.origin().getHost();
             if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
             if (!host.equalsIgnoreCase(address.getAddress().getHostAddress())) return;
-            autoStarted = true;
+            attemptedAutoLoad = view.content();
             click();
         }
 
@@ -252,7 +253,8 @@ final class RemoteMediaView extends AbstractWidget {
             openedAt = 0;
             elapsed = lastFrameTime = 0;
             frame = 0;
-            failed = playing = saved = saveFailed = autoStarted = false;
+            failed = playing = saved = saveFailed = false;
+            attemptedAutoLoad = null;
         }
     }
 
@@ -365,7 +367,7 @@ final class RemoteMediaView extends AbstractWidget {
         int space = width - 35;
         if (space < 10) return;
         boolean error = resource.failed || resource.expired();
-        String label = error ? ClientBridge.text(resource.expired() ? "ui_media_expired" : "ui_media_failed").getString()
+        String label = error ? ClientBridge.text(resource.expired() ? "ui_media_expired" : "ui_voice_playback_failed").getString()
                 : data == null ? (playing ? ClientBridge.text("ui_media_loading").getString() : getMessage().getString())
                 : timeLabel(playing ? state.position : data.samples().length);
         if (data != null && !error) {

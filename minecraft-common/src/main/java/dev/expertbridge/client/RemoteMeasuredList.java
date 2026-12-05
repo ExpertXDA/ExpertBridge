@@ -34,11 +34,16 @@ final class RemoteMeasuredList extends AbstractWidget {
         boolean follow, pageRequested;
         String lastRange = "", lastPage = "";
         long lastSent = -1000;
+        final java.util.Map<String, RemoteMediaView.Resource> media = new HashMap<>();
+
+        void clearMedia() {
+            media.values().forEach(RemoteMediaView.Resource::clear);
+            media.clear();
+        }
     }
 
     private record Row(MeasuredList.Row value, int top, int height, List<FormattedCharSequence> lines,
                        String caption, int bubbleWidth, boolean outgoing) {}
-    private record InlineMedia(RemoteMediaView.Resource resource, RemoteMediaView widget) {}
 
     private final Font font;
     private final State state;
@@ -50,7 +55,7 @@ final class RemoteMeasuredList extends AbstractWidget {
     private boolean reducedMotion;
     private final java.util.Map<String, Long> arriving = new HashMap<>();
     private List<Row> rows = List.of();
-    private final java.util.Map<String, InlineMedia> media = new HashMap<>();
+    private final java.util.Map<String, RemoteMediaView> media = new HashMap<>();
     private int scroll, totalHeight;
     private Row menu;
     private int menuX, menuY, menuWidth, menuIndex, menuRows, menuStart;
@@ -77,6 +82,8 @@ final class RemoteMeasuredList extends AbstractWidget {
         bubbles = nextBubbles;
         bubbleSides = sides;
         if (state.generation != value.generation()) {
+            state.clearMedia();
+            media.clear();
             state.generation = value.generation();
             state.anchor = state.lastRange = state.lastPage = "";
             state.hiddenPixels = 0;
@@ -105,8 +112,10 @@ final class RemoteMeasuredList extends AbstractWidget {
         remember();
         var allowed = new HashSet<String>();
         for (var row : rows) if (row.value().media() != null) {
-            var prior = media.get(row.value().key());
-            if (prior != null) prior.widget().update(row.value().media());
+            var prior = state.media.get(row.value().key());
+            if (prior != null) prior.update(row.value().media());
+            var widget = media.get(row.value().key());
+            if (widget != null) widget.update(row.value().media());
             allowed.add(row.value().key());
         }
         retainMedia(allowed);
@@ -169,9 +178,10 @@ final class RemoteMeasuredList extends AbstractWidget {
     private int topPadding() { return bubbles ? Math.max(0, height - totalHeight) : 0; }
 
     private void retainMedia(java.util.Set<String> visible) {
-        media.entrySet().removeIf(entry -> {
+        media.keySet().retainAll(visible);
+        state.media.entrySet().removeIf(entry -> {
             if (visible.contains(entry.getKey())) return false;
-            entry.getValue().resource().clear();
+            entry.getValue().clear();
             return true;
         });
     }
@@ -210,7 +220,7 @@ final class RemoteMeasuredList extends AbstractWidget {
     }
 
     void tick(long now) {
-        if (active) media.values().forEach(inline -> inline.resource().tick());
+        if (active) state.media.values().forEach(RemoteMediaView.Resource::tick);
         else clearMedia();
         if (!active || rows.isEmpty() || now - state.lastSent < 350) return;
         if (state.pageRequested) {
@@ -247,7 +257,7 @@ final class RemoteMeasuredList extends AbstractWidget {
         }
         if (event.button() != 0) return false;
         if (menu == null) {
-            for (var inline : media.values()) if (inline.widget().mouseClicked(event, twice)) return true;
+            for (var inline : media.values()) if (inline.mouseClicked(event, twice)) return true;
         }
         if (menu != null && event.x() >= menuX && event.x() < menuX + menuWidth && event.y() >= menuY) {
             int index = ((int) event.y() - menuY) / MENU_ROW;
@@ -373,13 +383,13 @@ final class RemoteMeasuredList extends AbstractWidget {
         String key = row.value().key();
         visible.add(key);
         var inline = media.computeIfAbsent(key, ignored -> {
-            var resource = new RemoteMediaView.Resource();
-            return new InlineMedia(resource, new RemoteMediaView(font, x, y, previewWidth, previewHeight, row.value().media(), resource));
+            var resource = state.media.computeIfAbsent(key, unused -> new RemoteMediaView.Resource());
+            return new RemoteMediaView(font, x, y, previewWidth, previewHeight, row.value().media(), resource);
         });
-        inline.widget().style(theme, reducedMotion);
-        inline.widget().setX(x);
-        inline.widget().setY(y);
-        inline.widget().render(graphics, mx, my, delta);
+        inline.style(theme, reducedMotion);
+        inline.setX(x);
+        inline.setY(y);
+        inline.render(graphics, mx, my, delta);
     }
 
     private void renderMenu(GuiGraphics graphics, int mx, int my) {

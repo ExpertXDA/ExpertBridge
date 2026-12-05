@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.4
+
+- Reuse the active microphone for voice notes and report capture errors separately.
+- Keep visible attachments across UI layout rebuilds and retry after a refreshed grant.
+- Add scoped speech processing for configured plugins and eligible players.
+
 ## 4.0.3
 
 - Added public-key pinning for HTTPS attachment grants in UI schema 38.

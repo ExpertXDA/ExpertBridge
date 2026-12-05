@@ -587,7 +587,8 @@ public final class RemoteUiScreen extends Screen {
                 graphViews.remove(entry.getKey());
                 dropdownStates.remove(entry.getKey());
                 radioStates.remove(entry.getKey());
-                measuredStates.remove(entry.getKey());
+                var previousList = measuredStates.remove(entry.getKey());
+                if (previousList != null) previousList.clearMedia();
             }
             if (old.control() instanceof UiDocument.VirtualPage previous
                     && (!(next.control() instanceof UiDocument.VirtualPage current)
@@ -603,7 +604,11 @@ public final class RemoteUiScreen extends Screen {
             if (p.reply != null && p.reply.revision() <= revision()) result(p.reply);
         pending.keySet().retainAll(after.keySet());
         drafts.keySet().retainAll(after.keySet());
-        measuredStates.keySet().retainAll(after.keySet());
+        measuredStates.entrySet().removeIf(entry -> {
+            if (after.containsKey(entry.getKey())) return false;
+            entry.getValue().clearMedia();
+            return true;
+        });
         dirty.keySet().retainAll(after.keySet());
         offsets.keySet().retainAll(after.keySet());
         requestedRanges.keySet().retainAll(after.keySet());
@@ -854,7 +859,6 @@ public final class RemoteUiScreen extends Screen {
     protected void init() {
         if(sceneOverlay!=null){overlayButtons=List.of();syncOverlayWidgets();return;}
         if(styled!=null){styled.cancel();styledWidgets=List.of();syncStyledWidgets();return;}
-        clearInlineMedia();
         controls.clear();
         labels.clear();
         canvasLayers.clear();
@@ -2264,6 +2268,6 @@ public final class RemoteUiScreen extends Screen {
     }
 
     private void clearInlineMedia() {
-        for (var widget : controls.values()) if (widget instanceof RemoteMeasuredList list) list.clearMedia();
+        measuredStates.values().forEach(RemoteMeasuredList.State::clearMedia);
     }
 }
