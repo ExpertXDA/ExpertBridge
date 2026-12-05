@@ -63,6 +63,7 @@ multimedia:
     audio-port: 25566
     video-port: 25567
     svc-port: 24454
+    svc-groups: true
     plasmo-port: 24455
     # Use a public port override only when the game host forwards a different media port.
     audio-public-port: 0

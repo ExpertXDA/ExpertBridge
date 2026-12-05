@@ -70,7 +70,8 @@ final class PaperMultimedia implements AutoCloseable {
         if (lanes.containsKey(Medium.AUDIO)) {
             optional("voicechat", "simple-voice-chat", () -> SimpleVoiceMultimedia.register(plugin, router),
                     () -> new SimpleVoiceNative(plugin, router, bindAddress,
-                            config.getInt("multimedia.native.svc-port", 24454), idleNanos));
+                            config.getInt("multimedia.native.svc-port", 24454), idleNanos,
+                            config.getBoolean("multimedia.native.svc-groups", true)));
             optional("PlasmoVoice", "plasmo-voice", () -> PlasmoMultimedia.register(router),
                     () -> new PlasmoVoiceNative(plugin, router, bindAddress,
                             config.getInt("multimedia.native.plasmo-port", 24455), idleNanos));

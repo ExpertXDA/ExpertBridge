@@ -51,12 +51,14 @@ final class SimpleVoiceNative implements ExternalMultimedia {
     private final Set<UUID> requested = ConcurrentHashMap.newKeySet();
     private final Set<UUID> disabled = ConcurrentHashMap.newKeySet();
     private final Map<UUID, NativeLink> links = new ConcurrentHashMap<>();
+    private final SimpleVoiceGroups groups;
     private volatile DatagramSocket socket;
     private long idleSince;
     private long keptAt;
     private long failedAt;
 
-    SimpleVoiceNative(BridgePlugin plugin, MultimediaRouter router, String bind, int port, long idleNanos) {
+    SimpleVoiceNative(BridgePlugin plugin, MultimediaRouter router, String bind, int port, long idleNanos,
+                      boolean enableGroups) {
         this.plugin = plugin;
         this.router = router;
         this.bind = bind;
@@ -66,6 +68,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         messenger.registerIncomingPluginChannel(plugin, REQUEST, this::request);
         messenger.registerIncomingPluginChannel(plugin, STATE, this::request);
         messenger.registerOutgoingPluginChannel(plugin, SECRET);
+        groups = enableGroups ? new SimpleVoiceGroups(plugin, router, payloads, links::get, disabled::contains) : null;
     }
 
     @Override public Provider provider() { return Provider.SIMPLE_VOICE_CHAT; }
@@ -100,7 +103,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             out.writeInt(1_024);
             out.writeDouble(48);
             out.writeInt(1_000);
-            out.writeBoolean(false); // The Bridge API owns rooms.
+            out.writeBoolean(groups != null);
             out.writeByte(0); // Empty explicit host uses the Minecraft endpoint host.
             out.writeBoolean(false); // No request to enable client recording.
             payloads.send(player, SECRET, bytes.toByteArray());
@@ -168,6 +171,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         var relay = socket;
         if (relay == null) return;
         if (links.isEmpty()) {
+            if (groups != null) groups.tick(Set.of());
             if (idleSince == 0) idleSince = now;
             if (now - idleSince >= idleNanos) {
                 socket = null;
@@ -195,9 +199,11 @@ final class SimpleVoiceNative implements ExternalMultimedia {
                 catch (GeneralSecurityException | IOException ignored) { }
             });
         }
+        if (groups != null) groups.tick(links.keySet());
     }
 
     @Override public void playerGone(UUID id) {
+        if (groups != null) groups.reset(id);
         requested.remove(id);
         disabled.remove(id);
         var link = links.get(id);
@@ -205,6 +211,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
     }
 
     @Override public void close() {
+        if (groups != null) groups.close();
         var relay = socket;
         socket = null;
         if (relay != null) relay.close();
@@ -335,7 +342,9 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         }
 
         @Override void release() { streams.clear(); }
-        @Override void detach() { links.remove(id, this); }
+        @Override void detach() {
+            if (links.remove(id, this) && groups != null) groups.reset(id);
+        }
     }
 
     private static boolean permitted(Player player, String permission) {

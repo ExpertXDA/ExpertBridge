@@ -132,13 +132,56 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         var state = players.get(player);
         if (state == null || state.endpoints.get(Medium.AUDIO) != endpoint) return null;
         UUID fallback = null;
+        UUID group = null;
         for (var channel : channels.values()) {
             if (channel.policy.format().medium() != Medium.AUDIO
                     || !channel.members.getOrDefault(player, Access.NONE).publish()) continue;
-            if (channel.policy.routing() == Routing.DIRECT) return channel.id;
+            if (channel.policy.routing() == Routing.DIRECT) {
+                if (channel.compatibilityGroup == null) return channel.id;
+                group = channel.id;
+                continue;
+            }
             if (fallback == null) fallback = channel.id;
         }
-        return fallback;
+        return group == null ? fallback : group;
+    }
+
+    public enum CompatibilityGroup { NORMAL, OPEN, ISOLATED }
+
+    /** A stock-client voice room using the same routing and membership as other Bridge channels. */
+    public synchronized Channel openCompatibilityGroup(Owner owner, CompatibilityGroup mode) {
+        Objects.requireNonNull(mode);
+        if (!(owner instanceof LiveOwner local) || !owners.contains(local))
+            throw new IllegalArgumentException("Expected a live multimedia owner");
+        var channel = (LiveChannel) local.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+        channel.compatibilityGroup = mode;
+        return channel;
+    }
+
+    public synchronized boolean inManagedVoiceCall(UUID player, Endpoint endpoint) {
+        var channel = channels.get(selectedAudioChannel(player, endpoint));
+        return channel != null && channel.policy.routing() == Routing.DIRECT && channel.compatibilityGroup == null;
+    }
+
+    private LiveChannel compatibilityGroup(UUID player) {
+        var state = players.get(player);
+        var endpoint = state == null ? null : state.endpoints.get(Medium.AUDIO);
+        if (endpoint == null || endpoint.provider() != Provider.SIMPLE_VOICE_CHAT) return null;
+        var group = channels.get(selectedAudioChannel(player, endpoint));
+        return group != null && group.compatibilityGroup != null ? group : null;
+    }
+
+    private boolean compatibilityDelivery(LiveChannel channel, UUID player, UUID sender) {
+        if (sender == null || channel.policy.category() != Category.SPEECH
+                || channel.policy.format().medium() != Medium.AUDIO) return true;
+        if (channel.compatibilityGroup != null)
+            return compatibilityGroup(player) == channel && compatibilityGroup(sender) == channel;
+        if (channel.policy.routing() != Routing.SPATIAL) return true;
+        var receiverGroup = compatibilityGroup(player);
+        var senderGroup = compatibilityGroup(sender);
+        return (receiverGroup == null || receiverGroup.compatibilityGroup != CompatibilityGroup.ISOLATED)
+                && (senderGroup == null || senderGroup.compatibilityGroup == CompatibilityGroup.OPEN
+                    && senderGroup != receiverGroup);
     }
 
     public synchronized ExternalVoiceRoom externalVoiceRoom(UUID player) {
@@ -335,6 +378,16 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (medium == Medium.AUDIO) audioIngress.merge(endpoint.provider(), 1L, Long::sum);
             publication = new Publication(player, player, frame);
             channel.deliver(publication, positions.get(player));
+            if (channel.compatibilityGroup == CompatibilityGroup.OPEN) {
+                for (var proximity : channels.values()) {
+                    if (proximity.policy.category() == Category.SPEECH && proximity.policy.routing() == Routing.SPATIAL
+                            && proximity.policy.format().medium() == Medium.AUDIO
+                            && proximity.members.getOrDefault(player, Access.NONE).publish()) {
+                        proximity.deliver(publication, positions.get(player));
+                        break;
+                    }
+                }
+            }
             boolean shared = endpoint.provider() == Provider.NATIVE ? shareWithPlugin
                     : consent != 0 && consent == state.voiceConsent && channel.id.equals(state.voiceRoom);
             listeners = shared ? List.copyOf(channel.listeners) : List.of();
@@ -353,6 +406,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         var position = source.player() == null ? program == null ? null : program.position : positions.get(source.player());
         return state != null && state.endpoints.get(source.frame().format().medium()) == endpoint
                 && channel.members.getOrDefault(player, Access.NONE).receive()
+                && compatibilityDelivery(channel, player, source.player())
                 && (source.frame().format() != Format.H264_IDR || endpoint.supportsH264())
                 && (source.player() != null || program != null) && channel.gain(position, positions.get(player)) > 0;
     }
@@ -421,6 +475,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final Map<UUID, LiveScreen> screens = new LinkedHashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
         long revision;
+        CompatibilityGroup compatibilityGroup;
 
         LiveChannel(LiveOwner owner, Policy policy) { this.owner = owner; this.policy = policy; }
 
@@ -623,6 +678,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 var state = players.get(id);
                 var audience = audiences.getOrDefault(id, Audience.DEFAULT);
                 if (state == null || policy.format().medium() == Medium.AUDIO && state.deafened
+                        || !compatibilityDelivery(this, id, publication.player())
                         || publication.player() != null && (state.ignored.contains(publication.player())
                             || audience.excluded().contains(publication.player()))) continue;
                 var endpoint = state.endpoints.get(policy.format().medium());

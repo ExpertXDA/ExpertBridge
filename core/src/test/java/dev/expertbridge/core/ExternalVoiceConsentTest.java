@@ -128,6 +128,49 @@ class ExternalVoiceConsentTest {
         }
     }
 
+    @Test void stockVoiceGroupModesKeepTheirProximityBoundaries() {
+        var publisher = UUID.randomUUID();
+        var member = UUID.randomUUID();
+        var neighbor = UUID.randomUUID();
+        var source = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+        var listener = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+        var outsider = new Endpoint(Provider.PLASMO_VOICE);
+        try (var router = new MultimediaRouter(unused -> {}, error -> fail(error))) {
+            var owner = router.owner("VoiceDemo");
+            var spatial = owner.open(new Policy(Format.PCM_16K_MONO, Routing.SPATIAL, Category.SPEECH, 48, 1));
+            router.connect(publisher, Medium.AUDIO, source);
+            router.connect(member, Medium.AUDIO, listener);
+            router.connect(neighbor, Medium.AUDIO, outsider);
+            for (var player : java.util.List.of(publisher, member, neighbor)) {
+                spatial.access(player, Access.BOTH);
+                router.position(player, new Position("minecraft:overworld", 0, 0, 0));
+            }
+            long sequence = 0;
+            for (var mode : MultimediaRouter.CompatibilityGroup.values()) {
+                listener.received.clear();
+                outsider.received.clear();
+                try (var group = router.openCompatibilityGroup(owner, mode)) {
+                    group.access(publisher, Access.BOTH);
+                    group.access(member, Access.BOTH);
+                    assertTrue(router.publishExternalVoice(publisher, source, group.id(), frame(++sequence), 0));
+                    assertEquals(java.util.List.of(group.id()), listener.received.stream().map(MultimediaRouter.Delivery::channel).toList());
+                    assertEquals(mode == MultimediaRouter.CompatibilityGroup.OPEN ? 1 : 0, outsider.received.size());
+
+                    var pending = listener.received.getFirst();
+                    assertTrue(router.publishExternalVoice(neighbor, outsider, spatial.id(), frame(++sequence), 0));
+                    assertEquals(mode == MultimediaRouter.CompatibilityGroup.ISOLATED ? 1 : 2, listener.received.size());
+                    assertFalse(router.publishExternalVoice(publisher, source, spatial.id(), frame(++sequence), 0));
+
+                    try (var call = owner.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1))) {
+                        call.access(publisher, Access.BOTH);
+                        assertEquals(call.id(), router.selectedAudioChannel(publisher, source));
+                        assertFalse(router.canDeliver(member, listener, pending));
+                    }
+                }
+            }
+        }
+    }
+
     private static Frame frame(long sequence) {
         return new Frame(Format.PCM_16K_MONO, sequence, new byte[640]);
     }
