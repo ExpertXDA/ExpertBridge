@@ -116,7 +116,7 @@ class MultimediaRelayTest {
                     replay.start();
                     assertTrue(replayed.await(5, TimeUnit.SECONDS));
                     assertFalse(replay.connected());
-                    assertEquals(MultimediaClientLink.LinkState.REJECTED, replay.diagnostics().state());
+                    assertEquals(MultimediaClientLink.LinkState.UNREACHABLE, replay.diagnostics().state());
                 }
                 var bytes = new ByteArrayOutputStream();
                 assertTrue(ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "JPEG", bytes));
