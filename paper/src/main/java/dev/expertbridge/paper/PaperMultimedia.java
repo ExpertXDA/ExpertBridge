@@ -266,7 +266,10 @@ final class PaperMultimedia implements AutoCloseable {
         for (var viewer : viewers) {
             var session = sessions.get(viewer);
             if (session == null || medium == Medium.AUDIO && externalLinks.containsKey(viewer)) continue;
-            var offer = relay.offer(viewer, session.epoch(), lane.publicPort);
+            var player = Bukkit.getPlayer(viewer);
+            var origin = player == null ? null : player.getAddress();
+            if (origin == null || origin.getAddress() == null) continue;
+            var offer = relay.offer(viewer, session.epoch(), lane.publicPort, origin.getAddress());
             if (offer != null && !bridge.sendMultimedia(viewer, offer, () -> relay.cancel(offer))) relay.cancel(offer);
         }
     }
@@ -300,6 +303,7 @@ final class PaperMultimedia implements AutoCloseable {
             var lane = entry.getValue();
             var relay = lane.relay;
             status.add(entry.getKey() + "=" + (relay != null ? "listening on " + relay.port() + " (" + relay.connected() + " connected)"
+                    + " " + relay.diagnostics()
                     : lane.starting != null ? "starting" : lane.failedAt != 0 ? "idle or retrying after startup failure" : "idle"));
         }
         for (var error : attachmentErrors.entrySet()) status.add(error.getKey() + "=" + error.getValue());

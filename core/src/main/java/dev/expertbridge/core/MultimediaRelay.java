@@ -11,10 +11,12 @@ import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,10 +36,22 @@ import javax.net.ssl.SSLSocket;
 /** One listener and one independent queue per connection in a single medium. */
 public final class MultimediaRelay implements Closeable {
     private static final long TICKET_LIFETIME = Duration.ofSeconds(15).toNanos();
+    private static final long SOURCE_WINDOW = Duration.ofSeconds(5).toNanos();
     private static final int CLIENT_LIMIT = 128;
-    private record Permit(UUID player, long expires) { }
+    private static final int HANDSHAKE_LIMIT = 16;
+    private static final int SOURCE_HANDSHAKE_LIMIT = 4;
+    private static final int SOURCE_ATTEMPT_LIMIT = 16;
+    private static final int HANDSHAKE_DEADLINE_MILLIS = 5_000;
+    private static final long HANDSHAKE_DEADLINE = Duration.ofMillis(HANDSHAKE_DEADLINE_MILLIS).toNanos();
+    private record Permit(UUID player, String source, long expires) { }
     private record Grant(Access access, Format format, boolean resetReceive, int videoInputs, int continuousInputs) { }
     private record VideoSource(UUID channel, UUID source) { }
+
+    private static final class Admission {
+        long windowStart;
+        int attempts;
+        int active;
+    }
 
     private final MultimediaRouter router;
     private final Medium medium;
@@ -47,7 +61,13 @@ public final class MultimediaRelay implements Closeable {
     private final Map<String, Permit> tickets = new HashMap<>();
     private final Map<UUID, Link> links = new HashMap<>();
     private final Set<SSLSocket> sockets = new HashSet<>();
-    private final Semaphore handshakes = new Semaphore(16);
+    private final Map<String, Admission> admissions = new HashMap<>();
+    private final Semaphore handshakes = new Semaphore(HANDSHAKE_LIMIT);
+    private long ineligibleHandshakes;
+    private long sourceLimitedHandshakes;
+    private long rateLimitedHandshakes;
+    private long saturatedHandshakes;
+    private long deadlineClosedHandshakes;
     private boolean closed;
 
     public MultimediaRelay(MultimediaRouter router, Medium medium, SSLContext context, byte[] fingerprint,
@@ -73,14 +93,15 @@ public final class MultimediaRelay implements Closeable {
         Thread.startVirtualThread(this::accept);
     }
 
-    public synchronized MultimediaControl.Endpoint offer(UUID player, long epoch, int publicPort) {
+    public synchronized MultimediaControl.Endpoint offer(UUID player, long epoch, int publicPort, InetAddress source) {
+        if (source == null) return null;
         long now = System.nanoTime();
         tickets.entrySet().removeIf(entry -> now - entry.getValue().expires() >= 0);
         if (closed || links.size() >= CLIENT_LIMIT || links.containsKey(player) || tickets.size() >= CLIENT_LIMIT
                 || tickets.values().stream().anyMatch(permit -> permit.player().equals(player))) return null;
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
-        tickets.put(token(bytes), new Permit(player, now + TICKET_LIFETIME));
+        tickets.put(token(bytes), new Permit(player, source(source), now + TICKET_LIFETIME));
         return new MultimediaControl.Endpoint(epoch, medium, publicPort == 0 ? listener.getLocalPort() : publicPort,
                 fingerprint, bytes);
     }
@@ -88,6 +109,16 @@ public final class MultimediaRelay implements Closeable {
     public int port() { return listener.getLocalPort(); }
     public synchronized int connected() { return links.size(); }
     public synchronized boolean open() { return !closed; }
+
+    public synchronized Map<String, Long> diagnostics() {
+        return Map.of(
+                "activeHandshakes", (long) (HANDSHAKE_LIMIT - handshakes.availablePermits()),
+                "ineligibleHandshakes", ineligibleHandshakes,
+                "sourceLimitedHandshakes", sourceLimitedHandshakes,
+                "rateLimitedHandshakes", rateLimitedHandshakes,
+                "saturatedHandshakes", saturatedHandshakes,
+                "deadlineClosedHandshakes", deadlineClosedHandshakes);
+    }
 
     public synchronized void cancel(MultimediaControl.Endpoint endpoint) { tickets.remove(token(endpoint.ticket())); }
 
@@ -105,25 +136,74 @@ public final class MultimediaRelay implements Closeable {
         while (open()) {
             try {
                 var socket = (SSLSocket) listener.accept();
-                synchronized (this) {
-                    if (closed || !handshakes.tryAcquire()) {
-                        closeQuietly(socket);
-                        continue;
-                    }
-                    sockets.add(socket);
+                String source = acquire(socket);
+                if (source == null) {
+                    closeQuietly(socket);
+                    continue;
                 }
-                Thread.startVirtualThread(() -> authenticate(socket));
+                try {
+                    long deadline = System.nanoTime() + HANDSHAKE_DEADLINE;
+                    Thread.startVirtualThread(() -> authenticate(socket, source, deadline));
+                } catch (RuntimeException failure) {
+                    release(source);
+                    forget(socket);
+                }
             } catch (IOException failure) {
                 close();
             }
         }
     }
 
-    private void authenticate(SSLSocket socket) {
+    private synchronized String acquire(SSLSocket socket) {
+        if (closed || !(socket.getRemoteSocketAddress() instanceof InetSocketAddress remote)
+                || remote.getAddress() == null) return null;
+        long now = System.nanoTime();
+        tickets.entrySet().removeIf(entry -> now - entry.getValue().expires() >= 0);
+        admissions.entrySet().removeIf(entry -> entry.getValue().active == 0
+                && now - entry.getValue().windowStart >= SOURCE_WINDOW);
+        String source = source(remote.getAddress());
+        long eligible = tickets.values().stream().filter(permit -> permit.source().equals(source)).count();
+        if (eligible == 0) {
+            ineligibleHandshakes++;
+            return null;
+        }
+        var admission = admissions.computeIfAbsent(source, ignored -> new Admission());
+        if (admission.attempts == 0 || now - admission.windowStart >= SOURCE_WINDOW) {
+            admission.windowStart = now;
+            admission.attempts = 0;
+        }
+        if (admission.attempts >= SOURCE_ATTEMPT_LIMIT) {
+            rateLimitedHandshakes++;
+            return null;
+        }
+        admission.attempts++;
+        if (admission.active >= Math.min(SOURCE_HANDSHAKE_LIMIT, eligible)) {
+            sourceLimitedHandshakes++;
+            return null;
+        }
+        if (!handshakes.tryAcquire()) {
+            saturatedHandshakes++;
+            return null;
+        }
+        admission.active++;
+        sockets.add(socket);
+        return source;
+    }
+
+    private void authenticate(SSLSocket socket, String source, long deadlineAt) {
         Link admitted = null;
+        var pending = new AtomicBoolean(true);
+        Thread deadline = null;
         try {
+            deadline = Thread.startVirtualThread(() -> {
+                try { sleepUntil(deadlineAt); }
+                catch (InterruptedException finished) { return; }
+                if (!pending.compareAndSet(true, false)) return;
+                synchronized (this) { deadlineClosedHandshakes++; }
+                closeQuietly(socket);
+            });
             socket.setTcpNoDelay(true);
-            socket.setSoTimeout(5_000);
+            socket.setSoTimeout(HANDSHAKE_DEADLINE_MILLIS);
             socket.startHandshake();
             var in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             if (in.readInt() != MultimediaData.MAGIC) return;
@@ -132,8 +212,12 @@ public final class MultimediaRelay implements Closeable {
             var out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
             socket.setSoTimeout(20_000);
             synchronized (this) {
-                var permit = tickets.remove(token(ticket));
-                if (closed || permit == null || System.nanoTime() - permit.expires() >= 0
+                if (!pending.compareAndSet(true, false)) return;
+                String ticketToken = token(ticket);
+                var permit = tickets.get(ticketToken);
+                if (permit == null || !permit.source().equals(source)) return;
+                tickets.remove(ticketToken);
+                if (closed || System.nanoTime() - permit.expires() >= 0
                         || links.size() >= CLIENT_LIMIT || links.containsKey(permit.player())) return;
                 admitted = new Link(permit.player(), socket, in, out);
                 links.put(permit.player(), admitted);
@@ -141,10 +225,21 @@ public final class MultimediaRelay implements Closeable {
         } catch (IOException ignored) {
             // Close failed connections without logging credentials or frame contents.
         } finally {
-            handshakes.release();
+            pending.set(false);
+            if (deadline != null) deadline.interrupt();
+            release(source);
             if (admitted == null) forget(socket);
         }
         if (admitted != null) admitted.run();
+    }
+
+    private synchronized void release(String source) {
+        handshakes.release();
+        var admission = admissions.get(source);
+        if (admission == null) return;
+        admission.active--;
+        if (admission.active == 0 && System.nanoTime() - admission.windowStart >= SOURCE_WINDOW)
+            admissions.remove(source);
     }
 
     private void forget(SSLSocket socket) {
@@ -153,6 +248,21 @@ public final class MultimediaRelay implements Closeable {
     }
 
     private static String token(byte[] bytes) { return Base64.getEncoder().encodeToString(bytes); }
+
+    private static void sleepUntil(long deadline) throws InterruptedException {
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return;
+            Thread.sleep(remaining / 1_000_000L, (int) (remaining % 1_000_000L));
+        }
+    }
+
+    private static String source(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        // Treat one IPv6 /64 as a source so address rotation cannot bypass admission limits.
+        if (bytes.length == 16) bytes = Arrays.copyOf(bytes, 8);
+        return Base64.getEncoder().encodeToString(bytes);
+    }
 
     private static void closeQuietly(Closeable closeable) {
         try { closeable.close(); }
