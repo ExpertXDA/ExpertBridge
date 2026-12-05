@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = 37, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = MediaView.PINNED_HTTPS_SCHEMA, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
     public static final String VIEWPORT_WINDOW = "bridge.window/flat/viewport/1";
     public static final String GROW = "bridge.layout/grow/1";
@@ -507,6 +507,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Foreign action namespace");
         if (node.kind() == Kind.LOCAL_DRAFT && schema < 33)
             throw new IllegalArgumentException("Local drafts require UI schema 33");
+        if (schema < MediaView.PINNED_HTTPS_SCHEMA && pinnedMedia(node))
+            throw new IllegalArgumentException("Pinned HTTPS media requires UI schema 38");
         if (schema < 37 && schema37(node))
             throw new IllegalArgumentException("This layout requires UI schema 37");
         if (node.kind() == Kind.CHAT_TOOLBAR && (depth != 1 || schema < 33))
@@ -638,7 +640,17 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         row -> row.media() != null && row.media().content().format() == MediaView.Format.WAV);
     }
 
+    private static boolean pinnedMedia(Node node) {
+        return node.control() instanceof AttachmentInput input && input.origin().getRawFragment() != null
+                || node.control() instanceof MediaView media && media.origin().getRawFragment() != null
+                || node.control() instanceof ChatSurface toolbar
+                        && toolbar.entryMedia().values().stream().anyMatch(media -> media.origin().getRawFragment() != null)
+                || node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(
+                        row -> row.media() != null && row.media().origin().getRawFragment() != null);
+    }
+
     private static int minimumSchema(Node node) {
+        if (pinnedMedia(node)) return MediaView.PINNED_HTTPS_SCHEMA;
         if (schema37(node)) return 37;
         int required =
                 Math.max(

@@ -2,6 +2,7 @@ package dev.expertbridge.client;
 
 import dev.expertbridge.api.MediaView;
 import dev.expertbridge.api.AttachmentInput;
+import dev.expertbridge.core.MultimediaTls;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 
@@ -46,6 +47,8 @@ final class UiImageTransfer {
         var ref = view.content();
         validateLive(ref, deadline);
         var connection = (HttpsURLConnection) view.origin().resolve(ref.path()).toURL().openConnection(Proxy.NO_PROXY);
+        String pin = MediaView.httpsPin(view.origin());
+        if (!pin.isEmpty()) connection.setSSLSocketFactory(pinnedHttps(pin).getSocketFactory());
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(2500);
         connection.setReadTimeout(2000);
@@ -98,8 +101,11 @@ final class UiImageTransfer {
         long now = System.currentTimeMillis();
         if (input.expiresAtMillis() <= now || input.expiresAtMillis() - now > TimeUnit.MINUTES.toMillis(30))
             throw new IOException("Attachment lease expired");
-        var client = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(3))
-                .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
+        var builder = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(3))
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER);
+        String pin = MediaView.httpsPin(input.origin());
+        if (!pin.isEmpty()) builder.sslContext(pinnedHttps(pin));
+        var client = builder.build();
         var bytes = selection.bytes();
         var source = java.net.http.HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes) {
             @Override public synchronized int read(byte[] target, int offset, int length) {
@@ -133,6 +139,14 @@ final class UiImageTransfer {
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
             throw new IOException("Attachment service unavailable");
         } finally { transfer.cancel(true); }
+    }
+
+    private static javax.net.ssl.SSLContext pinnedHttps(String pin) throws IOException {
+        try {
+            return MultimediaTls.pinnedHttpsClient(HexFormat.of().parseHex(pin));
+        } catch (java.security.GeneralSecurityException error) {
+            throw new IOException("Cannot configure the media HTTPS pin", error);
+        }
     }
 
     static Image decode(byte[] bytes, MediaView.Ref ref, boolean animate, long deadline) throws IOException {

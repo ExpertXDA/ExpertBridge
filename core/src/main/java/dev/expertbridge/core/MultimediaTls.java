@@ -12,6 +12,14 @@ public final class MultimediaTls {
     private MultimediaTls() { }
 
     public static SSLContext pinnedClient(byte[] pin) throws GeneralSecurityException {
+        return pinnedClient(pin, false);
+    }
+
+    public static SSLContext pinnedHttpsClient(byte[] pin) throws GeneralSecurityException {
+        return pinnedClient(pin, true);
+    }
+
+    private static SSLContext pinnedClient(byte[] pin, boolean publicKey) throws GeneralSecurityException {
         if (pin.length != 32) throw new IllegalArgumentException("Invalid certificate fingerprint");
         byte[] expected = pin.clone();
         var context = SSLContext.getInstance("TLSv1.3");
@@ -21,9 +29,17 @@ public final class MultimediaTls {
                 throw new CertificateException("Client certificate authentication is unavailable");
             }
             @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-                if (chain == null || chain.length != 1) throw new CertificateException("Unexpected certificate chain");
+                if (chain == null || chain.length == 0 || !publicKey && chain.length != 1)
+                    throw new CertificateException("Unexpected certificate chain");
                 chain[0].checkValidity();
-                if (!MessageDigest.isEqual(expected, fingerprint(chain[0]))) throw new CertificateException("Media certificate mismatch");
+                byte[] actual;
+                try {
+                    actual = publicKey ? MessageDigest.getInstance("SHA-256").digest(chain[0].getPublicKey().getEncoded())
+                            : fingerprint(chain[0]);
+                } catch (GeneralSecurityException error) {
+                    throw new CertificateException("Cannot fingerprint media certificate", error);
+                }
+                if (!MessageDigest.isEqual(expected, actual)) throw new CertificateException("Media certificate mismatch");
             }
         } }, null);
         return context;
