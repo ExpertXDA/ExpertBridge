@@ -14,14 +14,20 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -46,7 +52,8 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
     private final UUID serverId;
     private final SecureRandom random = new SecureRandom();
     private final PaperCompatibilityPayloads payloads = new PaperCompatibilityPayloads();
-    private record ClientInfo(RSAPublicKey key, boolean deafened, boolean muted) { }
+    private final ControlAdmission controlAdmission = new ControlAdmission(System::nanoTime);
+    private record ClientInfo(RSAPublicKey key, byte[] encodedKey, boolean deafened, boolean muted) { }
     private final Map<UUID, ClientInfo> available = new ConcurrentHashMap<>();
     private final Map<UUID, NativeLink> links = new ConcurrentHashMap<>();
     private final Map<UUID, NativeLink> tokens = new ConcurrentHashMap<>();
@@ -71,8 +78,19 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         if (PlasmoWire.CHANNEL.equals(event.getChannel()))
             plugin.getServer().getScheduler().runTask(plugin, () -> {
                 if (event.getPlayer().isOnline())
-                    payloads.send(event.getPlayer(), PlasmoWire.CHANNEL, new byte[] { PlasmoWire.REQUEST });
+                    requestEnrollment(event.getPlayer());
             });
+    }
+
+    private void requestEnrollment(Player player) {
+        UUID id = player.getUniqueId();
+        if (!controlAdmission.requestEnrollment(id)) return;
+        try {
+            payloads.send(player, PlasmoWire.CHANNEL, new byte[] { PlasmoWire.REQUEST });
+        } catch (RuntimeException failure) {
+            controlAdmission.cancelEnrollmentRequest(id);
+            throw failure;
+        }
     }
 
     @Override public Provider provider() { return Provider.PLASMO_VOICE; }
@@ -83,8 +101,8 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
     }
 
     private void control(String channel, Player player, byte[] payload) {
-        if (payload.length < 1 || payload.length > 2300) return;
         UUID id = player.getUniqueId();
+        if (!controlAdmission.admit(id, payload.length)) return;
         var link = links.get(id);
         try (var in = new DataInputStream(new ByteArrayInputStream(payload))) {
             switch (in.readUnsignedByte()) {
@@ -94,16 +112,25 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                     if (!"1.21.11".equals(in.readUTF()) || !in.readUTF().startsWith("2.1.")) return;
                     int size = in.readInt();
                     if (size != in.available() || size < 128 || size > 1_024) return;
-                    var key = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(in.readNBytes(size)));
+                    byte[] encodedKey = in.readNBytes(size);
+                    var current = available.get(id);
+                    if (current != null && MessageDigest.isEqual(current.encodedKey(), encodedKey)) {
+                        available.put(id, new ClientInfo(current.key(), current.encodedKey(), deafened, muted));
+                        return;
+                    }
+                    if (!controlAdmission.claimEnrollment(id)) return;
+                    var key = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(encodedKey));
                     if (key instanceof RSAPublicKey rsa && rsa.getModulus().bitLength() >= 2048
-                            && rsa.getModulus().bitLength() <= 4096) available.put(id, new ClientInfo(rsa, deafened, muted));
+                            && rsa.getModulus().bitLength() <= 4096)
+                        available.put(id, new ClientInfo(rsa, encodedKey, deafened, muted));
                 }
                 case PlasmoWire.STATE -> {
                     if (in.available() != 2) return;
                     boolean deafened = in.readBoolean();
                     boolean muted = in.readBoolean();
                     // A player can change their controls between managed voice rooms.
-                    available.computeIfPresent(id, (ignored, client) -> new ClientInfo(client.key(), deafened, muted));
+                    available.computeIfPresent(id, (ignored, client) ->
+                            new ClientInfo(client.key(), client.encodedKey(), deafened, muted));
                     if (link != null) {
                         link.deafened = deafened;
                         link.muted = muted;
@@ -206,7 +233,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
             link.canSpeak = permitted(player, "pv.activation.proximity");
             if (link.address != null && now - link.lastSeen >= 10_000_000_000L) {
                 playerGone(link.id);
-                payloads.send(player, PlasmoWire.CHANNEL, new byte[] { PlasmoWire.REQUEST });
+                requestEnrollment(player);
             } else if (link.address != null) {
                 ping.add(link);
             }
@@ -219,6 +246,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
 
     @Override public void playerGone(UUID id) {
         available.remove(id);
+        controlAdmission.forget(id);
         var link = links.get(id);
         if (link != null) link.close();
     }
@@ -230,6 +258,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         links.values().forEach(Link::close);
         available.clear();
         tokens.clear();
+        controlAdmission.clear();
     }
 
     private final class NativeLink extends Link {
@@ -370,5 +399,110 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
 
     private static boolean permitted(Player player, String permission) {
         return !player.isPermissionSet(permission) || player.hasPermission(permission);
+    }
+
+    /** Owner-thread admission for bounded compatibility parsing and one enrollment per request. */
+    static final class ControlAdmission {
+        static final int MAX_PAYLOAD_BYTES = 2_300;
+        static final int PLAYER_FRAME_BURST = 32;
+        static final int PLAYER_FRAME_RATE = 16;
+        static final int PLAYER_BYTE_BURST = 32 * 1_024;
+        static final int PLAYER_BYTE_RATE = 16 * 1_024;
+        static final int GLOBAL_FRAME_BURST = 256;
+        static final int GLOBAL_FRAME_RATE = 64;
+        static final int GLOBAL_BYTE_BURST = 256 * 1_024;
+        static final int GLOBAL_BYTE_RATE = 128 * 1_024;
+
+        private final LongSupplier clock;
+        private final Bucket global;
+        private final Map<UUID, Bucket> players = new HashMap<>();
+        private final Set<UUID> requested = new HashSet<>();
+        private final Set<UUID> enrolled = new HashSet<>();
+
+        ControlAdmission(LongSupplier clock) {
+            this.clock = Objects.requireNonNull(clock);
+            global = new Bucket(clock.getAsLong(), GLOBAL_FRAME_BURST, GLOBAL_FRAME_RATE,
+                    GLOBAL_BYTE_BURST, GLOBAL_BYTE_RATE);
+        }
+
+        synchronized boolean admit(UUID player, int bytes) {
+            if (bytes < 1 || bytes > MAX_PAYLOAD_BYTES) return false;
+            long now = clock.getAsLong();
+            var local = players.computeIfAbsent(player, ignored ->
+                    new Bucket(now, PLAYER_FRAME_BURST, PLAYER_FRAME_RATE,
+                            PLAYER_BYTE_BURST, PLAYER_BYTE_RATE));
+            global.refill(now);
+            local.refill(now);
+            if (!global.has(bytes) || !local.has(bytes)) return false;
+            global.take(bytes);
+            local.take(bytes);
+            return true;
+        }
+
+        synchronized boolean requestEnrollment(UUID player) {
+            if (requested.contains(player) || enrolled.contains(player)) return false;
+            requested.add(player);
+            return true;
+        }
+
+        synchronized void cancelEnrollmentRequest(UUID player) {
+            requested.remove(player);
+        }
+
+        synchronized boolean claimEnrollment(UUID player) {
+            if (!requested.remove(player)) return false;
+            enrolled.add(player);
+            return true;
+        }
+
+        synchronized void forget(UUID player) {
+            players.remove(player);
+            requested.remove(player);
+            enrolled.remove(player);
+        }
+
+        synchronized void clear() {
+            players.clear();
+            requested.clear();
+            enrolled.clear();
+        }
+
+        private static final class Bucket {
+            private final int frameCapacity;
+            private final int frameRate;
+            private final int byteCapacity;
+            private final int byteRate;
+            private double frames;
+            private double bytes;
+            private long updatedAt;
+
+            Bucket(long now, int frameCapacity, int frameRate, int byteCapacity, int byteRate) {
+                this.frameCapacity = frameCapacity;
+                this.frameRate = frameRate;
+                this.byteCapacity = byteCapacity;
+                this.byteRate = byteRate;
+                frames = frameCapacity;
+                bytes = byteCapacity;
+                updatedAt = now;
+            }
+
+            void refill(long now) {
+                long elapsed = now - updatedAt;
+                if (elapsed <= 0) return;
+                double seconds = elapsed / 1_000_000_000.0;
+                frames = Math.min(frameCapacity, frames + seconds * frameRate);
+                bytes = Math.min(byteCapacity, bytes + seconds * byteRate);
+                updatedAt = now;
+            }
+
+            boolean has(int requestedBytes) {
+                return frames >= 1 && bytes >= requestedBytes;
+            }
+
+            void take(int requestedBytes) {
+                frames--;
+                bytes -= requestedBytes;
+            }
+        }
     }
 }
