@@ -248,6 +248,11 @@ final class ClientMultimediaVideo {
     }
 
     static boolean sharing() { return sharing != null; }
+
+    static boolean sharing(UUID channel) {
+        var current = sharing;
+        return current != null && current.channel.equals(channel);
+    }
     static boolean captureFailed() { return captureFailed; }
 
     static QualityStatus sharingQuality() {

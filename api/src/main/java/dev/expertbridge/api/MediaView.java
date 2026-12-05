@@ -33,7 +33,7 @@ public record MediaView(URI origin, Ref content, String fallback, boolean animat
     }
 
     public enum Format {
-        PNG("image/png"), JPEG("image/jpeg"), WEBP("image/webp"), GIF("image/gif");
+        PNG("image/png"), JPEG("image/jpeg"), WEBP("image/webp"), GIF("image/gif"), WAV("audio/wav");
         private final String mime;
         Format(String mime) { this.mime = mime; }
         public String mime() { return mime; }
@@ -45,8 +45,9 @@ public record MediaView(URI origin, Ref content, String fallback, boolean animat
             UiDocument.requireOpaqueKey(id);
             Objects.requireNonNull(format);
             if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid media hash");
-            if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long) width * height > MAX_PIXELS
-                    || bytes < 1 || bytes > MAX_BYTES || expiresAtMillis < 1)
+            boolean dimensions = format == Format.WAV ? width == 0 && height == 0
+                    : width > 0 && height > 0 && width <= 4096 && height <= 4096 && (long) width * height <= MAX_PIXELS;
+            if (!dimensions || bytes < 1 || bytes > MAX_BYTES || expiresAtMillis < 1)
                 throw new IllegalArgumentException("Invalid media limits");
             requireLease(path, bearer, expiresAtMillis);
         }

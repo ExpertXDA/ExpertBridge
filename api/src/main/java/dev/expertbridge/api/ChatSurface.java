@@ -5,6 +5,8 @@ import java.util.Map;
 
 /** A toolbar in the reserved gap above the standard chat input. */
 public record ChatSurface(Anchor anchor, String windowButton, Map<String, MediaView> entryMedia) implements UiDocument.Control {
+    public static final String SPLIT_TOOLBAR = "bridge.chat-toolbar/split/1";
+
     public ChatSurface(Anchor anchor) { this(anchor, "", Map.of()); }
     public ChatSurface(Anchor anchor, String windowButton) { this(anchor, windowButton, Map.of()); }
     public ChatSurface {

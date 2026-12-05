@@ -21,7 +21,7 @@ public final class UiResponsiveLayout {
     }
 
     public static boolean adaptive(UiDocument.Node node) {
-        return node.control() instanceof UiInsets
+        return viewport(node) || node.control() instanceof UiInsets
                 || node.kind() == UiDocument.Kind.ADAPTIVE
                 || node.children().stream().anyMatch(UiResponsiveLayout::adaptive);
     }
@@ -45,6 +45,8 @@ public final class UiResponsiveLayout {
             int logicalHeight,
             ToIntBiFunction<String, Integer> textHeight) {
         Objects.requireNonNull(textHeight);
+        if (viewport(root)) return viewportFlow(root, Math.max(1, logicalWidth - 32),
+                Math.max(1, logicalHeight - 48));
         if (illustrated(root))
             return illustratedWindow(root, logicalWidth, logicalHeight, textHeight);
         if (!adaptive(root)) return root;
@@ -85,6 +87,53 @@ public final class UiResponsiveLayout {
                             ? reflow(child, contentWidth, remaining, logicalWidth, textHeight)
                             : child);
         return copy(root, root.kind(), width, height, children, root.control());
+    }
+
+    public static boolean viewport(UiDocument.Node node) {
+        return node.kind() == UiDocument.Kind.COLUMN && node.tooltip().equals(UiDocument.VIEWPORT_WINDOW);
+    }
+
+    private static UiDocument.Node viewportFlow(UiDocument.Node node, int width, int height) {
+        var kind = node.kind();
+        if (kind != UiDocument.Kind.COLUMN && kind != UiDocument.Kind.ROW)
+            return copy(node, kind, width, height, node.children(), node.control());
+
+        var pad = node.control() instanceof UiInsets insets ? insets : new UiInsets(0, 0, 0, 0, 4);
+        boolean horizontal = kind == UiDocument.Kind.ROW;
+        int innerWidth = Math.max(1, width - pad.left() - pad.right());
+        int innerHeight = Math.max(1, height - pad.top() - pad.bottom());
+        var children = node.children().stream()
+                .filter(child -> child.kind() != UiDocument.Kind.ACTION_FEEDBACK).toList();
+        int slots = (horizontal ? innerWidth : innerHeight)
+                - Math.max(0, children.size() - 1) * (horizontal ? 4 : pad.gap());
+        int fixed = children.stream().filter(child -> !grows(child, horizontal))
+                .mapToInt(child -> authored(child, horizontal)).sum();
+        int flexible = (int) children.stream().filter(child -> grows(child, horizontal)).count();
+        int minimum = horizontal ? Math.min(72, Math.max(1, slots / 2)) : 20;
+        int fixedBudget = Math.max(1, slots - (flexible == 0 ? 0 : minimum));
+        var placed = new ArrayList<UiDocument.Node>();
+        for (var child : children) {
+            boolean grows = grows(child, horizontal);
+            int axis = grows ? Math.max(1, (slots - Math.min(fixed, fixedBudget)) / flexible)
+                    : Math.max(1, (int) ((long) authored(child, horizontal) * Math.min(fixedBudget, fixed) / fixed));
+            int childWidth = horizontal ? axis : innerWidth;
+            int childHeight = horizontal
+                    ? node.tooltip().equals(UiDocument.GROW) ? innerHeight
+                    : Math.min(innerHeight, authored(child, false))
+                    : axis;
+            placed.add(viewportFlow(child, childWidth, childHeight));
+        }
+        return copy(node, kind, width, height, placed, node.control());
+    }
+
+    private static boolean grows(UiDocument.Node node, boolean horizontal) {
+        return node.tooltip().equals(UiDocument.GROW)
+                || (horizontal ? node.kind() == UiDocument.Kind.LOCAL_DRAFT
+                : node.kind() == UiDocument.Kind.MEASURED_LIST || node.kind() == UiDocument.Kind.SCROLL);
+    }
+
+    private static int authored(UiDocument.Node node, boolean horizontal) {
+        return Math.max(1, (int) (horizontal ? node.bounds().width() : node.bounds().height()));
     }
 
     private static UiDocument.Node illustratedWindow(

@@ -31,6 +31,11 @@ final class UiInteractionGuard {
             // Telemetry and frame envelopes do not change the input-mask contract. The server
             // consumer still validates current phase/consent; named child actions retain barriers.
             if(node.control() instanceof UiSceneOverlay o)meaning=List.of(node.key(),node.kind(),node.action(),o.actor(),o.reference().target(),o.reference().generation(),o.allowedMask());
+            if (node.control() instanceof ChatSurface toolbar) {
+                // Media leases refresh independently of the toolbar's lifecycle and buttons.
+                meaning = List.of(node.kind(), node.action(), node.bounds(), node.text(), node.tooltip(),
+                        toolbar.anchor(), toolbar.windowButton());
+            }
             result.put(node.key(), new Entry(path, meaning, enabled));
         }
         for (var child : node.children()) collect(child, path, enabled, result);

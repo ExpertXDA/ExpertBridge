@@ -45,6 +45,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
         private AttachmentInput lease;
         private final Identifier textureId = Identifier.fromNamespaceAndPath("expertbridge", "ui_attachment/" + UUID.randomUUID());
         private Future<UiImageTransfer.Selection> choosing;
+        private VoiceNoteCapture recording;
         private Future<String> uploading;
         private UiImageTransfer.Selection selection;
         private boolean textureInstalled, failed;
@@ -71,6 +72,20 @@ final class RemoteAttachmentInput extends AbstractWidget {
             } catch (RejectedExecutionException full) { failed = true; }
         }
 
+        void recordOrStop() {
+            if (recording != null) {
+                recording.finish();
+                return;
+            }
+            if (expired() || choosing != null || uploading != null || receipt != null) return;
+            clear();
+            var capture = new VoiceNoteCapture(lease.maximumBytes(), VoiceInput.Settings.read());
+            try {
+                choosing = WORKERS.submit(capture::record);
+                recording = capture;
+            } catch (RejectedExecutionException full) { failed = true; }
+        }
+
         void beginUpload() {
             if (expired() || selection == null || uploading != null || receipt != null) return;
             AttachmentInput input = lease;
@@ -86,10 +101,10 @@ final class RemoteAttachmentInput extends AbstractWidget {
             if (choosing != null && choosing.isDone()) {
                 try {
                     selection = choosing.get();
-                    if (selection != null) installPreview(selection.preview());
+                    if (selection != null && selection.preview() != null) installPreview(selection.preview());
                 } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
                 catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException failure) { failed = true; }
-                finally { choosing = null; }
+                finally { choosing = null; recording = null; }
             }
             if (uploading != null && uploading.isDone()) {
                 try { receipt = uploading.get(); }
@@ -112,6 +127,8 @@ final class RemoteAttachmentInput extends AbstractWidget {
         }
 
         void clear() {
+            if (recording != null) recording.finish();
+            recording = null;
             if (choosing != null) choosing.cancel(true);
             if (uploading != null) uploading.cancel(true);
             if (choosing != null || uploading != null) WORKERS.purge();
@@ -141,11 +158,18 @@ final class RemoteAttachmentInput extends AbstractWidget {
     void tick() { state.tick(receipt); }
 
     void drop(Path chosen) {
+        if (voice()) return;
         int limit = state.lease.maximumBytes();
         state.pick(() -> read(chosen, limit));
     }
 
+    private boolean voice() { return state.lease.formats().contains(MediaView.Format.WAV); }
+
     private void choose() {
+        if (voice()) {
+            state.recordOrStop();
+            return;
+        }
         int limit = state.lease.maximumBytes();
         state.pick(() -> {
             String path = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
@@ -213,7 +237,8 @@ final class RemoteAttachmentInput extends AbstractWidget {
         graphics.fill(x, y, x + width, y + height, 0xee151821);
         if (state.selection == null) {
             String key = state.expired() ? "ui_media_expired" : state.failed ? "ui_attachment_failed"
-                    : state.choosing != null ? "ui_media_loading" : "ui_attachment_choose";
+                    : state.recording != null ? "ui_voice_stop"
+                    : state.choosing != null ? "ui_media_loading" : voice() ? "ui_voice_record" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();
             graphics.drawCenteredString(font, font.plainSubstrByWidth(label, width - 8), x + width / 2, y + 10, 0xffeeeeff);
             return;
@@ -224,9 +249,14 @@ final class RemoteAttachmentInput extends AbstractWidget {
             graphics.blit(RenderPipelines.GUI_TEXTURED, state.textureId, x + (width - w) / 2, y + 2, 0, 0, w, h,
                     state.previewWidth, state.previewHeight, state.previewWidth, state.previewHeight);
         }
+        if (voice()) {
+            double seconds = (state.selection.bytes().length - 44) / 32000.0;
+            graphics.drawCenteredString(font, ClientBridge.text("ui_voice_length",
+                    String.format(java.util.Locale.ROOT, "%.1f", seconds)), x + width / 2, y + 7, 0xffeeeeff);
+        }
         String upload = state.uploading != null ? state.progress.get() + "%"
                 : state.failed ? ClientBridge.text("ui_attachment_retry").getString()
-                : ClientBridge.text("ui_attachment_upload").getString();
+                : ClientBridge.text(voice() ? "ui_voice_send" : "ui_attachment_upload").getString();
         graphics.fill(x, y + height - 19, x + width, y + height, 0xff292f3e);
         graphics.drawCenteredString(font, font.plainSubstrByWidth(upload, width / 2 - 4), x + width / 4, y + height - 14, 0xffeeeeff);
         graphics.drawCenteredString(font, ClientBridge.text("ui_attachment_cancel"), x + 3 * width / 4, y + height - 14, 0xffeeeeff);

@@ -95,7 +95,8 @@ final class ClientRemoteUi {
         announced = false;
         negotiation.reset();
         assembly.reset();
-        if (Minecraft.getInstance().screen instanceof RemoteUiScreen screen) screen.closeRemote();
+        var remote = remoteScreen();
+        if (remote != null) remote.closeRemote();
         if (Minecraft.getInstance().screen instanceof RemoteRadialScreen radial) radial.closeRemote();
         RemoteUiScreen.clearNavigation();
     }
@@ -162,7 +163,8 @@ final class ClientRemoteUi {
                 minecraft.setScreen(new RemoteUiScreen(snapshot, radial.nextSequence()));
                 ready(snapshot);
             }
-        } else if (minecraft.screen instanceof RemoteUiScreen screen) {
+        } else if (remoteScreen() != null) {
+            var screen = remoteScreen();
             if (screen.session().equals(snapshot.session())) {
                 if (snapshot.document().root().kind() == UiDocument.Kind.RADIAL) {
                     // A fresh hold must have a fresh session/sequence space.
@@ -194,8 +196,8 @@ final class ClientRemoteUi {
 
     void result(Wire.UiResult packet) {
         if (packet.epoch() != ClientBridge.epoch()) return;
-        if (Minecraft.getInstance().screen instanceof RemoteUiScreen screen
-                && screen.session().equals(packet.session())) {
+        var screen = remoteScreen();
+        if (screen != null && screen.session().equals(packet.session())) {
             screen.result(packet);
         }
         if (Minecraft.getInstance().screen instanceof RemoteRadialScreen radial
@@ -216,10 +218,16 @@ final class ClientRemoteUi {
         ClientHud.close(session);
         if (Minecraft.getInstance().screen instanceof RemoteRadialScreen radial
                 && radial.session().equals(session)) radial.closeRemote();
-        if (Minecraft.getInstance().screen instanceof RemoteUiScreen screen
-                && screen.session().equals(session)) {
+        var screen = remoteScreen();
+        if (screen != null && screen.session().equals(session)) {
             screen.closeRemote();
         }
+    }
+
+    private static RemoteUiScreen remoteScreen() {
+        var screen = Minecraft.getInstance().screen;
+        if (screen instanceof RemoteUiScreen remote) return remote;
+        return screen instanceof BridgeVideoSourceScreen picker ? picker.remoteParent() : null;
     }
 
     private void ready(UiWire.Snapshot snapshot) {

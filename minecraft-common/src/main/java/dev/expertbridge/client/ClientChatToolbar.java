@@ -23,6 +23,8 @@ public final class ClientChatToolbar {
     private static ChatScreen openScreen;
     private static long sequence;
     private static long requestedUntil;
+    private static String dropdownKey;
+    private static int optionOffset;
     private record Preview(RemoteMediaView.Resource resource, RemoteMediaView widget) {}
     private static final HashMap<String, Preview> previews = new HashMap<>();
 
@@ -49,6 +51,7 @@ public final class ClientChatToolbar {
         openScreen = null;
         sequence = 0;
         requestedUntil = 0;
+        closeDropdown();
     }
 
     public static void removed(ChatScreen screen) {
@@ -56,6 +59,7 @@ public final class ClientChatToolbar {
         if (active()) send(snapshot.document().root(), "CLOSE");
         openScreen = null;
         requestedUntil = 0;
+        closeDropdown();
         clearPreviews();
     }
 
@@ -65,7 +69,7 @@ public final class ClientChatToolbar {
             openScreen = screen;
             send(snapshot.document().root(), "OPEN");
         }
-        if (command) { clearPreviews(); return; }
+        if (command) { closeDropdown(); clearPreviews(); return; }
         renderPreviews(graphics, mx, my);
         var minecraft = Minecraft.getInstance();
         var font = minecraft.font;
@@ -75,9 +79,73 @@ public final class ClientChatToolbar {
             boolean hover = item.contains(mx) && my >= y && my < y + HEIGHT;
             int bg = enabled && hover ? 0x996a707a : minecraft.options.getBackgroundColor(0x90000000);
             graphics.fill(item.x(), y, item.x() + item.width(), y + HEIGHT, bg);
-            String label = font.plainSubstrByWidth(item.node().text(), item.width() - 8);
+            boolean dropdown = item.node().control() instanceof UiDocument.Choice;
+            String label = font.plainSubstrByWidth(item.node().text(), item.width() - (dropdown ? 19 : 8));
+            if (dropdown) graphics.drawString(font, item.node().key().equals(dropdownKey) ? "▾" : "▴",
+                    item.x() + item.width() - 10, y + 4, 0xffc7cfdf, false);
             graphics.drawString(font, label, item.x() + 4, y + 4, enabled ? 0xffffffff : 0xffb0b0b0, false);
         }
+        var popup = popup(graphics.guiWidth(), graphics.guiHeight());
+        if (popup == null) return;
+        graphics.fill(popup.x(), popup.top(), popup.x() + popup.width(), y - 2, 0xfa151e2d);
+        for (int i = 0; i < popup.rows(); i++) {
+            var option = popup.choice().options().get(optionOffset + i);
+            int top = popup.top() + i * HEIGHT;
+            boolean selected = option.value().equals(popup.choice().selected());
+            if (popup.contains(mx, my) && my >= top && my < top + HEIGHT || selected)
+                graphics.fill(popup.x(), top, popup.x() + popup.width(), top + HEIGHT, 0xff293a51);
+            String label = font.plainSubstrByWidth(option.label(), popup.width() - 18);
+            graphics.drawString(font, label, popup.x() + 6, top + 4,
+                    option.enabled() ? 0xfff2f6ff : 0xff9caabf, false);
+            if (selected) graphics.fill(popup.x(), top + 2, popup.x() + 2, top + HEIGHT - 2, 0xff79dfff);
+        }
+        int total = popup.choice().options().size();
+        if (total > popup.rows()) {
+            int track = popup.rows() * HEIGHT;
+            int thumb = Math.max(4, track * popup.rows() / total);
+            int top = popup.top() + (track - thumb) * optionOffset / (total - popup.rows());
+            graphics.fill(popup.x() + popup.width() - 3, top, popup.x() + popup.width() - 1, top + thumb, 0xff91a4bf);
+        }
+    }
+
+    private record Popup(Item item, UiDocument.Choice choice, int top, int width, int rows) {
+        int x() { return item.x(); }
+        boolean contains(double x, double y) {
+            return x >= x() && x < x() + width && y >= top && y < top + rows * HEIGHT;
+        }
+    }
+
+    private static Popup popup(int width, int height) {
+        if (dropdownKey == null) return null;
+        for (var item : items(width)) {
+            if (!item.node().key().equals(dropdownKey) || !(item.node().control() instanceof UiDocument.Choice choice)) continue;
+            int bottom = height - 32;
+            int rows = Math.min(choice.options().size(), Math.min(10, (bottom - 4) / HEIGHT));
+            if (rows < 1) return null;
+            optionOffset = Math.clamp(optionOffset, 0, choice.options().size() - rows);
+            return new Popup(item, choice, bottom - rows * HEIGHT, Math.min(202, width - item.x() - 4), rows);
+        }
+        return null;
+    }
+
+    private static void closeDropdown() {
+        dropdownKey = null;
+        optionOffset = 0;
+    }
+
+    public static boolean scroll(ChatScreen screen, int width, int height, double x, double y, double direction) {
+        if (!active() || openScreen != screen) return false;
+        var popup = popup(width, height);
+        if (popup == null || !popup.contains(x, y)) return false;
+        optionOffset = Math.clamp(optionOffset - (int) Math.signum(direction), 0,
+                popup.choice().options().size() - popup.rows());
+        return true;
+    }
+
+    public static boolean dismissDropdown(ChatScreen screen) {
+        if (openScreen != screen || dropdownKey == null) return false;
+        closeDropdown();
+        return true;
     }
 
     private static void clearPreviews() {
@@ -90,10 +158,15 @@ public final class ClientChatToolbar {
         var declared = ((ChatSurface) snapshot.document().root().control()).entryMedia();
         double scale = client.options.chatScale().get();
         int rowHeight = (int) (9 * (1 + client.options.chatLineSpacing().get()));
-        int x = ChatComponent.getWidth(client.options.chatWidth().get()) + 14;
-        int width = Math.min(120, graphics.guiWidth() - x - 6), bottom = graphics.guiHeight() - 34;
+        int chatEdge = (int) Math.ceil(ChatComponent.getWidth(client.options.chatWidth().get()) * scale) + 14;
+        int screenWidth = graphics.guiWidth();
+        int screenHeight = graphics.guiHeight();
+        boolean fitsBesideChat = screenWidth - chatEdge - 6 >= 94;
+        int cardWidth = Math.min(120, fitsBesideChat ? screenWidth - chatEdge - 6 : screenWidth / 2);
+        int cardX = fitsBesideChat ? chatEdge : screenWidth - cardWidth - 6;
+        int cardHeight = 44, bottom = screenHeight - 34;
         var chat = client.gui.getChat();
-        if (declared.isEmpty() || width < 50 || scale <= 0 || !(chat instanceof ClientChatEntries.DisplayRefresh display)) {
+        if (declared.isEmpty() || cardWidth < 50 || scale <= 0 || !(chat instanceof ClientChatEntries.DisplayRefresh display)) {
             clearPreviews();
             return;
         }
@@ -105,16 +178,19 @@ public final class ClientChatToolbar {
             String key = line.key().delivery();
             var media = declared.get(key);
             if (media == null || visible.size() >= 2) continue;
-            int y = (int) ((Math.floor((graphics.guiHeight() - 40) / scale) - line.index() * rowHeight) * scale) - 48;
-            if (y < 8 || y + 44 > previousY || !visible.add(key)) continue;
+            int y = fitsBesideChat
+                    ? Math.min((int) ((Math.floor((screenHeight - 40) / scale) - line.index() * rowHeight) * scale) - 48,
+                            previousY - cardHeight)
+                    : 8 + visible.size() * (cardHeight + 4);
+            if (y < 8 || y + cardHeight > bottom || !visible.add(key)) continue;
             previousY = y;
             var preview = previews.computeIfAbsent(key, id -> {
                 var resource = new RemoteMediaView.Resource();
-                return new Preview(resource, new RemoteMediaView(client.font, x, y, width, 44, media, resource));
+                return new Preview(resource, new RemoteMediaView(client.font, cardX, y, cardWidth, cardHeight, media, resource));
             });
-            preview.widget().setX(x);
+            preview.widget().setX(cardX);
             preview.widget().setY(y);
-            preview.widget().setWidth(width);
+            preview.widget().setWidth(cardWidth);
             preview.widget().update(media);
             preview.resource().tick();
             preview.widget().render(graphics, mx, my, 0);
@@ -133,11 +209,29 @@ public final class ClientChatToolbar {
     }
 
     public static boolean click(ChatScreen screen, int width, int height, double mx, double my, boolean command) {
-        if (command || !active() || openScreen != screen || my < height - 30 || my >= height - 30 + HEIGHT)
+        if (command || !active() || openScreen != screen) return false;
+        var popup = popup(width, height);
+        if (popup != null && popup.contains(mx, my)) {
+            var option = popup.choice().options().get(optionOffset + (int) (my - popup.top()) / HEIGHT);
+            closeDropdown();
+            if (option.enabled()) send(popup.item().node(), option.value());
+            return true;
+        }
+        if (my < height - 30 || my >= height - 30 + HEIGHT) {
+            closeDropdown();
             return false;
+        }
         for (var item : items(width)) {
             if (item.contains(mx) && snapshot.document().enabled(item.node().key())) {
-                if (((ChatSurface) snapshot.document().root().control()).windowButton().equals(item.node().key()))
+                if (item.node().control() instanceof UiDocument.Choice) {
+                    if (item.node().key().equals(dropdownKey)) closeDropdown();
+                    else { dropdownKey = item.node().key(); optionOffset = 0; }
+                    return true;
+                }
+                closeDropdown();
+                var root = snapshot.document().root();
+                if (root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR)
+                        || ((ChatSurface) root.control()).windowButton().equals(item.node().key()))
                     requestedUntil = System.nanoTime() + 2_500_000_000L;
                 send(item.node(), "");
                 return true;
@@ -164,12 +258,22 @@ public final class ClientChatToolbar {
         var font = Minecraft.getInstance().font;
         var widths = nodes.stream().map(node -> Math.clamp(font.width(node.text()) + 8, 18, maximum)).toList();
         int total = widths.stream().mapToInt(Integer::intValue).sum() + (nodes.size() - 1) * 2;
-        int x = ((ChatSurface) root.control()).anchor() == ChatSurface.Anchor.LEFT ? 4 : viewportWidth - 4 - total;
+        var toolbar = (ChatSurface) root.control();
+        boolean split = root.tooltip().equals(ChatSurface.SPLIT_TOOLBAR);
+        int x = split || toolbar.anchor() == ChatSurface.Anchor.LEFT ? 4 : viewportWidth - 4 - total;
+        int right = viewportWidth - 4;
         var items = new ArrayList<Item>(nodes.size());
         for (int i = 0; i < nodes.size(); i++) {
             int width = widths.get(i);
-            items.add(new Item(nodes.get(i), x, width));
-            x += width + 2;
+            var node = nodes.get(i);
+            if (split && node.kind() != UiDocument.Kind.DROPDOWN && !toolbar.windowButton().equals(node.key())) {
+                right -= width;
+                items.add(new Item(node, right, width));
+                right -= 2;
+            } else {
+                items.add(new Item(node, x, width));
+                x += width + 2;
+            }
         }
         return items;
     }

@@ -67,7 +67,7 @@ public final class UiSupport {
                             UiDocument.Kind.COLUMN,
                             UiDocument.Kind.ITEM_SLOT,
                             UiDocument.Kind.READ_ONLY_SLOT);
-            case CHAT_COMPOSER -> Set.of(UiDocument.Kind.CHAT_TOOLBAR, UiDocument.Kind.BUTTON);
+            case CHAT_COMPOSER -> Set.of(UiDocument.Kind.CHAT_TOOLBAR, UiDocument.Kind.BUTTON, UiDocument.Kind.DROPDOWN);
         };
     }
 
@@ -76,6 +76,7 @@ public final class UiSupport {
         var result = new HashSet<UiDocument.Kind>();
         for (var kind : components(surface))
             if (UiDocument.minimumSchema(kind) <= schema) result.add(kind);
+        if (surface == UiDocument.Surface.CHAT_COMPOSER && schema < 37) result.remove(UiDocument.Kind.DROPDOWN);
         return Set.copyOf(result);
     }
 

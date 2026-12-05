@@ -33,6 +33,7 @@ final class RemoteMediaView extends AbstractWidget {
         private MediaView view;
         private Future<UiImageTransfer.Image> pending;
         private Future<Boolean> saving;
+        private Future<?> audio;
         private UiImageTransfer.Image image;
         private DynamicTexture texture;
         private int frame;
@@ -49,6 +50,10 @@ final class RemoteMediaView extends AbstractWidget {
 
         void click() {
             if (expired() || pending != null) return;
+            if (voice()) {
+                toggleVoice();
+                return;
+            }
             if (image != null) {
                 playing = !playing;
                 lastFrameTime = 0;
@@ -61,8 +66,48 @@ final class RemoteMediaView extends AbstractWidget {
             } catch (RejectedExecutionException full) { failed = true; }
         }
 
+        boolean voice() { return view.content().format() == MediaView.Format.WAV; }
+
+        private void toggleVoice() {
+            if (audio != null) {
+                audio.cancel(true);
+                audio = null;
+                return;
+            }
+            MediaView requested = view;
+            try {
+                audio = WORKERS.submit(() -> {
+                    byte[] data = UiImageTransfer.fetch(requested, System.nanoTime() + TimeUnit.SECONDS.toNanos(12));
+                    try (var bytes = new java.io.ByteArrayInputStream(data);
+                         var stream = javax.sound.sampled.AudioSystem.getAudioInputStream(bytes);
+                         var line = javax.sound.sampled.AudioSystem.getClip()) {
+                        var format = stream.getFormat();
+                        if (!javax.sound.sampled.AudioFormat.Encoding.PCM_SIGNED.equals(format.getEncoding())
+                                || format.getSampleRate() != 16000 || format.getSampleSizeInBits() != 16
+                                || format.getChannels() != 1 || format.isBigEndian()
+                                || stream.getFrameLength() <= 0 || stream.getFrameLength() > 160000)
+                            throw new java.io.IOException("Invalid voice note format");
+                        if (Thread.currentThread().isInterrupted()) return null;
+                        line.open(stream);
+                        line.start();
+                        while (line.getFramePosition() < line.getFrameLength() && !Thread.currentThread().isInterrupted())
+                            Thread.sleep(25L);
+                    }
+                    return null;
+                });
+                failed = false;
+            } catch (RejectedExecutionException full) { failed = true; }
+        }
+
         void tick() {
             if (expired()) { clear(); return; }
+            if (audio != null && audio.isDone()) {
+                try { audio.get(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                catch (java.util.concurrent.ExecutionException failure) { failed = true; }
+                catch (java.util.concurrent.CancellationException cancelled) { }
+                finally { audio = null; }
+            }
             if (saving != null && saving.isDone()) {
                 try { saved = saving.get(); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
@@ -131,6 +176,11 @@ final class RemoteMediaView extends AbstractWidget {
         }
 
         void clear() {
+            if (audio != null) {
+                audio.cancel(true);
+                WORKERS.purge();
+                audio = null;
+            }
             if (pending != null) {
                 pending.cancel(true);
                 WORKERS.purge();
@@ -194,6 +244,7 @@ final class RemoteMediaView extends AbstractWidget {
             String text = resource.expired() ? ClientBridge.text("ui_media_expired").getString()
                     : resource.pending != null ? ClientBridge.text("ui_media_loading").getString()
                     : resource.failed ? ClientBridge.text("ui_media_failed").getString()
+                    : resource.voice() ? ClientBridge.text(resource.audio == null ? "ui_voice_play" : "ui_voice_play_stop").getString()
                     : ClientBridge.text("ui_media_load", Component.literal(resource.view.origin().getAuthority())).getString();
             graphics.drawString(font, font.plainSubstrByWidth(text, width - 8), x + 4, y + 4, 0xffeeeeff, false);
             if (height >= 28) graphics.drawString(font, font.plainSubstrByWidth(getMessage().getString(), width - 8), x + 4, y + 16, 0xffb7bac9, false);

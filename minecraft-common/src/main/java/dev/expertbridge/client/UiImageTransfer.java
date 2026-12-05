@@ -42,7 +42,7 @@ final class UiImageTransfer {
         java.nio.file.Files.write(target, verified, java.nio.file.StandardOpenOption.CREATE_NEW);
     }
 
-    private static byte[] fetch(MediaView view, long deadline) throws Exception {
+    static byte[] fetch(MediaView view, long deadline) throws Exception {
         var ref = view.content();
         validateLive(ref, deadline);
         var connection = (HttpsURLConnection) view.origin().resolve(ref.path()).toURL().openConnection(Proxy.NO_PROXY);

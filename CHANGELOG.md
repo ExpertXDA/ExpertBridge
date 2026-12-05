@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.2
+
+- Added viewport-sized UI layouts and scrollable menus in the standard chat composer.
+- Added image and voice note attachments in the chat composer. Preview refreshes preserve pending toolbar input.
+- Added an on-screen video source picker for live channels and render the local player's model skin in portraits.
+- Added delegated PCM processing for speech channels with scoped microphone consent.
+
 ## 4.0.1
 
 - Preserves colors and formatting in Bridge chat entries on clients that support styled notices.

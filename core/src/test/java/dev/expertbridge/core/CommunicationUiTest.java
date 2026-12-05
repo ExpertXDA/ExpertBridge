@@ -90,6 +90,39 @@ final class CommunicationUiTest {
         assertInstanceOf(ClientNoticeWire.ToastDismiss.class, packets.getLast());
     }
 
+    @Test void mediaPreviewRefreshDoesNotRejectTheNextToolbarClick() {
+        UUID player = UUID.randomUUID();
+        var ui = new ServerUis(id -> true, (id, data) -> {}, () -> 1000, error -> fail(error));
+        ui.negotiate(player, 7, 37);
+        var owner = ui.register("demo");
+        var actions = new ArrayList<Uis.Action>();
+        owner.onAction(actions::add);
+        var session = owner.chatComposer(player, toolbar(java.util.Map.of(), true));
+        ui.receive(player, new Wire.UiReady(7, session, 1));
+        ui.receive(player, new Wire.UiAction(7, session, 1, 0, "bar", "OPEN"));
+
+        var image = new MediaView(URI.create("https://example.test"), new MediaView.Ref("photo",
+                MediaView.Format.PNG, "0".repeat(64), 12, 12, 128, 100000, "/images/photo",
+                "lease-token-for-tests"), "Photo", false);
+        var previews = java.util.Map.of("photo", image);
+        assertTrue(owner.updateLive(player, session, toolbar(previews, true)));
+        ui.receive(player, new Wire.UiAction(7, session, 1, 1, "voice", ""));
+        assertEquals(List.of("bar", "voice"), actions.stream().map(Uis.Action::key).toList());
+
+        assertTrue(owner.updateLive(player, session, toolbar(previews, false)));
+        ui.receive(player, new Wire.UiAction(7, session, 1, 2, "voice", ""));
+        assertEquals(2, actions.size());
+    }
+
+    private static UiDocument toolbar(java.util.Map<String, MediaView> previews, boolean voiceEnabled) {
+        var voice = UiNodes.node("voice", UiDocument.Kind.BUTTON).text("Voice note")
+                .action(new ActionId("demo:voice")).enabled(voiceEnabled).build();
+        var root = UiNodes.node("bar", UiDocument.Kind.CHAT_TOOLBAR).action(new ActionId("demo:lifecycle"))
+                .tooltip(ChatSurface.SPLIT_TOOLBAR).chatToolbar(new ChatSurface(ChatSurface.Anchor.LEFT, "", previews))
+                .add(voice).build();
+        return new UiDocument(new ActionId("demo:toolbar"), 37, root, UiDocument.Surface.CHAT_COMPOSER);
+    }
+
     @Test void rejectsMediaOriginsAndKeepsBearerOutOfDiagnostics() {
         String bearer = "lease-token-for-tests";
         var ref = new MediaView.Ref("image", MediaView.Format.PNG, "0".repeat(64), 1, 1, 80, 100000,

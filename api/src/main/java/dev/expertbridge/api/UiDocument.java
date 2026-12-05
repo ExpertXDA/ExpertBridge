@@ -4,8 +4,10 @@ import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
 public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = 36, MAX_NODES = 1024, MAX_DEPTH = 24;
+    public static final int SCHEMA = 37, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
+    public static final String VIEWPORT_WINDOW = "bridge.window/flat/viewport/1";
+    public static final String GROW = "bridge.layout/grow/1";
 
     public static boolean validOpaqueKey(String value) {
         return value != null && value.matches("[a-zA-Z0-9_.-]{1,96}");
@@ -345,9 +347,11 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             if (control instanceof UiItemGrid grid && (bounds.width() < grid.columns() * 18 || bounds.height() < grid.rows() * 18))
                 throw new IllegalArgumentException("Item grid does not fit its bounds");
             if (kind == Kind.CHAT_TOOLBAR && (children.size() > 5 || action == null || children.stream().anyMatch(
-                    child -> child.kind() != Kind.BUTTON || !(child.control() instanceof Plain)
+                    child -> child.kind() != Kind.BUTTON && child.kind() != Kind.DROPDOWN
                             || child.action() == null || !child.children().isEmpty() || child.text().isBlank())))
                 throw new IllegalArgumentException("A chat toolbar requires a lifecycle action and up to five buttons");
+            if (kind == Kind.CHAT_TOOLBAR && children.stream().filter(child -> child.kind() == Kind.DROPDOWN).count() > 1)
+                throw new IllegalArgumentException("A chat toolbar supports one dropdown");
             if (control instanceof ChatSurface toolbar && !toolbar.windowButton().isEmpty()
                     && children.stream().noneMatch(child -> child.key().equals(toolbar.windowButton())))
                 throw new IllegalArgumentException("Unknown chat window button");
@@ -503,6 +507,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Foreign action namespace");
         if (node.kind() == Kind.LOCAL_DRAFT && schema < 33)
             throw new IllegalArgumentException("Local drafts require UI schema 33");
+        if (schema < 37 && schema37(node))
+            throw new IllegalArgumentException("This layout requires UI schema 37");
         if (node.kind() == Kind.CHAT_TOOLBAR && (depth != 1 || schema < 33))
             throw new IllegalArgumentException("Chat toolbar requires schema 33 and root placement");
         if (node.control() instanceof MeasuredList list && (schema < 33 || list.rows().stream()
@@ -620,7 +626,20 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         };
     }
 
+    private static boolean schema37(Node node) {
+        return node.kind() == Kind.COLUMN && node.tooltip().equals(VIEWPORT_WINDOW)
+                || node.kind() == Kind.LIVE_VIDEO && node.tooltip().equals(UiLiveVideo.SHARE_BUTTON)
+                || node.control() instanceof AttachmentInput input && input.formats().contains(MediaView.Format.WAV)
+                || node.control() instanceof MediaView media && media.content().format() == MediaView.Format.WAV
+                || node.control() instanceof ChatSurface toolbar && (node.tooltip().equals(ChatSurface.SPLIT_TOOLBAR)
+                        || node.children().stream().anyMatch(child -> child.kind() == Kind.DROPDOWN)
+                        || toolbar.entryMedia().values().stream().anyMatch(media -> media.content().format() == MediaView.Format.WAV))
+                || node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(
+                        row -> row.media() != null && row.media().content().format() == MediaView.Format.WAV);
+    }
+
     private static int minimumSchema(Node node) {
+        if (schema37(node)) return 37;
         int required =
                 Math.max(
                         minimumSchema(node.kind()),

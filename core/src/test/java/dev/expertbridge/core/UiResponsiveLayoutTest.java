@@ -6,6 +6,32 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UiResponsiveLayoutTest {
+    @Test void viewportWindowGivesEmptyHistoryTheSameSpaceAsPopulatedHistory() {
+        var history = UiNodes.node("history", UiDocument.Kind.MEASURED_LIST).size(402, 25)
+                .action(new ActionId("demo:history"))
+                .measuredList(new MeasuredList(1, "", "", 16, 25, true, List.of())).build();
+        var composer = UiNodes.node("composer", UiDocument.Kind.TEXT_FIELD).size(400, 20)
+                .action(new ActionId("demo:send")).build();
+        var thread = UiNodes.node("thread", UiDocument.Kind.COLUMN).size(402, 75).tooltip(UiDocument.GROW)
+                .add(history, composer).build();
+        var nav = UiNodes.node("sidebar", UiDocument.Kind.COLUMN).size(174, 75).build();
+        var workspace = UiNodes.node("workspace", UiDocument.Kind.ROW).size(580, 75).tooltip(UiDocument.GROW)
+                .add(nav, thread).build();
+        var root = UiNodes.node("root", UiDocument.Kind.COLUMN).size(580, 75)
+                .tooltip(UiDocument.VIEWPORT_WINDOW).add(workspace).build();
+        assertThrows(IllegalArgumentException.class, () -> new UiDocument(new ActionId("demo:window"), 36, root));
+        for (int[] viewport : new int[][] {{320, 220}, {854, 480}, {1146, 456}}) {
+            var window = UiResponsiveLayout.window(root, viewport[0], viewport[1], (text, width) -> 9);
+            assertEquals(viewport[0] - 32, window.bounds().width());
+            assertEquals(viewport[1] - 48, window.bounds().height());
+            var row = window.children().getFirst();
+            var expanded = row.children().getLast();
+            assertEquals(window.bounds().height(), expanded.bounds().height());
+            assertEquals(expanded.bounds().height() - 24, expanded.children().getFirst().bounds().height());
+            assertEquals(20, expanded.children().getLast().bounds().height());
+        }
+    }
+
     private UiDocument.Node pane(String key) {
         return UiNodes.node(key,UiDocument.Kind.SCROLL).size(280,118).add(
             UiNodes.node(key+".body",UiDocument.Kind.COLUMN).size(280,100).add(

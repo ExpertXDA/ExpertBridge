@@ -46,6 +46,8 @@ public final class RemoteUiScreen extends Screen {
     private long videoGestureUntil;
     private VideoVoice videoVoice;
 
+    private boolean openingVideoPicker;
+
     private record VideoVoice(String key, UiLiveVideo view) { }
 
     boolean allowsVoiceForLiveVideo(MultimediaClientLink link) {
@@ -185,7 +187,8 @@ public final class RemoteUiScreen extends Screen {
     private final Map<String, Integer> viewHeights = new HashMap<>();
 
     private boolean flatWindow() {
-        return compactWindow() || snapshot.document().root().tooltip().equals("bridge.window/flat/1");
+        return compactWindow() || UiResponsiveLayout.viewport(snapshot.document().root())
+                || snapshot.document().root().tooltip().equals("bridge.window/flat/1");
     }
 
     private boolean compactWindow() {
@@ -872,7 +875,13 @@ public final class RemoteUiScreen extends Screen {
         int left = Math.max(8, (width - (int) root.bounds().width()) / 2);
         boolean flat = flatWindow();
         int top = illustrated() ? Math.max(36, (height - (int) root.bounds().height()) / 2 + 6) : 30;
-        if (flat) {
+        if (UiResponsiveLayout.viewport(root)) {
+            top = Math.min(35, height / 2);
+            surfaceX = Math.max(3, left - 5);
+            surfaceY = Math.max(3, top - 23);
+            surfaceWidth = Math.min(width - 3 - surfaceX, (int) root.bounds().width() + 10);
+            surfaceHeight = Math.max(1, height - 10 - surfaceY);
+        } else if (flat) {
             int content = (int) snapshot.document().root().bounds().height();
             // Responsive flow may grow for wrapped labels. Use its actual child extent when taller.
             if (root.kind() == UiDocument.Kind.COLUMN) {
@@ -1558,6 +1567,19 @@ public final class RemoteUiScreen extends Screen {
                 }
                 if (!dropdown.isMouseOver(event.x(), event.y())) dropdown.closePopup();
             }
+        if (event.button() == 0) for (var placed : labels) {
+            if (!(placed.node.control() instanceof UiLiveVideo video)
+                    || !placed.node.tooltip().equals(UiLiveVideo.SHARE_BUTTON)
+                    || !placed.clip.contains(event.x(), event.y())) continue;
+            if (!canShareVideo(placed, video)) return true;
+            if (ClientMultimediaVideo.sharing(video.channel())) ClientMultimediaVideo.stopSharing();
+            else {
+                openingVideoPicker = true;
+                try { minecraft.setScreen(new BridgeVideoSourceScreen(this, ClientMultimedia.video(), video.channel())); }
+                finally { openingVideoPicker = false; }
+            }
+            return true;
+        }
         var previewPlaces = new ArrayList<>(labels);
         Collections.reverse(previewPlaces);
         for (var placed : previewPlaces) {
@@ -1876,7 +1898,14 @@ public final class RemoteUiScreen extends Screen {
                         p.y + p.height,
                         theme.interactive());
             } else if (p.node.control() instanceof UiLiveVideo video) {
-                ClientMultimediaVideo.VIEWS.renderEmbedded(g, video, p.node.text(),
+                if (p.node.tooltip().equals(UiLiveVideo.SHARE_BUTTON)) {
+                    boolean available = canShareVideo(p, video);
+                    g.fill(p.x, p.y, p.x + p.width, p.y + p.height, theme.elevated());
+                    var label = ClientBridge.text(ClientMultimediaVideo.sharing(video.channel())
+                            ? "media_capture_stop_short" : "media_capture_choose");
+                    g.drawCenteredString(font, label, p.x + p.width / 2, p.y + 4,
+                            available ? theme.text() : theme.muted());
+                } else ClientMultimediaVideo.VIEWS.renderEmbedded(g, video, p.node.text(),
                         enabled.contains(p.node.key()), p.x, p.y, p.width, p.height, theme.background(), theme.muted());
             } else if (p.node.control() instanceof UiItemGrid itemGrid) {
                 var stacks = itemGrids.getOrDefault(p.node.key(), List.of());
@@ -2149,13 +2178,23 @@ public final class RemoteUiScreen extends Screen {
         else super.onClose();
     }
 
+    private boolean canShareVideo(Placed placed, UiLiveVideo video) {
+        return enabled.contains(placed.node.key())
+                && ClientMultimediaVideo.publishers(ClientMultimedia.video()).contains(video.channel());
+    }
+
     public void closeRemote() {
         remoteClose = true;
-        if (minecraft.screen == this) minecraft.setScreen(null);
+        if (minecraft.screen == this) minecraft.setScreen(ClientBridge.active() ? returnScreen : null);
+        else if (minecraft.screen instanceof BridgeVideoSourceScreen picker && picker.remoteParent() == this) {
+            minecraft.setScreen(null);
+            removed();
+        }
     }
 
     @Override
     public void removed() {
+        if (openingVideoPicker) return;
         ClientVoiceMix.save();
         if (ClientBridge.active()) for (var label : labels) {
             if (label.node.control() instanceof UiLiveVideo video && enabled.contains(label.node.key())

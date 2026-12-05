@@ -36,11 +36,27 @@ abstract class ChatScreenMixin extends Screen {
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
     private void expertbridge$toolbarClick(MouseButtonEvent event, boolean repeated, CallbackInfoReturnable<Boolean> info) {
         boolean command = expertbridge$commandActive();
-        if (!command && ClientChatToolbar.clickPreview(event)) { info.setReturnValue(true); return; }
         if (event.button() != 0) return;
-        if ((!command && ClientInteractiveToasts.click(width, height, event.x(), event.y()))
-                || ClientChatToolbar.click((ChatScreen) (Object) this, width, height, event.x(), event.y(), command))
+        if (ClientChatToolbar.click((ChatScreen) (Object) this, width, height, event.x(), event.y(), command)) {
             info.setReturnValue(true);
+            return;
+        }
+        if (!command && ClientChatToolbar.clickPreview(event)) { info.setReturnValue(true); return; }
+        if (!command && ClientInteractiveToasts.click(width, height, event.x(), event.y()))
+            info.setReturnValue(true);
+    }
+
+    @Inject(method = "mouseScrolled", at = @At("HEAD"), cancellable = true)
+    private void expertbridge$scrollToolbar(double x, double y, double horizontal, double vertical,
+                                            CallbackInfoReturnable<Boolean> info) {
+        if (!expertbridge$commandActive() && ClientChatToolbar.scroll((ChatScreen) (Object) this, width, height, x, y, vertical))
+            info.setReturnValue(true);
+    }
+
+    @Inject(method = "keyPressed", at = @At("HEAD"), cancellable = true)
+    private void expertbridge$closeDropdown(net.minecraft.client.input.KeyEvent event, CallbackInfoReturnable<Boolean> info) {
+        if (event.key() == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE
+                && ClientChatToolbar.dismissDropdown((ChatScreen) (Object) this)) info.setReturnValue(true);
     }
 
     @Inject(method = "removed", at = @At("HEAD"))

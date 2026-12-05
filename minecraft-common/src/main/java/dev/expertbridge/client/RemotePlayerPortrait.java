@@ -38,11 +38,13 @@ final class RemotePlayerPortrait {
             UiPresentation style) {
         var client = Minecraft.getInstance();
         if (pending.size() > 48) pending.keySet().removeIf(key -> !key.equals(portrait));
-        var future = pending.computeIfAbsent(portrait, this::lookup);
-        var skin =
-                future.isCompletedExceptionally()
-                        ? Optional.<PlayerSkin>empty()
-                        : future.getNow(Optional.empty());
+        var local = client.player;
+        boolean ownPortrait = local != null && local.getUUID().equals(portrait.player())
+                && portrait.textures().isEmpty();
+        var future = ownPortrait ? null : pending.computeIfAbsent(portrait, this::lookup);
+        var skin = ownPortrait ? Optional.of(local.getSkin())
+                : future.isCompletedExceptionally() ? Optional.<PlayerSkin>empty()
+                : future.getNow(Optional.empty());
         if (skin.isEmpty()) {
             diagnostics.put(portrait.player(), future.isDone() ? "UNAVAILABLE" : "LOADING");
             ArcaneSurface.diamond(
@@ -51,7 +53,7 @@ final class RemotePlayerPortrait {
                     y + height * .4,
                     Math.min(width, height) * .16,
                     style.theme().muted());
-            g.drawWordWrap(
+            if (width >= 55 && height >= 56) g.drawWordWrap(
                     client.font,
                     net.minecraft.network.chat.Component.literal(
                             future.isDone() ? "Нет скина" : "…"),

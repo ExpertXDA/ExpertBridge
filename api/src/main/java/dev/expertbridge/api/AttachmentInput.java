@@ -3,14 +3,15 @@ package dev.expertbridge.api;
 import java.net.URI;
 import java.util.Set;
 
-/** One staged image slot. The endpoint returns the opaque accepted attachment ID as UTF-8 text. */
+/** One staged image or voice recording slot. The endpoint returns the opaque accepted attachment ID as UTF-8 text. */
 public record AttachmentInput(URI origin, String path, String bearer, long expiresAtMillis,
                               Set<MediaView.Format> formats, int maximumBytes) implements UiDocument.Control {
     public AttachmentInput {
         MediaView.requireOrigin(origin);
         MediaView.requireLease(path, bearer, expiresAtMillis);
         formats = Set.copyOf(formats);
-        if (formats.isEmpty() || maximumBytes < 1 || maximumBytes > MediaView.MAX_BYTES)
+        if (formats.isEmpty() || formats.contains(MediaView.Format.WAV) && formats.size() != 1
+                || maximumBytes < 1 || maximumBytes > MediaView.MAX_BYTES)
             throw new IllegalArgumentException("Invalid attachment limits");
     }
 

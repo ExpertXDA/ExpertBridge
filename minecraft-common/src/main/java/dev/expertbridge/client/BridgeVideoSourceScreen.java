@@ -12,6 +12,7 @@ import net.minecraft.network.chat.Component;
 final class BridgeVideoSourceScreen extends Screen {
     private final Screen parent;
     private final MultimediaClientLink link;
+    private final UUID fixedChannel;
     private List<VideoCapture.Source> sources = List.of(VideoCapture.GAME);
     private boolean discovering = true;
     private int sourceIndex;
@@ -27,11 +28,16 @@ final class BridgeVideoSourceScreen extends Screen {
     private int panelWidth;
 
     BridgeVideoSourceScreen(Screen parent, MultimediaClientLink link) {
+        this(parent, link, null);
+    }
+
+    BridgeVideoSourceScreen(Screen parent, MultimediaClientLink link, UUID fixedChannel) {
         super(ClientBridge.text("media_capture_choose"));
+        this.fixedChannel = fixedChannel;
         this.parent = parent;
         this.link = link;
         var channels = ClientMultimediaVideo.publishers(link);
-        if (channels.size() == 1) channel = channels.getFirst();
+        channel = fixedChannel != null ? fixedChannel : channels.size() == 1 ? channels.getFirst() : null;
         Thread.startVirtualThread(() -> {
             List<VideoCapture.Source> found = VideoCapture.sources();
             net.minecraft.client.Minecraft.getInstance().execute(() -> {
@@ -67,9 +73,9 @@ final class BridgeVideoSourceScreen extends Screen {
 
     @Override public void tick() {
         List<UUID> channels = ClientMultimediaVideo.publishers(link);
-        if (channel != null && !channels.contains(channel)) channel = null;
+        if (fixedChannel == null && channel != null && !channels.contains(channel)) channel = null;
         previousSource.active = nextSource.active = sourceButton.active = sources.size() > 1;
-        channelButton.active = !channels.isEmpty();
+        channelButton.active = fixedChannel == null && !channels.isEmpty();
         if (preview != null) preview.tick(minecraft);
         boolean preparing = preview != null && preview.running();
         previewButton.active = sources.get(sourceIndex) != VideoCapture.GAME && !preparing;
@@ -107,7 +113,9 @@ final class BridgeVideoSourceScreen extends Screen {
 
     private void startSharing() {
         if (link != ClientMultimedia.video() || preview != null && preview.running()) return;
-        if (ClientMultimediaVideo.share(link, channel, sources.get(sourceIndex), quality)) minecraft.setScreen(null);
+        if (ClientMultimediaVideo.share(link, channel, sources.get(sourceIndex), quality)) {
+            minecraft.setScreen(fixedChannel == null ? null : parent);
+        }
     }
 
     private void cycleSource(int step) {
@@ -153,6 +161,8 @@ final class BridgeVideoSourceScreen extends Screen {
     }
 
     @Override public void removed() { closePreview(); }
+    RemoteUiScreen remoteParent() { return parent instanceof RemoteUiScreen remote ? remote : null; }
+
     @Override public void onClose() { minecraft.setScreen(parent); }
     @Override public boolean isPauseScreen() { return false; }
 }
