@@ -1,4 +1,12 @@
 {
+  "expertbridge.update.title": "Доступен ExpertBridge %s",
+  "expertbridge.update.description": "ExpertBridge скачает обновление с GitHub, сохранит предыдущую версию и перезапустит Minecraft.",
+  "expertbridge.update.download": "Обновить и перезапустить",
+  "expertbridge.update.later": "Позже",
+  "expertbridge.update.progress": "Скачивается ExpertBridge %s…",
+  "expertbridge.update.failed": "Не удалось обновить ExpertBridge",
+  "expertbridge.update.manual": "Можно скачать JAR с GitHub и заменить его вручную после закрытия Minecraft.",
+  "expertbridge.update.manual_download": "Скачать JAR",
   "expertbridge.once": "Один раз",
   "expertbridge.remember": "Запомнить",
   "expertbridge.deny": "Отказать",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.1
+
+- Check GitHub at game startup, then download, verify and install a compatible stable release after confirmation. Restart the game and keep the previous JAR for rollback.
+
 ## 4.0.4
 
 - Reuse the active microphone for voice notes and report capture errors separately.

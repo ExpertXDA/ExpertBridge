@@ -1,6 +1,7 @@
 package dev.expertbridge.neoforge;
 
 import dev.expertbridge.client.ClientBridge;
+import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.minecraft.BridgePayload;
 
 import net.neoforged.api.distmarker.Dist;
@@ -14,6 +15,8 @@ import net.neoforged.neoforge.common.NeoForge;
 @Mod(value = "expertbridge", dist = Dist.CLIENT)
 public final class NeoClient {
     public NeoClient(IEventBus bus) {
+        ClientUpdateNotice.start("neoforge", () -> net.neoforged.fml.ModList.get()
+                .getModFileById("expertbridge").getFile().getFilePath());
         dev.expertbridge.client.ClientAvatarRenderEvents.install(new NeoAvatarRenderEvents());
         ClientBridge.animationCompatibility(net.neoforged.fml.ModList.get()::isLoaded);
         bus.addListener(

@@ -1,6 +1,7 @@
 package dev.expertbridge.forge;
 
 import dev.expertbridge.client.ClientBridge;
+import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.client.AppliedCameraAccess;
 import dev.expertbridge.minecraft.BridgePayload;
 
@@ -17,6 +18,8 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 public final class ForgeClient {
     @SubscribeEvent
     public static void setup(FMLClientSetupEvent e) {
+        ClientUpdateNotice.start("forge", () -> net.minecraftforge.fml.ModList.get()
+                .getModFileById("expertbridge").getFile().getFilePath());
         dev.expertbridge.client.ClientAvatarRenderEvents.install(new ForgeAvatarRenderEvents());
         ClientBridge.animationCompatibility(net.minecraftforge.fml.ModList.get()::isLoaded);
         ForgeBridge.clientReceiver = ClientBridge::receive;

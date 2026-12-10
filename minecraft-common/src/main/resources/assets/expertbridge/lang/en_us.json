@@ -1,4 +1,12 @@
 {
+  "expertbridge.update.title": "ExpertBridge %s is available",
+  "expertbridge.update.description": "ExpertBridge will download the update from GitHub, keep a backup and restart Minecraft.",
+  "expertbridge.update.download": "Update and restart",
+  "expertbridge.update.later": "Later",
+  "expertbridge.update.progress": "Downloading ExpertBridge %s…",
+  "expertbridge.update.failed": "ExpertBridge could not update",
+  "expertbridge.update.manual": "You can download the JAR from GitHub and install it manually after closing Minecraft.",
+  "expertbridge.update.manual_download": "Download JAR",
   "expertbridge.once": "Allow once",
   "expertbridge.remember": "Remember",
   "expertbridge.deny": "Deny",

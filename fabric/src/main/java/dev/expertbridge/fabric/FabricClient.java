@@ -3,6 +3,7 @@ package dev.expertbridge.fabric;
 import dev.expertbridge.client.BridgeKeyControls;
 import dev.expertbridge.client.ClientBridge;
 import dev.expertbridge.client.ClientResourcePacks;
+import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.core.Wire;
 import dev.expertbridge.minecraft.BridgePayload;
 import dev.expertresourcepacks.api.PackCoordination;
@@ -25,6 +26,8 @@ public final class FabricClient implements ClientModInitializer {
 
     public void onInitializeClient() {
         FabricLoader loader = FabricLoader.getInstance();
+        ClientUpdateNotice.start("fabric", () -> loader.getModContainer("expertbridge").orElseThrow()
+                .getOrigin().getPaths().getFirst());
         BridgeKeyControls.modNames(id -> loader.getModContainer(id)
                 .map(mod -> mod.getMetadata().getName()).orElse(null));
         var providers = loader.getEntrypoints(PackCoordination.ENTRYPOINT, PackCoordination.class);

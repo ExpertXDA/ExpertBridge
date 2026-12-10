@@ -123,7 +123,9 @@ def main():
     roles = tuple(dict.fromkeys((*REQUIRED_ROLES, *loaders)))
     inputs = {role: build_artifact(role, version) for role in roles}
     inventory = {role: inspect_jar(path, role) for role, path in inputs.items()}
-    audit = {'version': version, 'revision': revision, 'jars': inventory,
+    with zipfile.ZipFile(inputs['fabric']) as fabric:
+        minecraft = json.loads(fabric.read('fabric.mod.json'))['depends']['minecraft']
+    audit = {'version': version, 'minecraft': minecraft, 'revision': revision, 'jars': inventory,
              'embeddedErp': embedded_erp(inputs['fabric'], args.erp_standalone)}
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)

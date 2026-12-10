@@ -1,6 +1,7 @@
 package dev.expertbridge.mixin;
 
 import dev.expertbridge.client.ClientBridge;
+import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.client.ClientWorldVisuals;
 
 import net.minecraft.client.Minecraft;
@@ -20,6 +21,7 @@ public class ClientTickMixin {
 
     @Inject(method = "tick", at = @At("TAIL"))
     private void bridge$tick(CallbackInfo ci) {
+        ClientUpdateNotice.tick((Minecraft) (Object) this);
         ClientBridge.tick();
     }
 }
