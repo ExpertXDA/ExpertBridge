@@ -828,6 +828,12 @@ public final class RemoteUiScreen extends Screen {
                 || !enabled.contains(node.key())
                 || pending.containsKey(node.key())
                 || !UiSupport.actionValue(node, value)) return false;
+        if (node.kind() == UiDocument.Kind.BUTTON && "bridge.voice-devices/1".equals(node.tooltip())) {
+            openingVideoPicker = true;
+            try { minecraft.setScreen(new BridgeVoiceDeviceScreen(this)); }
+            finally { openingVideoPicker = false; }
+            return true;
+        }
         var request =
                 new Wire.UiAction(
                         snapshot.epoch(), session(), revision(), sequence++, node.key(), value);
@@ -2247,6 +2253,10 @@ public final class RemoteUiScreen extends Screen {
         if (minecraft.screen == this) minecraft.setScreen(ClientBridge.active() ? returnScreen : null);
         else if (minecraft.screen instanceof BridgeVideoSourceScreen picker && picker.remoteParent() == this) {
             minecraft.setScreen(null);
+            removed();
+        }
+        else if (minecraft.screen instanceof BridgeVoiceDeviceScreen devices && devices.remoteParent() == this) {
+            minecraft.setScreen(returnScreen);
             removed();
         }
     }

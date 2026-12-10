@@ -48,6 +48,8 @@ final class SimpleVoiceGroups implements AutoCloseable {
     private record State(String name, boolean disabled, UUID group) {}
     private static final class Peer {
         final Set<UUID> groups = new HashSet<>();
+        final Map<UUID, String> managed = new HashMap<>();
+        UUID joinedManaged;
         final Map<UUID, State> states = new HashMap<>();
         long lastControl;
     }
@@ -90,7 +92,7 @@ final class SimpleVoiceGroups implements AutoCloseable {
             peers.computeIfAbsent(id, ignored -> new Peer());
             if (membership.containsKey(id) && (!permitted(player) || router.inManagedVoiceCall(id, links.apply(id)))) {
                 changeGroup(id, null);
-                joined(player, null, false);
+                if (peers.get(id).joinedManaged == null) joined(player, null, false);
             }
         }
         synchronize();
@@ -101,7 +103,7 @@ final class SimpleVoiceGroups implements AutoCloseable {
         return link != null && link.ready();
     }
 
-    private static boolean permitted(Player player) {
+    static boolean permitted(Player player) {
         return !player.isPermissionSet("voicechat.groups") || player.hasPermission("voicechat.groups");
     }
 
@@ -115,6 +117,12 @@ final class SimpleVoiceGroups implements AutoCloseable {
         try (var in = new DataInputStream(new ByteArrayInputStream(message))) {
             if (action.equals(LEAVE)) {
                 if (in.available() != 0) return;
+                if (peer.joinedManaged != null) {
+                    var menu = router.voiceMenus().get(peer.joinedManaged);
+                    if (menu != null && menu.joined(id)) menu.leave(id);
+                    synchronize();
+                    return;
+                }
                 if (membership.containsKey(id)) {
                     changeGroup(id, null);
                     joined(player, null, false);
@@ -126,7 +134,7 @@ final class SimpleVoiceGroups implements AutoCloseable {
                 player.sendMessage("You don't have permission to use voice groups.");
                 return;
             }
-            if (router.inManagedVoiceCall(id, links.apply(id))) {
+            if (!action.equals(JOIN) && router.inManagedVoiceCall(id, links.apply(id))) {
                 player.sendMessage("Leave your active call before joining a voice group.");
                 return;
             }
@@ -163,9 +171,23 @@ final class SimpleVoiceGroups implements AutoCloseable {
     }
 
     private void join(Player player, DataInputStream in) throws IOException {
-        var group = groups.get(MultimediaData.readId(in));
+        UUID key = MultimediaData.readId(in);
+        var group = groups.get(key);
         byte[] password = in.readBoolean() ? readLabel(in).getBytes(StandardCharsets.UTF_8) : null;
         if (in.available() != 0) return;
+        UUID playerId = player.getUniqueId();
+        var menu = router.voiceMenus().get(key);
+        if (menu != null && peers.get(playerId).managed.containsKey(key) && menu.visible(playerId) && password == null) {
+            if (menu.join(playerId)) {
+                changeGroup(playerId, null);
+                synchronize();
+            }
+            return;
+        }
+        if (router.inManagedVoiceCall(playerId, links.apply(playerId))) {
+            player.sendMessage("Leave your active call before joining a voice group.");
+            return;
+        }
         if (group == null || group.members().size() >= MAX_GROUP_SIZE && !group.members().contains(player.getUniqueId())) {
             player.sendMessage("That voice group is unavailable.");
             return;
@@ -206,6 +228,8 @@ final class SimpleVoiceGroups implements AutoCloseable {
     }
 
     private void synchronize() {
+        var menus = router.voiceMenus();
+        var activeMenus = new HashMap<UUID, UUID>();
         var online = new LinkedHashMap<UUID, Player>();
         peers.keySet().forEach(id -> {
             Player player = Bukkit.getPlayer(id);
@@ -213,6 +237,38 @@ final class SimpleVoiceGroups implements AutoCloseable {
         });
         online.forEach((id, viewer) -> {
             Peer peer = peers.get(id);
+            Map<UUID, String> visible = new HashMap<>();
+            menus.forEach((key, menu) -> {
+                try {
+                    if (!permitted(viewer) || !menu.visible(id)) return;
+                    String label = menu.label();
+                    if (label == null || !LABEL.matcher(label).matches()) return;
+                    visible.put(key, label);
+                    if (menu.joined(id)) activeMenus.put(id, key);
+                } catch (RuntimeException unavailable) {
+                    // Fail closed on a provider callback without publishing a private entry.
+                }
+            });
+            for (UUID key : List.copyOf(peer.managed.keySet())) {
+                if (visible.containsKey(key)) continue;
+                peer.managed.remove(key);
+                send(viewer, REMOVE, out -> MultimediaData.writeId(out, key));
+            }
+            visible.forEach((key, label) -> {
+                if (!label.equals(peer.managed.put(key, label))) send(viewer, ADD, out -> {
+                    MultimediaData.writeId(out, key);
+                    writeText(out, label);
+                    out.writeBoolean(false);
+                    out.writeBoolean(true);
+                    out.writeBoolean(false);
+                    out.writeShort(CompatibilityGroup.ISOLATED.ordinal());
+                });
+            });
+            UUID active = activeMenus.get(id);
+            if (!java.util.Objects.equals(active, peer.joinedManaged)) {
+                peer.joinedManaged = active;
+                joined(viewer, active, false);
+            }
             for (var known : List.copyOf(peer.groups)) {
                 if (groups.containsKey(known)) continue;
                 peer.groups.remove(known);
@@ -228,6 +284,9 @@ final class SimpleVoiceGroups implements AutoCloseable {
                     out.writeShort(group.type().ordinal());
                 });
             });
+        });
+        online.forEach((id, viewer) -> {
+            Peer peer = peers.get(id);
             for (var other : List.copyOf(peer.states.keySet())) {
                 if (online.containsKey(other) && viewer.canSee(online.get(other))) continue;
                 peer.states.remove(other);
@@ -236,7 +295,10 @@ final class SimpleVoiceGroups implements AutoCloseable {
             online.forEach((other, subject) -> {
                 if (!viewer.canSee(subject)) return;
                 var group = membership.get(other);
-                var state = new State(subject.getName(), disabled.test(other), group == null ? null : group.room().id());
+                UUID managed = activeMenus.get(other);
+                UUID room = managed != null && peer.managed.containsKey(managed) && router.voiceAudienceAllows(other, id)
+                        ? managed : group == null ? null : group.room().id();
+                var state = new State(subject.getName(), disabled.test(other), room);
                 if (!state.equals(peer.states.put(other, state))) send(viewer, STATE, out -> {
                     out.writeBoolean(state.disabled());
                     out.writeBoolean(false);

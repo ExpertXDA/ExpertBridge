@@ -56,14 +56,20 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
     private void microphone(MicrophonePacketEvent event) {
         var connection = event.getSenderConnection();
         if (event.isCancelled() || connection == null) return;
-        var link = links.get(connection.getPlayer().getUuid());
-        if (link != null && link.capture(event.getPacket().getOpusEncodedData(), false)) event.cancel();
+        UUID id = connection.getPlayer().getUuid();
+        var link = links.get(id);
+        if (link != null && (link.capture(event.getPacket().getOpusEncodedData(), false)
+                || router.inManagedVoiceCall(id, link))) event.cancel();
     }
 
     private void isolate(SoundPacketEvent<?> event) {
         var receiver = event.getReceiverConnection();
-        if (receiver != null && !SoundPacketEvent.SOURCE_PLUGIN.equals(event.getSource())
-                && links.containsKey(receiver.getPlayer().getUuid())) event.cancel();
+        if (closed || receiver == null || event.isCancelled()) return;
+        UUID receiverId = receiver.getPlayer().getUuid();
+        var sender = event.getSenderConnection();
+        if (sender != null && !router.voiceAudienceAllows(sender.getPlayer().getUuid(), receiverId)
+                || !SoundPacketEvent.SOURCE_PLUGIN.equals(event.getSource())
+                    && (sender == null || links.containsKey(receiverId))) event.cancel();
     }
 
     private static boolean active(VoicechatConnection link) {

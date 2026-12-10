@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Logger;
 import su.plo.voice.api.addon.AddonInitializer;
 import su.plo.voice.api.addon.InjectPlasmoVoice;
 import su.plo.voice.api.addon.annotation.Addon;
@@ -15,41 +16,99 @@ import su.plo.voice.api.event.EventPriority;
 import su.plo.voice.api.server.PlasmoVoiceServer;
 import su.plo.voice.api.server.audio.capture.ServerActivation;
 import su.plo.voice.api.server.audio.line.ServerSourceLine;
+import su.plo.voice.api.server.audio.source.BaseServerDirectSource;
+import su.plo.voice.api.server.audio.source.ServerAudioSource;
 import su.plo.voice.api.server.audio.source.ServerDirectSource;
+import su.plo.voice.api.server.audio.source.ServerPlayerSource;
 import su.plo.voice.api.server.event.audio.capture.PlayerServerActivationEvent;
+import su.plo.voice.api.server.event.audio.source.ServerSourceCreatedEvent;
 import su.plo.voice.api.server.player.VoicePlayer;
 import su.plo.voice.proto.data.audio.line.VoiceSourceLine;
 
 @Addon(id = "expertbridge", name = "ExpertBridge", version = "4.0", authors = {"ExpertX_DA"})
 final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
+    private static final String SPECTATOR_ADDON = "pv-addon-spectator";
     private final MultimediaRouter router;
+    private final Logger logger;
     private final Map<UUID, PlasmoLink> links = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> bridgeSources = ConcurrentHashMap.newKeySet();
     @InjectPlasmoVoice private PlasmoVoiceServer injected;
     private volatile PlasmoVoiceServer server;
+    private Object suppressedSpectator;
 
-    static ExternalMultimedia register(MultimediaRouter router) {
-        var integration = new PlasmoMultimedia(router);
+    static ExternalMultimedia register(BridgePlugin plugin, MultimediaRouter router) {
+        var integration = new PlasmoMultimedia(router, plugin.getLogger());
         PlasmoVoiceServer.getAddonsLoader().load(integration);
         return integration;
     }
 
-    private PlasmoMultimedia(MultimediaRouter router) { this.router = router; }
+    private PlasmoMultimedia(MultimediaRouter router, Logger logger) {
+        this.router = router;
+        this.logger = logger;
+    }
     @Override public Provider provider() { return Provider.PLASMO_VOICE; }
 
     @Override public void onAddonInitialize() {
         server = injected;
         server.getEventBus().register(this, PlayerServerActivationEvent.class, EventPriority.LOWEST, this::microphone);
+        server.getEventBus().register(this, ServerSourceCreatedEvent.class, EventPriority.LOWEST,
+                event -> protectSource(event.getSource()));
+        for (var line : server.getSourceLineManager().getLines()) line.getSources().forEach(this::protectSource);
+        suppressSpectatorRouting();
+    }
+
+    @Override public void tick(long now) { suppressSpectatorRouting(); }
+
+    private synchronized void suppressSpectatorRouting() {
+        var current = server;
+        if (current == null) return;
+        // This add-on rebroadcasts spectator PCM through anonymous static sources.
+        // Reinstall its listener on detach so Bridge only owns the policy while active.
+        var addon = current.getAddonManager().getAddon(SPECTATOR_ADDON).flatMap(container -> container.getInstance());
+        if (addon.isEmpty() || addon.get() == suppressedSpectator) return;
+        current.getEventBus().unregister(addon.get());
+        suppressedSpectator = addon.get();
+        logger.warning("Plasmo Voice spectator rebroadcast suspended: ExpertBridge applies directional voice privacy.");
+    }
+
+    private void protectSource(ServerAudioSource<?> source) {
+        if (source instanceof ServerPlayerSource player) {
+            UUID id = player.getPlayer().getInstance().getUuid();
+            source.<VoicePlayer>addFilter(listener -> {
+                UUID receiver = listener.getInstance().getUuid();
+                return server == null || !links.containsKey(receiver) && !managedCall(id)
+                        && router.voiceAudienceAllows(id, receiver);
+            });
+        } else if (source instanceof BaseServerDirectSource direct) {
+            source.<VoicePlayer>addFilter(listener -> {
+                var sender = direct.getSender();
+                UUID receiver = listener.getInstance().getUuid();
+                return server == null || sender == null
+                        || router.voiceAudienceAllows(sender.getInstance().getUuid(), receiver)
+                        && (bridgeSources.contains(source.getId()) || !managedCall(receiver) && !managedCall(sender.getInstance().getUuid()));
+            });
+        }
+    }
+
+    private boolean managedCall(UUID player) {
+        var link = links.get(player);
+        return link != null && router.inManagedVoiceCall(player, link);
     }
 
     private void microphone(PlayerServerActivationEvent event) {
         var player = event.getPlayer();
-        if (!PlasmoWire.ACTIVATION.equals(event.getActivation().getId())
-                || event.getResult() == ServerActivation.Result.HANDLED || player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
+        if (event.getResult() == ServerActivation.Result.HANDLED) return;
         var id = player.getInstance().getUuid();
         var link = links.get(id);
-        if (link != null && link.service.getMuteManager().getMute(id).isEmpty()
-                && link.capture(event.getPacket().getData(), event.getPacket().isStereo()))
-            event.setResult(ServerActivation.Result.HANDLED);
+        if (!PlasmoWire.ACTIVATION.equals(event.getActivation().getId())) {
+            if (managedCall(id)) event.setResult(ServerActivation.Result.HANDLED);
+            return;
+        }
+        if (player.isMicrophoneMuted() || player.isVoiceDisabled()) return;
+        if (link != null && link.service.getMuteManager().getMute(id).isEmpty()) {
+            boolean captured = link.capture(event.getPacket().getData(), event.getPacket().isStereo());
+            if (captured || router.inManagedVoiceCall(id, link)) event.setResult(ServerActivation.Result.HANDLED);
+        }
     }
 
     private static boolean active(PlasmoVoiceServer api, UUID id) {
@@ -78,7 +137,14 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
         var current = server;
         server = null;
         links.values().forEach(Link::close);
-        if (current != null) current.getEventBus().unregister(this);
+        if (current != null) {
+            current.getEventBus().unregister(this);
+            Object spectator = suppressedSpectator;
+            suppressedSpectator = null;
+            if (spectator != null && current.getAddonManager().getAddon(spectator).isPresent()) {
+                current.getEventBus().register(spectator, spectator);
+            }
+        }
     }
 
     @Override public void close() {
@@ -126,6 +192,7 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
                 try {
                     encoder.open();
                     source = sourceLine.createDirectSource(receiver, false);
+                    bridgeSources.add(source.getId());
                 } catch (Exception failure) {
                     encoder.close();
                     throw failure;
@@ -144,12 +211,15 @@ final class PlasmoMultimedia implements ExternalMultimedia, AddonInitializer {
         @Override void release() {
             if (mono != null) mono.close();
             if (stereo != null) stereo.close();
-            streams.values().forEach(PlasmoLink::closeStream);
+            streams.values().forEach(this::closeStream);
         }
 
-        private static void closeStream(PlaybackStream<ServerDirectSource, AudioEncoder> stream) {
+        private void closeStream(PlaybackStream<ServerDirectSource, AudioEncoder> stream) {
             try { stream.channel.remove(); }
-            finally { stream.encoder.close(); }
+            finally {
+                bridgeSources.remove(stream.channel.getId());
+                stream.encoder.close();
+            }
         }
         @Override void detach() { links.remove(id, this); }
     }

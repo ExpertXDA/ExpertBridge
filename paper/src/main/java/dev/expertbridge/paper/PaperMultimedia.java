@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 
 /** Bridges the owner-thread game session to independently started media listeners. */
 final class PaperMultimedia implements AutoCloseable {
@@ -29,6 +30,7 @@ final class PaperMultimedia implements AutoCloseable {
     private final EnumMap<Provider, ExternalMultimedia> external = new EnumMap<>(Provider.class);
     private final Map<UUID, MultimediaControl.AudioStatus> sentStatus = new HashMap<>();
     private final EnumMap<Provider, String> attachmentErrors = new EnumMap<>(Provider.class);
+    private boolean unknownVanishWarned;
     private final String bindAddress;
     private final long idleNanos;
     private volatile boolean closed;
@@ -66,13 +68,14 @@ final class PaperMultimedia implements AutoCloseable {
         }
         router = new MultimediaRouter(ignored -> { },
                 error -> plugin.getLogger().warning("A multimedia API subscriber failed: " + error.getClass().getSimpleName()));
+        router.replaceVoiceAudience(Map.of());
         bridge.configureMultimedia(router, this::preference, this::retire);
         if (lanes.containsKey(Medium.AUDIO)) {
             optional("voicechat", "simple-voice-chat", () -> SimpleVoiceMultimedia.register(plugin, router),
                     () -> new SimpleVoiceNative(plugin, router, bindAddress,
                             config.getInt("multimedia.native.svc-port", 24454), idleNanos,
                             config.getBoolean("multimedia.native.svc-groups", true)));
-            optional("PlasmoVoice", "plasmo-voice", () -> PlasmoMultimedia.register(router),
+            optional("PlasmoVoice", "plasmo-voice", () -> PlasmoMultimedia.register(plugin, router),
                     () -> new PlasmoVoiceNative(plugin, router, bindAddress,
                             config.getInt("multimedia.native.plasmo-port", 24455), idleNanos));
             router.externalAvailable(id -> {
@@ -162,6 +165,7 @@ final class PaperMultimedia implements AutoCloseable {
 
     synchronized void tick() {
         if (closed) return;
+        if (lanes.containsKey(Medium.AUDIO)) refreshAudience();
         long now = System.nanoTime();
         for (var entry : lanes.entrySet()) {
             var medium = entry.getKey();
@@ -170,12 +174,78 @@ final class PaperMultimedia implements AutoCloseable {
             // Assign providers to new audio participants before considering a native listener.
             if (medium == Medium.AUDIO && (providersAt == 0 || now - providersAt >= 500_000_000L
                     || !viewers.equals(lane.members))) {
-                updateProviders(lane, viewers);
+                updateProviders(lane, externalViewers(viewers));
                 providersAt = now;
             }
             tickLane(medium, lane, viewers, now);
         }
         for (var adapter : external.values()) adapter.tick(now);
+    }
+
+    /**
+     * Snapshot Bukkit visibility on the server thread.  The router deliberately
+     * never calls Player#canSee from a provider worker: vanish implementations are
+     * free to keep thread-confined state, and a stale/unknown snapshot must deny
+     * hidden audio instead of leaking it.
+     */
+    private void refreshAudience() {
+        var online = java.util.List.copyOf(Bukkit.getOnlinePlayers());
+        var hiddenByBukkit = new java.util.HashSet<UUID>();
+        var visibility = new HashMap<UUID, Set<UUID>>();
+        for (var receiver : online) {
+            var visible = new java.util.HashSet<UUID>();
+            for (var source : online) {
+                UUID sourceId = source.getUniqueId();
+                if (receiver == source || receiver.canSee(source)) visible.add(sourceId);
+                else hiddenByBukkit.add(sourceId);
+            }
+            visibility.put(receiver.getUniqueId(), visible);
+        }
+        var unresolved = new java.util.HashSet<UUID>();
+        for (var source : online) {
+            if (!hiddenByBukkit.contains(source.getUniqueId()) && source.hasMetadata("vanished")
+                    && source.getMetadata("vanished").stream().anyMatch(value -> value.asBoolean())) {
+                unresolved.add(source.getUniqueId());
+            }
+        }
+        if (!unresolved.isEmpty() && !unknownVanishWarned) {
+            plugin.getLogger().warning("Vanish marks a player hidden without a Bukkit visibility policy. "
+                    + "Their outgoing voice is blocked until listener visibility can be resolved.");
+        }
+        unknownVanishWarned = !unresolved.isEmpty();
+        var snapshot = new HashMap<UUID, MultimediaRouter.AudienceState>();
+        for (var receiver : online) {
+            var visible = visibility.get(receiver.getUniqueId());
+            visible.removeAll(unresolved);
+            snapshot.put(receiver.getUniqueId(), new MultimediaRouter.AudienceState(
+                    receiver.getGameMode() == GameMode.SPECTATOR, visible));
+        }
+        router.replaceVoiceAudience(snapshot);
+    }
+
+    private Set<UUID> externalViewers(Set<UUID> listeners) {
+        // A stock Simple client needs a control connection before it can join a listed room.
+        // Establishing this connection grants neither receive nor publish access to the room.
+        if (!(external.get(Provider.SIMPLE_VOICE_CHAT) instanceof SimpleVoiceNative simple)) return listeners;
+        var menus = router.voiceMenus().values();
+        if (menus.isEmpty()) return listeners;
+        var viewers = new java.util.HashSet<>(listeners);
+        for (var player : Bukkit.getOnlinePlayers()) {
+            UUID id = player.getUniqueId();
+            if (viewers.contains(id) || !simple.canConnect(id) || !SimpleVoiceGroups.permitted(player)
+                    || provider(id) != Provider.SIMPLE_VOICE_CHAT) continue;
+            for (var menu : menus) {
+                try {
+                    if (menu.visible(id)) {
+                        viewers.add(id);
+                        break;
+                    }
+                } catch (RuntimeException ignored) {
+                    // A failed plug-in callback cannot authorize an invitation.
+                }
+            }
+        }
+        return viewers;
     }
 
     private void updateProviders(Lane audioLane, Set<UUID> viewers) {

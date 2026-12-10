@@ -227,7 +227,8 @@ final class ClientRemoteUi {
     private static RemoteUiScreen remoteScreen() {
         var screen = Minecraft.getInstance().screen;
         if (screen instanceof RemoteUiScreen remote) return remote;
-        return screen instanceof BridgeVideoSourceScreen picker ? picker.remoteParent() : null;
+        if (screen instanceof BridgeVideoSourceScreen picker) return picker.remoteParent();
+        return screen instanceof BridgeVoiceDeviceScreen devices ? devices.remoteParent() : null;
     }
 
     private void ready(UiWire.Snapshot snapshot) {

@@ -20,6 +20,8 @@ final class BridgeVoiceDeviceScreen extends Screen {
     private BridgeButton automaticGain;
     private Button measure;
     private Button output;
+    private Button outputDevice;
+    private Button localMic;
     private int panelWidth;
     private int titleY;
     private int panelBottom;
@@ -52,11 +54,11 @@ final class BridgeVoiceDeviceScreen extends Screen {
     @Override protected void init() {
         panelWidth = Math.min(320, width - 24);
         int left = (width - panelWidth) / 2, half = panelWidth / 2 - 3;
-        int spacing = Math.clamp((height - 18) / 8, 12, 20);
+        int spacing = Math.clamp((height - 18) / 9, 12, 20);
         int buttonHeight = spacing - 2;
-        titleY = Math.max(5, (height - spacing * 8) / 2);
+        titleY = Math.max(5, (height - spacing * 9) / 2);
         int first = titleY + spacing;
-        panelBottom = titleY + spacing * 8;
+        panelBottom = titleY + spacing * 9;
         int right = left + half + 6;
         device = button(deviceLabel(), left, first, panelWidth, buttonHeight, b -> nextDevice());
         mode = button(modeLabel(), left, first + spacing, half, buttonHeight, b -> update(new VoiceInput.Settings(
@@ -79,10 +81,13 @@ final class BridgeVoiceDeviceScreen extends Screen {
             var options = settings.processing();
             setProcessing(options.noiseSuppression(), !options.echoCancellation(), options.automaticGain());
         });
-        measure = button(ClientBridge.text("media_mic_test"), left, first + spacing * 4, half, buttonHeight, b -> beginMicTest());
-        output = button(ClientBridge.text("media_output_test"), right, first + spacing * 4, half, buttonHeight, b -> beginOutputTest());
-        statusY = first + spacing * 5 + (spacing - 9) / 2;
-        button(ClientBridge.text("close"), width / 2 - 60, first + spacing * 6, 120, buttonHeight, b -> onClose());
+        outputDevice = button(outputDeviceLabel(), left, first + spacing * 4, panelWidth, buttonHeight, b -> nextOutputDevice());
+        measure = button(ClientBridge.text("media_mic_test"), left, first + spacing * 5, half, buttonHeight, b -> beginMicTest());
+        output = button(ClientBridge.text("media_output_test"), right, first + spacing * 5, half, buttonHeight, b -> beginOutputTest());
+        statusY = first + spacing * 6 + (spacing - 9) / 2;
+        localMic = button(Component.empty(), left, first + spacing * 7, half, buttonHeight,
+                b -> ClientMultimedia.microphone(!ClientMultimedia.microphone()));
+        button(ClientBridge.text("close"), right, first + spacing * 7, half, buttonHeight, b -> onClose());
         tick();
     }
 
@@ -105,6 +110,11 @@ final class BridgeVoiceDeviceScreen extends Screen {
         setToggle(echo, "media_mic_echo", processing.echoCancellation());
         setToggle(automaticGain, "media_mic_auto_gain", processing.automaticGain());
         measure.active = output.active = !testing;
+        outputDevice.active = !testing;
+        outputDevice.setMessage(outputDeviceLabel());
+        localMic.active = !testing && (settings.device().isEmpty() || devices != null
+                && devices.stream().anyMatch(device -> device.id().equals(settings.device())));
+        localMic.setMessage(ClientBridge.text(ClientMultimedia.microphone() ? "media_input_on" : "media_input_off"));
     }
 
     private static void setToggle(BridgeButton button, String setting, boolean value) {
@@ -126,7 +136,24 @@ final class BridgeVoiceDeviceScreen extends Screen {
             }
         }
         String next = current + 1 >= devices.size() ? "" : devices.get(current + 1).id();
+        ClientMultimedia.microphone(false);
         update(new VoiceInput.Settings(next, settings.activation(), settings.threshold(), settings.gain(), settings.processing()));
+    }
+
+    private void nextOutputDevice() {
+        List<String> devices = minecraft.getSoundManager().getAvailableSoundDevices();
+        var option = minecraft.options.soundDevice();
+        int next = devices.indexOf(option.get()) + 1;
+        option.set(next < devices.size() ? devices.get(next) : "");
+        minecraft.options.save();
+    }
+
+    private Component outputDeviceLabel() {
+        String selection = minecraft.options.soundDevice().get();
+        var name = selection.isEmpty() ? ClientBridge.text("media_mic_default") : Component.literal(selection);
+        String label = ClientBridge.text("media_output_device", name).getString();
+        return font.width(label) <= panelWidth - 8 ? Component.literal(label)
+                : Component.literal(font.plainSubstrByWidth(label, panelWidth - 14) + "…");
     }
 
     private void update(VoiceInput.Settings value) {
@@ -242,6 +269,7 @@ final class BridgeVoiceDeviceScreen extends Screen {
     }
 
     @Override public void removed() { cancelTest(); }
+    RemoteUiScreen remoteParent() { return parent instanceof RemoteUiScreen remote ? remote : null; }
     @Override public void onClose() { minecraft.setScreen(parent); }
     @Override public boolean isPauseScreen() { return false; }
 }

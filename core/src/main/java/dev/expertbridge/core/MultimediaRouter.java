@@ -57,6 +57,9 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private final Map<UUID, LiveChannel> channels = new LinkedHashMap<>();
     private final Set<LiveOwner> owners = new HashSet<>();
     private final Map<UUID, Position> positions = new HashMap<>();
+    /** Main-thread platform snapshots consumed by provider workers. */
+    private final Map<UUID, AudienceState> audience = new HashMap<>();
+    private boolean audienceEnforced;
     private final Map<UUID, PlayerState> players = new HashMap<>();
     private final Map<UUID, Set<Medium>> availableNative = new HashMap<>();
     private java.util.function.Function<UUID, Set<Provider>> externalAvailable = ignored -> Set.of();
@@ -136,8 +139,11 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         UUID fallback = null;
         UUID group = null;
         for (var channel : channels.values()) {
-            if (channel.policy.format().medium() != Medium.AUDIO
-                    || !channel.members.getOrDefault(player, Access.NONE).publish()) continue;
+            if (channel.policy.format().medium() != Medium.AUDIO) continue;
+            var access = channel.members.getOrDefault(player, Access.NONE);
+            if (channel.policy.routing() == Routing.DIRECT && channel.policy.category() == Category.SPEECH
+                    && channel.compatibilityGroup == null && access.receive()) return access.publish() ? channel.id : null;
+            if (!access.publish()) continue;
             if (channel.policy.routing() == Routing.DIRECT) {
                 if (channel.compatibilityGroup == null) return channel.id;
                 group = channel.id;
@@ -150,6 +156,14 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
     public enum CompatibilityGroup { NORMAL, OPEN, ISOLATED }
 
+    public synchronized Map<UUID, Multimedia.VoiceMenu> voiceMenus() {
+        Map<UUID, Multimedia.VoiceMenu> result = new LinkedHashMap<>();
+        for (LiveChannel channel : channels.values()) {
+            if (channel.voiceMenu != null) result.put(channel.id, channel.voiceMenu);
+        }
+        return result;
+    }
+
     /** A stock-client voice room using the same routing and membership as other Bridge channels. */
     public synchronized Channel openCompatibilityGroup(Owner owner, CompatibilityGroup mode) {
         Objects.requireNonNull(mode);
@@ -161,8 +175,11 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     }
 
     public synchronized boolean inManagedVoiceCall(UUID player, Endpoint endpoint) {
-        var channel = channels.get(selectedAudioChannel(player, endpoint));
-        return channel != null && channel.policy.routing() == Routing.DIRECT && channel.compatibilityGroup == null;
+        var state = players.get(player);
+        if (state == null || state.endpoints.get(Medium.AUDIO) != endpoint) return false;
+        return channels.values().stream().anyMatch(channel -> channel.policy.format().medium() == Medium.AUDIO
+                && channel.policy.category() == Category.SPEECH && channel.policy.routing() == Routing.DIRECT
+                && channel.compatibilityGroup == null && channel.members.containsKey(player));
     }
 
     private LiveChannel compatibilityGroup(UUID player) {
@@ -184,6 +201,42 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         return (receiverGroup == null || receiverGroup.compatibilityGroup != CompatibilityGroup.ISOLATED)
                 && (senderGroup == null || senderGroup.compatibilityGroup == CompatibilityGroup.OPEN
                     && senderGroup != receiverGroup);
+    }
+
+    /** Immutable source/receiver policy supplied by the owning platform adapter. */
+    public record AudienceState(boolean spectator, Set<UUID> visibleSources) {
+        public AudienceState {
+            visibleSources = visibleSources == null ? Set.of() : Set.copyOf(visibleSources);
+        }
+
+    }
+
+    /** Publishes one consistent view of all source/receiver permissions to provider workers. */
+    public synchronized void replaceVoiceAudience(Map<UUID, AudienceState> snapshot) {
+        if (closed) return;
+        audienceEnforced = true;
+        if (audience.equals(snapshot)) return;
+        var changed = new HashSet<>(audience.keySet());
+        changed.addAll(snapshot.keySet());
+        changed.removeIf(id -> Objects.equals(audience.get(id), snapshot.get(id)));
+        audience.clear();
+        audience.putAll(snapshot);
+        for (var channel : channels.values()) {
+            if (channel.policy.format().medium() == Medium.AUDIO
+                    && channel.members.keySet().stream().anyMatch(changed::contains)) channel.revision++;
+        }
+    }
+
+    public synchronized boolean voiceAudienceAllows(UUID source, UUID receiver) {
+        if (source == null) return true;
+        if (!audienceEnforced) return true;
+        AudienceState sourceState = audience.get(source);
+        AudienceState receiverState = audience.get(receiver);
+        if (sourceState == null || receiverState == null) return false;
+        // GM3/spectator speech is a separate audience. A spectator listener still
+        // receives ordinary speech; only the source mode constrains this direction.
+        return (!sourceState.spectator() || receiverState.spectator())
+                && receiverState.visibleSources().contains(source);
     }
 
     public synchronized ExternalVoiceRoom externalVoiceRoom(UUID player) {
@@ -317,6 +370,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     public synchronized void quit(UUID player) {
         players.remove(player);
         positions.remove(player);
+        audience.remove(player);
         owners.forEach(owner -> {
             owner.speechConsent.remove(player);
             owner.speechEligible.remove(player);
@@ -430,6 +484,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         var position = source.player() == null ? program == null ? null : program.position : positions.get(source.player());
         return state != null && state.endpoints.get(source.frame().format().medium()) == endpoint
                 && channel.members.getOrDefault(player, Access.NONE).receive()
+                && (source.frame().format().medium() != Medium.AUDIO || voiceAudienceAllows(source.player(), player))
                 && compatibilityDelivery(channel, player, source.player())
                 && (source.frame().format() != Format.H264_IDR || endpoint.supportsH264())
                 && (source.player() != null || program != null) && channel.gain(position, positions.get(player)) > 0;
@@ -456,6 +511,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         List.copyOf(owners).forEach(LiveOwner::close);
         players.clear();
         positions.clear();
+        audience.clear();
         availableNative.clear();
     }
 
@@ -531,6 +587,18 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     }
 
     private final class LiveChannel implements Channel {
+        private Multimedia.VoiceMenu voiceMenu;
+
+        @Override public void voiceMenu(Multimedia.VoiceMenu menu) {
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (menu != null && (policy.format().medium() != Medium.AUDIO || policy.routing() != Routing.DIRECT
+                        || policy.category() != Category.SPEECH || compatibilityGroup != null)) {
+                    throw new IllegalStateException("A voice menu requires a direct speech channel");
+                }
+                voiceMenu = menu;
+            }
+        }
         final UUID id = UUID.randomUUID();
         final LiveOwner owner;
         final Policy policy;
@@ -772,6 +840,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 var audience = audiences.getOrDefault(id, Audience.DEFAULT);
                 if (state == null || policy.format().medium() == Medium.AUDIO && state.deafened
                         || !compatibilityDelivery(this, id, publication.player())
+                        || policy.format().medium() == Medium.AUDIO && !voiceAudienceAllows(publication.player(), id)
                         || publication.player() != null && (state.ignored.contains(publication.player())
                             || audience.excluded().contains(publication.player()))) continue;
                 var endpoint = state.endpoints.get(policy.format().medium());

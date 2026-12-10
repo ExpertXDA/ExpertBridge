@@ -156,10 +156,24 @@ public interface Multimedia {
         @Override void close();
     }
 
+    /** Server-thread admission for presenting an existing audio room in a provider menu. */
+    interface VoiceMenu {
+        String label();
+        boolean visible(UUID viewer);
+        boolean joined(UUID viewer);
+        boolean join(UUID viewer);
+        boolean leave(UUID viewer);
+    }
+
     interface Channel extends AutoCloseable {
         UUID id();
         Policy policy();
         void access(UUID player, Access access);
+
+        /** A null value withdraws the entry. The provider must recheck visibility before joining. */
+        default void voiceMenu(VoiceMenu menu) {
+            throw new UnsupportedOperationException("Provider room menus unavailable");
+        }
 
         /** Updates a viewer's grants and excluded player publishers for this channel together. */
         default void access(UUID player, Access access, Set<UUID> excludedPublishers) {
