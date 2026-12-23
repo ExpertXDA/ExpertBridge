@@ -7,6 +7,8 @@ import java.util.function.ToIntBiFunction;
 
 /** Pure opt-in window reflow. Measurements are logical pixels supplied by the client's font. */
 public final class UiResponsiveLayout {
+    private static final int COMPACT_VIDEO_MIN_HEIGHT = 40;
+
     private UiResponsiveLayout() {}
 
     private static boolean actor(UiDocument.Node node) {
@@ -93,8 +95,65 @@ public final class UiResponsiveLayout {
         return node.kind() == UiDocument.Kind.COLUMN && node.tooltip().equals(UiDocument.VIEWPORT_WINDOW);
     }
 
+    /** Fits absolute compact layouts by reclaiming the bottom of a video viewport. */
+    public static UiDocument.Node fitCompactWindow(UiDocument.Node root, int availableHeight) {
+        var bounds = root.bounds();
+        int remaining = Math.max(0, (int) bounds.height() - availableHeight);
+        if (remaining == 0 || root.kind() != UiDocument.Kind.PANEL
+                || root.control() instanceof UiInsets || root.control() instanceof UiDocument.Selection) return root;
+        for (int i = 0; i < root.children().size() && remaining > 0; i++) {
+            var video = root.children().get(i);
+            if (!(video.control() instanceof UiLiveVideo)
+                    || video.tooltip().equals(UiLiveVideo.SHARE_BUTTON) || !video.children().isEmpty()) continue;
+            var frame = video.bounds();
+            int cut = Math.min(remaining, Math.max(0, (int) frame.height() - COMPACT_VIDEO_MIN_HEIGHT));
+            if (cut == 0) continue;
+            double end = frame.y() + frame.height();
+            var children = new ArrayList<UiDocument.Node>(root.children().size());
+            for (var child : root.children()) {
+                var fitted = child == video
+                        ? verticalBounds(child, frame.y(), frame.height() - cut, child.children())
+                        : removeVerticalBand(child, end - cut, end);
+                if (fitted == null) break;
+                children.add(fitted);
+            }
+            if (children.size() == root.children().size()) {
+                root = verticalBounds(root, bounds.y(), root.bounds().height() - cut, children);
+                remaining -= cut;
+            }
+        }
+        return root;
+    }
+
+    private static UiDocument.Node removeVerticalBand(UiDocument.Node node, double start, double end) {
+        var bounds = node.bounds();
+        double top = bounds.y(), bottom = top + bounds.height(), cut = end - start;
+        if (bottom <= start) return node;
+        if (top >= end) return verticalBounds(node, top - cut, bounds.height(), node.children());
+        // Plain positioning wrappers can span the band without drawing anything in it.
+        if (node.kind() != UiDocument.Kind.PANEL || !(node.control() instanceof UiDocument.Plain)
+                || top > start || bottom < end) return null;
+        var children = new ArrayList<UiDocument.Node>(node.children().size());
+        for (var child : node.children()) {
+            var fitted = removeVerticalBand(child, start - top, end - top);
+            if (fitted == null) return null;
+            children.add(fitted);
+        }
+        return verticalBounds(node, top, bounds.height() - cut, children);
+    }
+
+    private static UiDocument.Node verticalBounds(UiDocument.Node node, double y, double height,
+                                                   List<UiDocument.Node> children) {
+        var bounds = node.bounds();
+        return new UiDocument.Node(node.key(), node.kind(),
+                new UiDocument.Bounds(bounds.x(), y, bounds.width(), height),
+                node.text(), node.action(), node.enabled(), children, node.control(), node.tooltip());
+    }
+
     private static UiDocument.Node viewportFlow(UiDocument.Node node, int width, int height) {
         var kind = node.kind();
+        width = Math.max(width, viewportMinimum(node, true));
+        height = Math.max(height, viewportMinimum(node, false));
         if (kind != UiDocument.Kind.COLUMN && kind != UiDocument.Kind.ROW)
             return copy(node, kind, width, height, node.children(), node.control());
 
@@ -106,16 +165,21 @@ public final class UiResponsiveLayout {
                 .filter(child -> child.kind() != UiDocument.Kind.ACTION_FEEDBACK).toList();
         int slots = (horizontal ? innerWidth : innerHeight)
                 - Math.max(0, children.size() - 1) * (horizontal ? 4 : pad.gap());
+        int reserved = children.stream().mapToInt(child -> viewportMinimum(child, horizontal)).sum();
         int fixed = children.stream().filter(child -> !grows(child, horizontal))
-                .mapToInt(child -> authored(child, horizontal)).sum();
+                .mapToInt(child -> Math.max(0, authored(child, horizontal) - viewportMinimum(child, horizontal))).sum();
         int flexible = (int) children.stream().filter(child -> grows(child, horizontal)).count();
         int minimum = horizontal ? Math.min(72, Math.max(1, slots / 2)) : 20;
-        int fixedBudget = Math.max(1, slots - (flexible == 0 ? 0 : minimum));
+        int available = Math.max(0, slots - reserved);
+        int fixedBudget = Math.max(0, available - (flexible == 0 ? 0 : minimum));
         var placed = new ArrayList<UiDocument.Node>();
         for (var child : children) {
             boolean grows = grows(child, horizontal);
-            int axis = grows ? Math.max(1, (slots - Math.min(fixed, fixedBudget)) / flexible)
-                    : Math.max(1, (int) ((long) authored(child, horizontal) * Math.min(fixedBudget, fixed) / fixed));
+            int base = viewportMinimum(child, horizontal);
+            int desired = Math.max(0, authored(child, horizontal) - base);
+            int extra = grows ? (available - Math.min(fixed, fixedBudget)) / flexible
+                    : fixed == 0 ? 0 : (int) ((long) desired * Math.min(fixedBudget, fixed) / fixed);
+            int axis = Math.max(1, base + extra);
             int childWidth = horizontal ? axis : innerWidth;
             int childHeight = horizontal
                     ? node.tooltip().equals(UiDocument.GROW) ? innerHeight
@@ -126,10 +190,29 @@ public final class UiResponsiveLayout {
         return copy(node, kind, width, height, placed, node.control());
     }
 
+    private static int viewportMinimum(UiDocument.Node node, boolean horizontal) {
+        if (node.kind() == UiDocument.Kind.ATTACHMENT_INPUT) return horizontal ? 84 : 44;
+        if (node.kind() != UiDocument.Kind.ROW && node.kind() != UiDocument.Kind.COLUMN) return 0;
+        var pad = node.control() instanceof UiInsets insets ? insets : new UiInsets(0, 0, 0, 0, 4);
+        boolean sameAxis = horizontal == (node.kind() == UiDocument.Kind.ROW);
+        int required = 0;
+        int children = 0;
+        for (var child : node.children()) {
+            if (child.kind() == UiDocument.Kind.ACTION_FEEDBACK) continue;
+            children++;
+            int size = viewportMinimum(child, horizontal);
+            required = sameAxis ? required + Math.max(1, size) : Math.max(required, size);
+        }
+        if (required == 0 || sameAxis && required == children) return 0;
+        int padding = horizontal ? pad.left() + pad.right() : pad.top() + pad.bottom();
+        return required + padding + (sameAxis ? Math.max(0, children - 1) * (horizontal ? 4 : pad.gap()) : 0);
+    }
+
     private static boolean grows(UiDocument.Node node, boolean horizontal) {
         return node.tooltip().equals(UiDocument.GROW)
                 || (horizontal ? node.kind() == UiDocument.Kind.LOCAL_DRAFT
-                : node.kind() == UiDocument.Kind.MEASURED_LIST || node.kind() == UiDocument.Kind.SCROLL);
+                : node.kind() == UiDocument.Kind.MEASURED_LIST || node.kind() == UiDocument.Kind.SCROLL
+                        || node.kind() == UiDocument.Kind.MAP);
     }
 
     private static int authored(UiDocument.Node node, boolean horizontal) {

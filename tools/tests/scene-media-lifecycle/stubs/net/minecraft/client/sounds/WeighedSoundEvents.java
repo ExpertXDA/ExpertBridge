@@ -1,0 +1,1 @@
+package net.minecraft.client.sounds; import net.minecraft.resources.Identifier; import net.minecraft.client.resources.sounds.Sound; public class WeighedSoundEvents{public WeighedSoundEvents(Identifier i,Object x){}public void addSound(Sound s){}}

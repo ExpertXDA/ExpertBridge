@@ -69,6 +69,11 @@ abstract class ChatScreenMixin extends Screen {
         return ClientImageViewer.active(this) || super.charTyped(event);
     }
 
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        return ClientImageViewer.drag(this, event, dx, dy) || super.mouseDragged(event, dx, dy);
+    }
+
     @Inject(method = "removed", at = @At("HEAD"))
     private void expertbridge$closeToolbar(CallbackInfo info) {
         ClientImageViewer.close(this);

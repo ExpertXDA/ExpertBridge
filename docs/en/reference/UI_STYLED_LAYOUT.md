@@ -17,6 +17,10 @@ Preview links update a local draft immediately; release still sends a normal,
 server-validated Uis action. They do not authorize persistence. Focus loss,
 replacement, rejection and removal cancel active gestures and release local state.
 
+Cancelling a styled slider drag restores the slider and its linked preview to the
+values before the press. A new window snapshot supplies the server-confirmed
+parameters. The user can then press the slider again to start a new drag.
+
 UiStyledLayoutTest covers bounded formulas, source slice coverage and wire/schema
 contracts. The separate Lovs consumer UI checks compare its source layout across
 viewport sizes and exercise draft/Done/Cancel/conflict behavior. These checks do not

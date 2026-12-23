@@ -1,0 +1,40 @@
+package dev.expertbridge.core;
+import dev.expertbridge.api.*;import java.util.*;import java.util.concurrent.Executor;import java.util.concurrent.atomic.*;import java.lang.reflect.*;
+public class ActualResourcePreparationTests {
+ static int n;static void ok(boolean b,String m){n++;if(!b)throw new AssertionError(m);}
+ static Object field(Object o,String n)throws Exception{Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
+ static class Workers implements Executor{final List<Runnable> work=new ArrayList<>();public void execute(Runnable r){work.add(r);}void complete()throws Exception{var list=List.copyOf(work);work.clear();var error=new AtomicReference<Throwable>();Thread t=new Thread(()->{try{list.forEach(Runnable::run);}catch(Throwable x){error.set(x);}},"held-resource-test-worker");t.start();t.join();if(error.get()!=null)throw new AssertionError(error.get());}}
+ public static void main(String[] args)throws Exception{
+ byte[] archive;try(var in=ActualResourcePreparationTests.class.getResourceAsStream("/bridge/gui.zip")){archive=in.readAllBytes();}var bundle=PreparedResourceBundle.prepare(archive);UUID id=UUID.randomUUID();long[] now={1000};long owner=Thread.currentThread().getId();Workers workers=new Workers();var prep=new ResourceChunkPreparation(workers,4,2,64L*1024*1024);List<VisualWire.Frame> frames=new ArrayList<>();boolean[] fail={false};
+ var crypto=new VisualSessionCrypto();var receiver=new VisualSessionCrypto();crypto.establish(receiver.publicKey(),1);receiver.establish(crypto.publicKey(),1);
+ ServerVisuals visuals=new ServerVisuals(v->true,(v,bytes)->{ok(Thread.currentThread().getId()==owner,"final seal/send on owner");try{byte[] sealed=crypto.seal(bytes);if(fail[0])throw new IllegalStateException("uncertain send fixture");var decoded=Wire.decode(receiver.open(sealed));if(decoded instanceof Wire.VisualBatch batch)for(byte[] b:batch.frames())frames.add(VisualWire.decode(b));else if(decoded instanceof Wire.VisualData data)frames.add(VisualWire.decode(data.payload()));}catch(java.security.GeneralSecurityException e){throw new RuntimeException(e);}},()->now[0],prep);
+ visuals.negotiate(id,1,Visuals.VERSION);ok(visuals.installPreparedResourceBundle(id,"fixture",bundle),"actual public install");visuals.tick();ok(frames.stream().noneMatch(f->f.operation() instanceof VisualWire.ResourceChunk),"no chunk before worker completes");ok(!workers.work.isEmpty()&&prep.jobs()==1,"worker scheduled bounded pending");
+ @SuppressWarnings("unchecked") var viewers=(Map<UUID,?>)field(visuals,"viewers");Object viewer=viewers.get(id);ok(((Map<?,?>)field(viewer,"resourceDeadlines")).isEmpty(),"no ACK deadline on admission");workers.complete();now[0]=2000;visuals.tick();
+ var chunks=frames.stream().filter(f->f.operation() instanceof VisualWire.ResourceChunk).toList();ok(chunks.size()==1,"exact first resource chunk dispatched");var first=chunks.getFirst();var chunk=(VisualWire.ResourceChunk)first.operation();ok(chunk.index()==0&&Arrays.equals(chunk.bytes(),Arrays.copyOfRange(archive,0,16384)),"actual original archive slice");ok(first.sentMillis()==2000,"frame timestamp dispatch tick not queue tick");ok(!((Map<?,?>)field(viewer,"resourceDeadlines")).isEmpty(),"deadline after dispatch");ok(!visuals.resourceReady(id,"fixture",bundle.hash()),"no fake resource ACK");
+ now[0]=2050;visuals.tick();workers.complete();Object progressBefore=new HashMap<>((Map<?,?>)field(viewer,"resourceProgress"));long sequenceBefore=(long)field(viewer,"sequence");now[0]=2100;fail[0]=true;try{visuals.tick();throw new AssertionError("send failure suppressed");}catch(IllegalStateException expected){n++;}
+ ok(!viewers.containsKey(id),"failed dispatch retires viewer, no retry same resource state");ok(progressBefore.equals(field(viewer,"resourceProgress")),"failed send never commits progress");ok((long)field(viewer,"sequence")==sequenceBefore,"failed send never commits visual sequence");
+ prep.close();workers.complete();prep.reap();ok(prep.jobs()==0&&prep.retainedBytes()==0,"canceled work releases retained input");
+ // Explicit stale epoch and queued cancellation independent of service lookup.
+ Workers queued=new Workers();var p=new ResourceChunkPreparation(queued,1,1,64L*1024*1024);Object transfer=new Object();var ticket=p.submit(id,1,transfer,"fixture",bundle.hash(),archive,0);ok(ticket!=null&&p.submit(id,1,transfer,"fixture",bundle.hash(),archive,1)==null,"bounded rejection before encode");queued.complete();ok(p.ready(ticket,id,2,transfer)==null,"stale epoch cannot commit");var result=p.ready(ticket,id,1,transfer);ok(result!=null&&result.workerThread!=owner,"actual encode worker identity");p.cancelViewer(id);ok(p.jobs()==0,"canceled ready result freed");p.close();
+
+ // Exact final-dispatch callback fences; no real network.
+ for(boolean clockReentry:List.of(true,false)){
+  var sends=new AtomicInteger();var ref=new AtomicReference<ServerVisuals>();var armed=new AtomicBoolean(false);
+  ServerVisuals service=new ServerVisuals(x->true,(x,bytes)->{sends.incrementAndGet();if(!clockReentry){ref.get().disconnect(x);ref.get().negotiate(x,2,Visuals.VERSION);throw new IllegalStateException("old send failed after reconnect");}},()->{if(clockReentry&&armed.getAndSet(false)){ref.get().disconnect(id);ref.get().negotiate(id,2,Visuals.VERSION);}return 3000;});ref.set(service);service.negotiate(id,1,Visuals.VERSION);
+  var map=(Map<?,?>)field(service,"viewers");Object old=map.get(id);Method dispatch=ServerVisuals.class.getDeclaredMethod("dispatchSingle",UUID.class,old.getClass(),byte[].class,List.class);dispatch.setAccessible(true);armed.set(true);
+  try{dispatch.invoke(service,id,old,new byte[]{1},List.of());throw new AssertionError("stale dispatch not rejected");}catch(InvocationTargetException expected){ok(expected.getCause() instanceof IllegalStateException,"dispatch failure explicit");}
+  ok(map.get(id)!=null&&map.get(id)!=old&&(long)field(map.get(id),"epoch")==2,"successor connection preserved");ok(sends.get()==(clockReentry?0:1),"clock reentry cannot send stale bytes; uncertain old send attempted once");
+ }
+
+ byte[] commented=Arrays.copyOf(archive,archive.length+1);ok(archive[archive.length-2]==0&&archive[archive.length-1]==0,"test original ZIP has empty comment");commented[archive.length-2]=1;commented[archive.length]=120;var successorBundle=PreparedResourceBundle.prepare(commented);
+ for(boolean acknowledge:List.of(false,true)){
+  Workers rw=new Workers();var rp=new ResourceChunkPreparation(rw,4,2,64L*1024*1024);var ref=new AtomicReference<ServerVisuals>();var once=new AtomicBoolean();
+  ServerVisuals service=new ServerVisuals(x->true,(x,bytes)->{var packet=Wire.decode(bytes);boolean resource=packet instanceof Wire.VisualBatch batch&&batch.frames().stream().map(VisualWire::decode).anyMatch(frame->frame.operation() instanceof VisualWire.ResourceChunk);if(resource&&once.compareAndSet(false,true)){if(acknowledge)ref.get().resourceReady(x,1,"fixture",bundle.hash(),true);else ref.get().installPreparedResourceBundle(x,"fixture",successorBundle);}},()->4000L,rp);ref.set(service);service.negotiate(id,1,Visuals.VERSION);service.installPreparedResourceBundle(id,"fixture",bundle);service.tick();rw.complete();service.tick();var vv=((Map<?,?>)field(service,"viewers")).get(id);
+  ok(once.get(),"actual resource send callback reached");ok(((Map<?,?>)field(vv,"resourceDeadlines")).isEmpty(),"replacement or genuine ACK has no stale deadline");
+  if(!acknowledge){ok(((Map<?,?>)field(vv,"resourceBundles")).get("fixture").equals(successorBundle.hash()),"replacement hash preserved");ok(service.resourceStatus(id).get("fixture").sentBytes()==0,"old dispatch cannot advance successor progress");}
+  else ok(service.resourceReady(id,"fixture",bundle.hash()),"actual ACK remains ready");
+  rp.close();rw.complete();rp.reap();
+ }
+ System.out.println("PASS "+n+" actual ServerVisuals install/tick -> worker VisualWire encode -> owner seal/dispatch/decode/commit checks; fake final network, real archive/crypto; no performance/native claim");
+ }
+}

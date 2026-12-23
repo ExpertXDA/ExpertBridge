@@ -17,10 +17,14 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,32 @@ import static org.junit.jupiter.api.Assertions.*;
 class MultimediaRelayTest {
     private static final InetAddress LOOPBACK = InetAddress.getLoopbackAddress();
     private static final UUID SENDER = UUID.randomUUID(), VIEWER = UUID.randomUUID(), OUTSIDER = UUID.randomUUID();
+    // Baseline Annex B IDR for a 64x64 blue frame, including its SPS and PPS.
+    private static final byte[] INDEPENDENT_IDR = Base64.getDecoder().decode(
+            "AAAAAQkQAAAAAWdCwArcQmwEQAAAAwBAAAAFA8SJ4AAAAAFozg8sgAAAAWWIhAS8RigADMTHAAF9aOAAIkMnJyddddddddddddeA");
+
+    @Test void unusedEndpointIsReofferedForAConnectionRetry() throws Exception {
+        var cert = PaperMediaCertificate.generate();
+        try (var router = new MultimediaRouter(medium -> {}, error -> fail(error));
+             var relay = new MultimediaRelay(router, Medium.AUDIO, cert.context(), cert.fingerprint(),
+                     new InetSocketAddress(LOOPBACK, 0))) {
+            var first = relay.offer(SENDER, 1, 0, LOOPBACK);
+            assertNotNull(first);
+            assertNull(relay.offer(SENDER, 1, 0, LOOPBACK));
+            MultimediaControl.Endpoint retry = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            while (retry == null && System.nanoTime() < deadline) {
+                Thread.sleep(50);
+                retry = relay.offer(SENDER, 1, 0, LOOPBACK);
+            }
+            assertNotNull(retry);
+            assertArrayEquals(first.ticket(), retry.ticket());
+            try (var connected = client(retry, new LinkedBlockingQueue<>())) {
+                await(connected::connected);
+                assertNull(relay.offer(SENDER, 1, 0, LOOPBACK));
+            }
+        }
+    }
 
     @Test void audioPrivateRoomHonorsGrantConsentReplayAndRevocationOverTls() throws Exception {
         var frames = new LinkedBlockingQueue<MultimediaClientLink.Output>();
@@ -238,11 +268,8 @@ class MultimediaRelayTest {
     }
 
     @Test void switchesToJpegForLegacyViewersAndDecoderFallbackWithoutChangingCaptureGrants() throws Exception {
-        // Baseline Annex B IDR for a 64x64 blue frame, including its SPS and PPS.
-        byte[] independent = java.util.Base64.getDecoder().decode(
-                "AAAAAQkQAAAAAWdCwArcQmwEQAAAAwBAAAAFA8SJ4AAAAAFozg8sgAAAAWWIhAS8RigADMTHAAF9aOAAIkMnJyddddddddddddeA");
-        byte[] unit = H264AccessUnit.pack(64, 64, independent);
-        assertThrows(IllegalArgumentException.class, () -> H264AccessUnit.pack(128, 64, independent));
+        byte[] unit = H264AccessUnit.pack(64, 64, INDEPENDENT_IDR);
+        assertThrows(IllegalArgumentException.class, () -> H264AccessUnit.pack(128, 64, INDEPENDENT_IDR));
         var received = new LinkedBlockingQueue<MultimediaClientLink.Output>();
         var oldReceived = new LinkedBlockingQueue<MultimediaClientLink.Output>();
         var cert = PaperMediaCertificate.generate();
@@ -281,6 +308,62 @@ class MultimediaRelayTest {
                 assertEquals(screen, sender.videoGrantGeneration(id, VideoInput.SCREEN));
                 assertTrue(sender.publishVideo(id, screen, jpeg(3), VideoInput.SCREEN));
                 assertEquals(Format.JPEG, received.poll(4, TimeUnit.SECONDS).frame().format());
+            }
+        }
+    }
+
+    @Test void voiceFramesKeepTheirOrderWhileTheSameCallStreamsVideo() throws Exception {
+        var received = new LinkedBlockingQueue<MultimediaClientLink.Output>();
+        var videoFrames = new AtomicInteger();
+        var videoSent = new AtomicInteger();
+        var voiceSent = new AtomicInteger();
+        var cert = PaperMediaCertificate.generate();
+        byte[] slice = Arrays.copyOf(INDEPENDENT_IDR, 30_000);
+        // Simulate the validation and transport cost of a large slice without invoking a decoder.
+        Arrays.fill(slice, INDEPENDENT_IDR.length, slice.length, (byte) 0x55);
+        byte[] unit = H264AccessUnit.pack(64, 64, slice);
+        var address = new InetSocketAddress(LOOPBACK, 0);
+        try (var router = new MultimediaRouter(ignored -> {}, error -> fail(error));
+             var owner = router.owner("Call");
+             var audio = owner.open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+             var video = owner.open(new Policy(Format.JPEG, Routing.DIRECT, Category.PRESENTATION, 0, 1));
+             var audioRelay = new MultimediaRelay(router, Medium.AUDIO, cert.context(), cert.fingerprint(), address);
+             var videoRelay = new MultimediaRelay(router, Medium.VIDEO, cert.context(), cert.fingerprint(), address)) {
+            for (var channel : java.util.List.of(audio, video)) {
+                channel.access(SENDER, new Access(true, false));
+                channel.access(VIEWER, new Access(false, true));
+            }
+            try (var mic = client(audioRelay.offer(SENDER, 1, 0, LOOPBACK), new LinkedBlockingQueue<>());
+                 var ears = client(audioRelay.offer(VIEWER, 1, 0, LOOPBACK), received);
+                 var capture = new MultimediaClientLink(videoRelay.offer(SENDER, 1, 0, LOOPBACK), LOOPBACK,
+                         ignored -> {}, () -> {}, (channel, source) -> {}, true);
+                 var screen = new MultimediaClientLink(videoRelay.offer(VIEWER, 1, 0, LOOPBACK), LOOPBACK,
+                         frame -> videoFrames.incrementAndGet(), () -> {}, (channel, source) -> {}, true);
+                 var clock = Executors.newScheduledThreadPool(2)) {
+                capture.start();
+                screen.start();
+                await(() -> mic.access(audio.id()).publish() && ears.access(audio.id()).receive()
+                        && capture.preferredVideoFormat(video.id()) == Format.H264_IDR && screen.access(video.id()).receive());
+                long grant = capture.videoGrantGeneration(video.id(), VideoInput.SCREEN);
+                var feed = clock.scheduleAtFixedRate(() -> {
+                    int sequence = videoSent.incrementAndGet();
+                    assertTrue(capture.publishVideo(video.id(), grant, new Frame(Format.H264_IDR, sequence, unit), VideoInput.SCREEN));
+                }, 0, 16_666_667, TimeUnit.NANOSECONDS);
+                var voice = clock.scheduleAtFixedRate(() -> {
+                    int sequence = voiceSent.incrementAndGet();
+                    if (sequence <= 50) assertTrue(mic.publish(audio.id(), pcm(sequence), false));
+                }, 0, 20, TimeUnit.MILLISECONDS);
+                try {
+                    for (int sequence = 1; sequence <= 50; sequence++) {
+                        var frame = received.poll(2, TimeUnit.SECONDS);
+                        assertNotNull(frame, "Missing voice frame " + sequence);
+                        assertEquals(sequence, frame.frame().sequence());
+                    }
+                    assertTrue(videoFrames.get() >= 40, "Too few video frames reached the call viewer");
+                } finally {
+                    feed.cancel(false);
+                    voice.cancel(false);
+                }
             }
         }
     }

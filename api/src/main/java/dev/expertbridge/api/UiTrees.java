@@ -11,11 +11,13 @@ public final class UiTrees {
         Objects.requireNonNull(replacement);
         if (!key.equals(replacement.key()) || !document.index().containsKey(key))
             throw new IllegalArgumentException("Replacement must target an existing stable key");
-        return new UiDocument(
-                document.template(),
-                document.schema(),
-                replace(document.root(), key, replacement),
-                document.surface());
+        var next = new UiDocument(document.template(), document.schema(), replace(document.root(), key, replacement),
+                document.surface(), document.hudPlacement());
+        if (document.shortcuts().isEmpty() || next.root().kind() == UiDocument.Kind.RADIAL) return next;
+        var nodes = next.index();
+        var shortcuts = document.shortcuts().stream()
+                .filter(shortcut -> UiDocument.shortcutButton(nodes.get(shortcut.button()))).toList();
+        return shortcuts.isEmpty() ? next : next.withShortcuts(shortcuts);
     }
 
     private static UiDocument.Node replace(

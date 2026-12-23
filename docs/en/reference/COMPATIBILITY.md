@@ -11,4 +11,6 @@
 
 Authoritative physics requires a Paper or Leaf adapter and a negotiated client capability. Older clients use the subset of capabilities they share with the server. ERP handles ordinary Minecraft resource packs on servers without Bridge.
 
+Physical custom blocks retain their native carrier and collision for clients without block presentation. A mob keeps its native body when full replacement is unavailable. Use `CustomItems.Owner.presentation` to prepare a display stack for each viewer. Until the relevant native pack is ready, the display stack uses the carrier's item and armor assets. A cinematic's server events still run for the original audience when client presentation is unavailable.
+
 Verification records identify the exact loader, server and JARs used in each scenario. Check the [changelog](../../../CHANGELOG.md) for version-specific release notes.

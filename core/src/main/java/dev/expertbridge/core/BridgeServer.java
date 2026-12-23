@@ -114,6 +114,13 @@ public final class BridgeServer implements ExpertBridgeApi {
         return protectedOutbox.offer(new OrderedVisualOutbox.Key(player,s.epoch,s.visualCrypto),payload,completion);
     }
     public void pumpProtectedOutbox(int budget){thread();if(protectedOutbox!=null)protectedOutbox.pump(budget);}
+
+    /** Prepare block deltas produced after this tick's regular transport pass. */
+    public void preparePendingBlockFrames() {
+        thread();
+        if (protectedOutbox != null && worldService.prepareBlockDeltas()) protectedOutbox.startPending();
+    }
+
     public void closeProtectedOutbox(){thread();if(protectedOutbox!=null)protectedOutbox.close();}
 
 
@@ -234,6 +241,26 @@ public final class BridgeServer implements ExpertBridgeApi {
     private ServerSceneMedia sceneMediaService;
     @Override public boolean hasSceneMedia(){thread();return !backendUiRelay;}
     @Override public SceneMedia sceneMedia(){thread();if(backendUiRelay)throw new UnsupportedOperationException("Media requires backend ownership");return sceneMediaService;}
+
+    private final ServerCinematics cinematicService;
+    private boolean cinematicDimensionsConfigured;
+
+    @Override public boolean hasCinematics() { thread(); return !backendUiRelay && cinematicDimensionsConfigured; }
+    @Override public Cinematics cinematics() {
+        if (!hasCinematics()) throw new UnsupportedOperationException("Cinematics require a local world adapter");
+        return cinematicService;
+    }
+
+    public void cinematicDimensions(java.util.function.Function<UUID, String> dimension) {
+        thread();
+        cinematicService.dimensions(dimension);
+        cinematicDimensionsConfigured = true;
+    }
+
+    public void releaseCinematics(String owner) {
+        thread();
+        cinematicService.release(owner);
+    }
     private ServerAvatarConstraints avatarConstraintService;
     @Override public boolean hasAvatarConstraints(){thread();return !backendUiRelay;}
     @Override public AvatarConstraints avatarConstraints(){thread();if(backendUiRelay)throw new UnsupportedOperationException("Peer constraints require backend ownership");return avatarConstraintService;}
@@ -286,15 +313,19 @@ public final class BridgeServer implements ExpertBridgeApi {
         void warn(UUID player, ClientState state);
     }
 
+    private static final int MAX_BATCHED_VISUAL_ACKS_PER_SECOND = 384;
+
     private static final class Session {
         long epoch, sequence = -1, joined, rateWindow, lastProbe;
-        int frames;
+        int frames, batchedVisualAcks;
         boolean consent, warned, contexts, wheel;
         VisualSessionCrypto visualCrypto;
         String backend, version;
         ClientState state = ClientState.UNKNOWN;
         final ArrayDeque<Long> inputTimes = new ArrayDeque<>();
         final Map<ActionId, Long> holds = new HashMap<>();
+        final Set<UUID> nativePackOffers = new LinkedHashSet<>();
+        boolean nativePackBatches, visualReadyBatches;
         final BridgeManifest manifest = new BridgeManifest();
     }
 
@@ -414,8 +445,10 @@ public final class BridgeServer implements ExpertBridgeApi {
             if (session == null || session.state != ClientState.ACTIVE || session.visualCrypto == null
                     || !ModVersion.supportsCatalog(session.version)) return false;
             transport.send(viewer, Wire.encode(plan));
+            if (sessions.get(viewer) == session) rememberNativePackOffer(viewer, plan.id());
             return true;
         });
+        visualService.vanillaPackBatchEnd(this::finishNativePackBatch);
         this.avatarService = new ServerAvatars(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock, new ServerAvatars.SourceAuthority(){
             public boolean owns(UUID viewer,ActionId owner,UUID actor,ActorControl.Reference reference){return animationService != null && animationService.ownsTimeline(viewer,owner,actor,reference);}
             public boolean ownsStream(UUID viewer,ActionId owner,UUID actor,ActorControl.Reference reference){return animationService != null && animationService.ownsStream(viewer,owner,actor,reference);}
@@ -424,6 +457,8 @@ public final class BridgeServer implements ExpertBridgeApi {
         this.actorControlService = new ServerActorControl(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock, (viewer,owner,reference) -> animationService != null && animationService.ownsControl(viewer,owner,reference),(viewer,owner,scene)->avatarConstraintService!=null&&avatarConstraintService.ownsFollower(viewer,owner,scene));
         this.clientNoticeService = new ServerClientNotices(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock);
         this.sceneMediaService = new ServerSceneMedia(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock, errors, (viewer,owner,actor,reference) -> animationService != null && animationService.ownsTimeline(viewer,owner,actor,reference), visualService);
+        this.cinematicService = new ServerCinematics(id -> hasCinematics() && state(id) == ClientState.ACTIVE,
+                transport::send, () -> worldService.serverTickMillis() / 50, errors);
         this.avatarConstraintService = new ServerAvatarConstraints(id -> !backendUiRelay && state(id) == ClientState.ACTIVE, transport::send, clock, errors, avatarService::ownedReady, (viewer,owner,leader,follower,sources) -> animationService != null && animationService.ownsRelativePair(viewer,owner,leader,follower,sources));
         this.actionPickService = new ServerActionPicks(id->!backendUiRelay&&state(id)==ClientState.ACTIVE,id->actions.definition(id)!=null&&actions.definition(id).events().contains(EventType.PRESS),transport::send);
         this.sceneButtonService = new ServerSceneButtons(id -> !backendUiRelay && state(id)==ClientState.ACTIVE,transport::send,clock,(viewer,owner,a)->avatarService.ownedReady(viewer,a.token(),a.actor(),owner,a.hash(),a.revision()));
@@ -442,6 +477,7 @@ public final class BridgeServer implements ExpertBridgeApi {
             return session == null ? null : new ServerResourceProfiles.Session(session.epoch, session.backend,
                     session.state == ClientState.ACTIVE);
         }, visualService, worldService, () -> physicsService, clock, errors);
+        profileService.nativePackOffers(this::rememberNativePackOffer);
     }
 
     @Override
@@ -494,6 +530,7 @@ public final class BridgeServer implements ExpertBridgeApi {
         failures.run(() -> sceneButtonService.disconnect(player));
         failures.run(() -> actionPickService.disconnect(player));
         failures.run(() -> sceneMediaService.disconnect(player));
+        failures.run(() -> cinematicService.disconnect(player));
         failures.run(() -> clientNoticeService.disconnect(player));
         failures.run(() -> avatarContactService.disconnect(player));
         failures.run(() -> { if (epochReset) freeTouchService.disconnect(player); else freeTouchService.negotiate(player, epoch, 0); });
@@ -509,6 +546,8 @@ public final class BridgeServer implements ExpertBridgeApi {
         var failures = new ExactRetirements.Failures();
         // Revoke admission before callbacks or transport can fail/reenter.
         session.state = ClientState.UNKNOWN; session.consent = false; session.visualCrypto = null;
+        session.nativePackOffers.clear();
+        session.nativePackBatches = false;
         teardownServices(player, session.epoch, Uis.CloseReason.BACKEND_SWITCH, true, failures);
         failures.run(() -> resetHolds(player, session));
         failures.run(() -> actions.leaveBackend(player));
@@ -569,6 +608,7 @@ public final class BridgeServer implements ExpertBridgeApi {
         if (now - s.rateWindow >= 1000) {
             s.rateWindow = now;
             s.frames = 0;
+            s.batchedVisualAcks = 0;
         }
         if (++s.frames > rateLimit * 3) return;
         final Wire.Packet packet;
@@ -605,6 +645,12 @@ public final class BridgeServer implements ExpertBridgeApi {
                         clientNoticeService.gesture(player, gesture);
                 } catch (IllegalArgumentException invalid) { /* Malformed client notice frames are ignored. */ }
                 catch (RuntimeException error) { errors.accept(error); }
+            }
+            case Wire.CinematicData cinematic when s.state == ClientState.ACTIVE && hasCinematics() -> {
+                try {
+                    if (CinematicWire.decode(cinematic.payload()) instanceof CinematicWire.Features features
+                            && features.epoch() == s.epoch) cinematicService.negotiate(player, features);
+                } catch (IllegalArgumentException invalid) { }
             }
             case Wire.SceneMediaData media when s.state == ClientState.ACTIVE && !backendUiRelay -> {
                 try {final SceneMediaWire.Message message;
@@ -690,6 +736,9 @@ public final class BridgeServer implements ExpertBridgeApi {
                         if (physicsService != null) physicsService.disconnect(player);
                     }
                     crypto.establish(offer.publicKey(), s.epoch);
+                    s.nativePackOffers.clear();
+                    s.nativePackBatches = false;
+                    s.visualReadyBatches = false;
                     s.visualCrypto = crypto;
                     transport.send(player, Wire.encode(new Wire.VisualCryptoAccept(s.epoch, crypto.publicKey())));
                     if (ModVersion.supportsCatalog(s.version)) {
@@ -764,6 +813,15 @@ public final class BridgeServer implements ExpertBridgeApi {
                 if (physicsService != null) transport.send(player, Wire.encode(new Wire.PhysicsData(
                         PhysicsWire.encode(new PhysicsWire.Features(s.epoch, PhysicsAbi.VERSION)))));
             }
+            case Wire.ResourceCatalog features when features.status() == Wire.ResourceCatalog.NATIVE_PACK_BATCHES
+                    && features.epoch() == s.epoch && s.state == ClientState.ACTIVE && s.visualCrypto != null
+                    && ModVersion.supportsCatalog(s.version) -> s.nativePackBatches = true;
+            case Wire.ResourceCatalog features when features.status() == Wire.ResourceCatalog.VISUAL_READY_BATCHES
+                    && features.epoch() == s.epoch && s.state == ClientState.ACTIVE && s.visualCrypto != null
+                    && !s.visualReadyBatches -> {
+                s.visualReadyBatches = true;
+                sendCatalogControl(player, s.epoch, Wire.ResourceCatalog.VISUAL_READY_BATCHES);
+            }
             case Wire.AnimationRefresh refresh when canReceiveAnimation(s, refresh.epoch()) ->
                     animationService.refresh(player);
             case Wire.AnimationAssetReady asset when canReceiveAnimation(s, asset.epoch()) ->
@@ -776,6 +834,12 @@ public final class BridgeServer implements ExpertBridgeApi {
             case Wire.VisualAssetReady ack
                     when ack.epoch() == s.epoch && s.state == ClientState.ACTIVE ->
                     visualService.assetReady(player, ack);
+            case Wire.VisualReadyBatch batch when batch.epoch() == s.epoch && s.state == ClientState.ACTIVE
+                    && s.visualCrypto != null && s.visualReadyBatches && visualService.version(player) >= 13 -> {
+                if (s.batchedVisualAcks + batch.entries().size() > MAX_BATCHED_VISUAL_ACKS_PER_SECOND) return;
+                s.batchedVisualAcks += batch.entries().size();
+                for (var entry : batch.entries()) visualService.assetReady(player, entry);
+            }
             case Wire.AudioBankReady ack
                     when ack.epoch() == s.epoch && s.state == ClientState.ACTIVE ->
                     visualService.audioBankReady(player, ack);
@@ -791,6 +855,43 @@ public final class BridgeServer implements ExpertBridgeApi {
 
     private void sendCatalogControl(UUID player, long epoch, int status) {
         transport.send(player, Wire.encode(new Wire.ResourceCatalog(epoch, "", "", status)));
+    }
+
+    private void rememberNativePackOffer(UUID player, UUID pack) {
+        var session = sessions.get(player);
+        if (session != null && session.visualCrypto != null
+                && session.nativePackOffers.size() < Wire.NativePackBatch.MAX_PACKS)
+            session.nativePackOffers.add(pack);
+    }
+
+    /** Seal the ordinary offers already sent for a completed Paper resource queue flush. */
+    public void finishNativePackBatch(UUID player) {
+        thread();
+        var session = sessions.get(player);
+        if (session == null || session.state != ClientState.ACTIVE || session.visualCrypto == null
+                || !session.nativePackBatches || session.nativePackOffers.isEmpty()) return;
+        var packet = new Wire.NativePackBatch(session.epoch, List.copyOf(session.nativePackOffers));
+        session.nativePackOffers.clear();
+        transport.send(player, Wire.encode(packet));
+    }
+
+    public boolean supportsNativePackBatches(UUID player) {
+        thread();
+        var session = sessions.get(player);
+        return session != null && session.state == ClientState.ACTIVE && session.visualCrypto != null
+                && session.nativePackBatches && visualService.version(player) >= 13;
+    }
+
+    /** Called only for a pack control frame from the current authenticated backend. */
+    public void forwardNativePackControl(UUID player, Wire.Packet packet) {
+        thread();
+        long epoch = switch (packet) {
+            case Wire.PackExpectation expectation -> expectation.epoch();
+            case Wire.NativePackBatch batch -> batch.epoch();
+            default -> 0;
+        };
+        if (epoch != 0 && supportsNativePackBatches(player) && sessions.get(player).epoch == epoch)
+            transport.send(player, Wire.encode(packet));
     }
 
     private void sendUiPayload(UUID player, byte[] payload) {
@@ -990,9 +1091,8 @@ public final class BridgeServer implements ExpertBridgeApi {
             if (a.length != 3 || b.length != 3)
                 return false;
             int major = Integer.parseInt(a[0]), minimumMajor = Integer.parseInt(b[0]);
-            if (major != minimumMajor
-                    && !(major == 3 && minimumMajor == 2)
-                    && !(major == 4 && (minimumMajor == 2 || minimumMajor == 3))) return false;
+            // Releases 2 through 5 share Wire.PROTOCOL and negotiate features after admission.
+            if (major != minimumMajor && (minimumMajor < 2 || major > 5 || major < minimumMajor)) return false;
             for (int i = 0; i < 3; i++) {
                 int d = Integer.compare(Integer.parseInt(a[i]), Integer.parseInt(b[i]));
                 if (d != 0) return d > 0;
@@ -1057,6 +1157,7 @@ public final class BridgeServer implements ExpertBridgeApi {
         if (animationService != null) failures.run(animationService::tick);
         failures.run(visualService::tick);
         failures.run(worldService::tick);
+        failures.run(cinematicService::tick);
         failures.run(cameraService::tick);
         failures.run(actorControlService::tick);
         failures.run(collisionService::tick);

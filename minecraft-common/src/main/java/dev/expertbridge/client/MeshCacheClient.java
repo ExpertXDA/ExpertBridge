@@ -5,7 +5,9 @@ import dev.expertbridge.core.AvatarAssetCache;
 import dev.expertbridge.core.EncryptedMeshCache;
 import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.VisualMeshCodec;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -26,14 +28,25 @@ final class MeshCacheClient {
     private static final AtomicLong pendingBytes = new AtomicLong();
     private record Entry(byte[] data, VisualMesh.Asset mesh) {}
     static final class BytesHandle {
+        private final String hash;
         private final byte[] data;
 
-        private BytesHandle(byte[] data) { this.data = data; }
+        private BytesHandle(String hash, byte[] data) {
+            this.hash = hash;
+            this.data = data;
+        }
+
+        /** Takes ownership of the completed assembly. Consumers get read-only streams. */
+        static BytesHandle verifyDownload(String hash, byte[] data) {
+            return archive(data) && VisualMeshAssembly.sha256(data).equals(hash) ? new BytesHandle(hash, data) : null;
+        }
+
         int size() { return data.length; }
-        byte[] copyForWorker() { return data.clone(); }
+        InputStream openStream() { return new ByteArrayInputStream(data); }
     }
     private static final AvatarAssetCache<Entry> resident = new AvatarAssetCache<>(900, 48 * 1024 * 1024);
     private static final Set<String> residentBundles = new HashSet<>();
+    private static final Set<String> verifiedOnDisk = new HashSet<>();
     private static final ExecutorService io = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(124), task -> {
                 var thread = new Thread(task, "ExpertBridge resource cache");
@@ -68,10 +81,10 @@ final class MeshCacheClient {
                         var data = cache.getBytes(hash);
                         if (data.isPresent()) {
                             byte[] bytes = data.get();
-                            if (archive(bytes)) retain(session, hash, new Entry(bytes, null));
+                            if (archive(bytes)) retainFromDisk(session, hash, new Entry(bytes, null));
                             else {
                                 try {
-                                    retain(session, hash, new Entry(bytes, VisualMeshCodec.decode(bytes)));
+                                    retainFromDisk(session, hash, new Entry(bytes, VisualMeshCodec.decode(bytes)));
                                 } catch (IllegalArgumentException invalid) {
                                     // An invalid cache entry is never advertised.
                                 }
@@ -94,16 +107,18 @@ final class MeshCacheClient {
     }
 
     static synchronized Optional<BytesHandle> getBytesHandle(String origin, String hash) {
-        return lookup(origin, hash).map(entry -> new BytesHandle(entry.data()));
+        return lookup(origin, hash).filter(entry -> entry.mesh() == null)
+                .map(entry -> new BytesHandle(hash, entry.data()));
     }
 
     static void put(String origin, VisualMesh.Asset mesh) {
         if (!matches(origin)) return;
-        persist(origin, new Entry(VisualMeshCodec.encode(mesh), mesh));
+        byte[] encoded = VisualMeshCodec.encode(mesh);
+        persist(origin, VisualMeshAssembly.sha256(encoded), new Entry(encoded, mesh));
     }
 
-    static void putBytes(String origin, byte[] data) {
-        if (matches(origin) && archive(data)) persist(origin, new Entry(data.clone(), null));
+    static void putArchive(String origin, BytesHandle archive) {
+        persist(origin, archive.hash, new Entry(archive.data, null));
     }
 
     static synchronized void resetSession() {
@@ -112,15 +127,17 @@ final class MeshCacheClient {
         warmed = false;
         resident.clear();
         residentBundles.clear();
+        verifiedOnDisk.clear();
     }
 
-    static synchronized List<String> meshResyncInventory(String origin) {
+    static synchronized List<String> meshResyncInventory(String origin, boolean reloadMeshes) {
         if (!matches(origin)) return List.of();
         warmed = true;
-        // A new scene snapshot must retransmit its mesh definitions. Resource archives
-        // have independent integrity checks and must remain available to outstanding offers.
-        for (String hash : resident.keys()) if (!residentBundles.contains(hash)) resident.remove(hash);
-        return residentBundles.stream().sorted().toList();
+        // A failed scene frame can be a bad mesh reference. Lease expiry alone
+        // leaves the verified meshes usable for the new scene snapshot.
+        if (reloadMeshes)
+            for (String hash : resident.keys()) if (!residentBundles.contains(hash)) resident.remove(hash);
+        return snapshot(generation);
     }
 
     private static synchronized long open(String origin) {
@@ -149,14 +166,14 @@ final class MeshCacheClient {
                 residentBundles.contains(hash) ? 0 : 1).thenComparing(Comparator.naturalOrder())).toList();
     }
 
-    private static void persist(String origin, Entry entry) {
+    private static void persist(String origin, String hash, Entry entry) {
         byte[] data = entry.data();
-        String hash = VisualMeshAssembly.sha256(data);
         long session;
         synchronized (MeshCacheClient.class) {
             if (!matches(origin)) return;
             session = generation;
             retain(session, hash, entry);
+            if (verifiedOnDisk.contains(hash)) return;
         }
         if (pendingBytes.addAndGet(data.length) > MAX_PENDING_DISK_BYTES) {
             pendingBytes.addAndGet(-data.length);
@@ -165,9 +182,15 @@ final class MeshCacheClient {
         disk.thenAccept(cache -> submit(() -> {
             try {
                 if (cache == null) return;
+                synchronized (MeshCacheClient.class) {
+                    if (session != generation || verifiedOnDisk.contains(hash)) return;
+                }
                 var evicted = cache.putScopedBytes(origin, data);
                 synchronized (MeshCacheClient.class) {
-                    if (session == generation) evicted.forEach(hashToRemove -> {
+                    if (session != generation) return;
+                    if (!evicted.contains(hash)) verifiedOnDisk.add(hash);
+                    verifiedOnDisk.removeAll(evicted);
+                    evicted.forEach(hashToRemove -> {
                         resident.remove(hashToRemove);
                         residentBundles.remove(hashToRemove);
                     });
@@ -178,6 +201,13 @@ final class MeshCacheClient {
                 pendingBytes.addAndGet(-data.length);
             }
         }, () -> pendingBytes.addAndGet(-data.length)));
+    }
+
+    private static synchronized void retainFromDisk(long session, String hash, Entry entry) {
+        if (session != generation) return;
+        // The inventory has already verified the content referenced by this scope.
+        verifiedOnDisk.add(hash);
+        retain(session, hash, entry);
     }
 
     private static synchronized void retain(long session, String hash, Entry entry) {

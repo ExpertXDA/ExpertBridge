@@ -66,17 +66,22 @@ class VisualLeaseTest {
         assertTrue(r.accept(new VisualWire.Frame(1, 4, 100,
                 new VisualWire.SurfaceMotion(new Surface(id, "body", 1, 1, .2f), 0)), 100));
         assertTrue(r.accept(new VisualWire.Frame(1, 5, 100, new VisualWire.Lease(List.of(id), 1000)), 100));
+        var renewal = new VisualWire.Lease(List.of(id), 6000);
         assertTrue(r.expire(1099).isEmpty());
+        assertFalse(r.hasLocallyExpiredLease(renewal));
         assertEquals(Set.of(id), r.expire(1100));
+        assertTrue(r.hasLocallyExpiredLease(renewal));
         assertTrue(r.instances().isEmpty());
         assertTrue(r.animations(id).isEmpty());
         assertNull(r.surface(id, "body"));
-        assertTrue(r.accept(new VisualWire.Frame(1, 6, 1100, new VisualWire.Lease(List.of(id), 6000)), 1100));
+        assertTrue(r.accept(new VisualWire.Frame(1, 6, 1100, renewal), 1100));
         assertTrue(r.accept(new VisualWire.Frame(1, 7, 1100, new VisualWire.Put(instance(id, 1))), 1100));
         assertTrue(r.accept(new VisualWire.Frame(1, 8, 1100, new VisualWire.Animate(animation(id))), 1100));
         assertTrue(r.instances().isEmpty());
         assertTrue(r.animations(id).isEmpty());
         assertTrue(r.synchronizedState());
+        assertTrue(r.accept(new VisualWire.Frame(1, 9, 1100, new VisualWire.Remove(id, 1)), 1100));
+        assertFalse(r.hasLocallyExpiredLease(renewal));
     }
 
     @Test void renewalIsIndependentPerInstanceAndNotAHeartbeatSideEffect() {

@@ -12,6 +12,120 @@ import org.junit.jupiter.api.Test;
 
 class WorldTransportTest {
 
+    @Test void carrierDeltasShareABoundedBurstAndKeepControlMessagesInOrder() {
+        var fixture = new BlockBurstTransport();
+        var scopes = new ArrayList<UUID>();
+        for (int i = 0; i < 7; i++) scopes.add(UUID.randomUUID());
+        fixture.publish(scopes.subList(0, 6));
+        var closed = UUID.randomUUID();
+        fixture.world.clear(VIEWER, closed);
+        fixture.publish(scopes.subList(6, 7));
+
+        fixture.world.tick();
+        assertEquals(4, fixture.inFlight.size());
+        fixture.world.tick();
+        assertEquals(4, fixture.inFlight.size());
+        fixture.assertFrames(1, scopes.subList(0, 4));
+        fixture.world.tick();
+        fixture.assertFrames(5, scopes.subList(4, 6));
+        fixture.world.tick();
+        assertEquals(1, fixture.inFlight.size());
+        var clear = fixture.inFlight.removeFirst();
+        assertEquals(7, clear.envelope().sequence());
+        assertEquals(new WorldWire.Clear(closed), clear.envelope().message());
+        clear.done().accept(1000);
+        fixture.world.tick();
+        fixture.assertFrames(8, scopes.subList(6, 7));
+        assertEquals(7L, fixture.world.diagnostics().get("applied").longValue());
+    }
+
+    @Test void aPartiallyAdmittedCarrierBurstResumesAtTheNextSequence() {
+        var fixture = new BlockBurstTransport();
+        var scopes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        fixture.publish(scopes);
+        fixture.capacity = 2;
+        fixture.world.tick();
+        fixture.assertFrames(1, scopes.subList(0, 2));
+        fixture.world.tick();
+        fixture.assertFrames(3, scopes.subList(2, 3));
+        assertEquals(3L, fixture.world.diagnostics().get("applied").longValue());
+    }
+
+    @Test void blockPreparationAfterTheRegularTickKeepsTheClockAndPendingOrder() {
+        var fixture = new BlockBurstTransport();
+        fixture.world.tick();
+        long tick = fixture.world.serverTickMillis();
+        var first = UUID.randomUUID();
+        var closed = UUID.randomUUID();
+        var later = UUID.randomUUID();
+        fixture.publish(List.of(first));
+        fixture.world.clear(VIEWER, closed);
+        fixture.publish(List.of(later));
+
+        assertTrue(fixture.world.prepareBlockDeltas());
+        assertEquals(tick, fixture.world.serverTickMillis());
+        assertFalse(fixture.world.prepareBlockDeltas());
+        fixture.assertFrames(1, List.of(first));
+        assertFalse(fixture.world.prepareBlockDeltas());
+        assertTrue(fixture.inFlight.isEmpty());
+
+        fixture.world.tick();
+        var clear = fixture.inFlight.removeFirst();
+        assertEquals(2, clear.envelope().sequence());
+        assertEquals(new WorldWire.Clear(closed), clear.envelope().message());
+        clear.done().accept(1000);
+        assertTrue(fixture.world.prepareBlockDeltas());
+        fixture.assertFrames(3, List.of(later));
+    }
+
+    private static final class BlockBurstTransport implements ProtectedDispatch {
+        private record Pending(WorldWire.Envelope envelope, LongConsumer done) {}
+
+        private final ArrayDeque<Pending> inFlight = new ArrayDeque<>();
+        private final ServerWorldVisuals world = new ServerWorldVisuals(id -> true, () -> 1000L, this);
+        private final WorldAssembly assembly = new WorldAssembly();
+        private int capacity = 8;
+        private long receivedSequence;
+
+        BlockBurstTransport() {
+            world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT);
+            world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.BLOCK_MODELS);
+        }
+
+        @Override public boolean submit(UUID viewer, byte[] bytes, LongConsumer done, Consumer<String> failed) {
+            if (inFlight.size() >= capacity) return false;
+            inFlight.addLast(new Pending(WorldWire.decode(((Wire.WorldData) Wire.decode(bytes)).payload()), done));
+            return true;
+        }
+
+        @Override public Retirement captureRetirement(UUID viewer, long epoch) {
+            return reason -> fail(reason);
+        }
+
+        void publish(List<UUID> scopes) {
+            var mesh = new CustomBlocks.Model(new ActionId("minecraft:copper_block"), Visuals.Transform.IDENTITY, true);
+            var template = BlockModelCodec.encodeStatic(new BlockModelCodec.Presentation("minecraft:smooth_stone", mesh));
+            var display = new Display(UUID.randomUUID(), template, new Visuals.Vec(.5, 65.5, .5), 0, 0, false);
+            for (var scope : scopes) assertTrue(world.submit(VIEWER, new Frame(scope, 1, 1, "minecraft:overworld",
+                    false, List.of(), List.of(display), List.of(), 5000)));
+        }
+
+        void assertFrames(long firstSequence, List<UUID> scopes) {
+            assertEquals(scopes.size(), inFlight.size());
+            for (var scope : scopes) {
+                var pending = inFlight.removeFirst();
+                assertEquals(firstSequence++, pending.envelope().sequence());
+                var fragment = assertInstanceOf(WorldWire.Fragment.class, pending.envelope().message());
+                var complete = assembly.accept(fragment, 1000);
+                assertEquals(scope, assertInstanceOf(Frame.class, complete.value()).scope());
+                // A transport may receive feedback during the send, before its owner completion is committed.
+                var ack = new WorldWire.Feedback(fragment.ticket(), null, "", true, "");
+                world.receive(VIEWER, WorldWire.encode(new WorldWire.Envelope(17, ++receivedSequence, 1000, ack)));
+                pending.done().accept(1000);
+            }
+        }
+    }
+
     @Test void renewingAnInFlightLeaseDoesNotStarveProgramRetirement() {
         var sent = new ArrayList<WorldWire.Message>();
         var completions = new ArrayDeque<LongConsumer>();
@@ -44,6 +158,333 @@ class WorldTransportTest {
         completions.removeFirst().accept(1000);
         world.tick();
         assertInstanceOf(WorldWire.ForgetProgram.class, sent.getLast());
+    }
+
+    @Test void aDispatchedScopeRenewsBeforeAContentBacklogWhenItsDeadlineApproaches() {
+        var fixture = new AsyncTransport();
+        var scope = UUID.randomUUID();
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(scope, 1)));
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        for (int i = 0; i < 8; i++)
+            assertTrue(fixture.world.submit(VIEWER, emptyFrame(UUID.randomUUID(), 1)));
+        assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+
+        fixture.clock.set(2000);
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        fixture.clock.set(4200);
+        assertEquals(new WorldWire.Lease(List.of(scope), 5000), fixture.deliver());
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        fixture.clock.set(6100);
+        assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+    }
+
+    @Test void aLeaseCannotOvertakeAnUndispatchedReplacementOfItsScope() {
+        var fixture = new AsyncTransport();
+        var scope = UUID.randomUUID();
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(scope, 1)));
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(scope, 2)));
+        assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+
+        fixture.clock.set(4200);
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertEquals(new WorldWire.Lease(List.of(scope), 5000), fixture.deliver());
+    }
+
+    @Test void urgentRenewalsShareOnePacketAfterRejectionAndLeaveTheReplacementInOrder() {
+        var fixture = new AsyncTransport();
+        var scopes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        for (var scope : scopes) {
+            assertTrue(fixture.world.submit(VIEWER, emptyFrame(scope, 1)));
+            fixture.deliverFragment();
+        }
+        var replacement = scopes.getLast();
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(replacement, 2)));
+        for (var scope : scopes) assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+
+        fixture.clock.set(5900);
+        fixture.rejectNext = true;
+        fixture.world.tick();
+        assertTrue(fixture.inFlight.isEmpty());
+        var survivors = scopes.subList(0, scopes.size() - 1);
+        var renewal = assertInstanceOf(WorldWire.Lease.class, fixture.deliver());
+        assertEquals(Set.copyOf(survivors), Set.copyOf(renewal.scopes()));
+        assertEquals(5000, renewal.timeoutMillis());
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertEquals(new WorldWire.Lease(List.of(replacement), 5000), fixture.deliver());
+
+        fixture.clock.set(6100);
+        for (var scope : scopes) assertTrue(fixture.world.lease(VIEWER, List.of(scope), 5000));
+    }
+
+    @Test void profileWorkYieldsToActiveContentAndStillReachesTheViewer() {
+        var fixture = new AsyncTransport();
+        assertTrue(fixture.world.register(program()));
+        assertTrue(fixture.world.prepare(VIEWER, PROGRAM));
+        fixture.deliver();
+        assertTrue(fixture.world.ready(VIEWER, PROGRAM));
+
+        var catalogProgram = new ActionId("test:profile-program");
+        var nextProgram = new ActionId("test:next-profile-program");
+        fixture.registerProfileProgram(catalogProgram, 10);
+        fixture.registerProfileProgram(nextProgram, 10);
+        fixture.prepareInBackground(catalogProgram);
+        long profileTicket = fixture.world.lastTicket(VIEWER);
+        fixture.prepareInBackground(nextProgram);
+        long nextTicket = fixture.world.lastTicket(VIEWER);
+        assertTrue(nextTicket > profileTicket);
+
+        assertTrue(fixture.world.state(VIEWER, state(0)));
+        long stateTicket = fixture.world.lastTicket(VIEWER);
+        for (int i = 0; i < 5; i++)
+            assertTrue(fixture.world.submit(VIEWER, emptyFrame(UUID.randomUUID(), 1)));
+        var state = fixture.deliverFragment();
+        assertEquals(stateTicket, state.ticket());
+        assertEquals(WorldWire.Kind.STATE, state.kind());
+        for (int i = 0; i < 2; i++)
+            assertEquals(WorldWire.Kind.FRAME, fixture.deliverFragment().kind());
+        assertEquals(profileTicket, fixture.deliverFragment().ticket());
+        assertTrue(fixture.world.ready(VIEWER, catalogProgram));
+        fixture.prepareInBackground(nextProgram);
+        assertEquals(stateTicket + 5, fixture.world.lastTicket(VIEWER));
+        assertFalse(fixture.world.ready(VIEWER, nextProgram));
+    }
+
+    @Test void profileBurstKeepsReceiptsForEveryProgramUntilItsDispatchCompletes() {
+        var fixture = new AsyncTransport();
+        var programs = new ArrayList<ActionId>();
+        for (int i = 0; i < 5; i++) {
+            var id = new ActionId("test:profile-burst/" + i);
+            fixture.registerProfileProgram(id, 10);
+            fixture.prepareInBackground(id);
+            programs.add(id);
+        }
+        fixture.world.tick();
+        assertEquals(4, fixture.inFlight.size());
+        int i = 0;
+        for (var dispatch : fixture.inFlight) {
+            var fragment = assertInstanceOf(WorldWire.Fragment.class, dispatch.envelope().message());
+            var id = programs.get(i++);
+            assertEquals(i, dispatch.envelope().sequence());
+            fixture.receive(new WorldWire.Feedback(fragment.ticket(), id, fragment.hash(), true, ""));
+            assertFalse(fixture.world.ready(VIEWER, id));
+        }
+        for (i = 0; i < 4; i++) {
+            fixture.inFlight.removeFirst().done().accept(fixture.clock.get());
+            assertTrue(fixture.world.ready(VIEWER, programs.get(i)));
+        }
+        var last = programs.getLast();
+        assertFalse(fixture.world.ready(VIEWER, last));
+        fixture.prepareInBackground(last);
+        assertEquals(5, fixture.deliverFragment().ticket());
+        assertTrue(fixture.world.ready(VIEWER, last));
+    }
+
+    @Test void negotiatedFragmentsCarryDueClocksWithoutTakingAnotherDispatchSlot() {
+        var fixture = new AsyncTransport();
+        fixture.world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.FRAGMENT_CLOCK);
+        assertTrue(fixture.world.register(program()));
+        assertTrue(fixture.world.prepare(VIEWER, PROGRAM));
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertEquals(-1, fixture.envelope.sourceTickMillis());
+
+        assertTrue(fixture.world.state(VIEWER, state(0)));
+        var active = assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertEquals(WorldWire.Kind.STATE, active.kind());
+        assertEquals(100, fixture.envelope.sourceTickMillis());
+
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(UUID.randomUUID(), 1)));
+        assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertEquals(-1, fixture.envelope.sourceTickMillis());
+        var background = new ActionId("test:clocked-profile");
+        fixture.registerProfileProgram(background, WorldWire.CHUNK_BYTES);
+        fixture.prepareInBackground(background);
+        assertEquals(WorldWire.Kind.PROGRAM, assertInstanceOf(WorldWire.Fragment.class, fixture.deliver()).kind());
+        assertEquals(200, fixture.envelope.sourceTickMillis());
+        assertFalse(fixture.world.ready(VIEWER, background));
+        assertEquals(WorldWire.Kind.PROGRAM, assertInstanceOf(WorldWire.Fragment.class, fixture.deliver()).kind());
+        assertEquals(-1, fixture.envelope.sourceTickMillis());
+        assertTrue(fixture.world.ready(VIEWER, background));
+        assertEquals(new WorldWire.Clock(300), fixture.deliver());
+        assertEquals(2L, fixture.world.diagnostics().get("clocksInFragments"));
+        assertEquals(1L, fixture.world.diagnostics().get("clockPackets"));
+    }
+
+    @Test void oldViewersStillGetAStandaloneClockAndUnchangedFragments() {
+        var fixture = new AsyncTransport();
+        assertTrue(fixture.world.register(program()));
+        assertTrue(fixture.world.prepare(VIEWER, PROGRAM));
+        fixture.deliverFragment();
+        assertTrue(fixture.world.state(VIEWER, state(0)));
+        assertEquals(new WorldWire.Clock(100), fixture.deliver());
+        assertEquals(WorldWire.Kind.STATE, fixture.deliverFragment().kind());
+        assertEquals(-1, fixture.envelope.sourceTickMillis());
+    }
+
+    @Test void completingAStartedProfileProgramKeepsItsReassemblyDeadline() {
+        var fixture = new AsyncTransport();
+        var id = new ActionId("test:large-profile-program");
+        fixture.registerProfileProgram(id, WorldWire.CHUNK_BYTES * 2);
+        fixture.prepareInBackground(id);
+        var first = assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+        assertTrue(first.count() > 1);
+
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(UUID.randomUUID(), 1)));
+        for (int index = 1; index < first.count(); index++) {
+            fixture.clock.addAndGet(50);
+            var chunk = assertInstanceOf(WorldWire.Fragment.class, fixture.deliver());
+            assertEquals(first.ticket(), chunk.ticket());
+            assertEquals(index, chunk.index());
+        }
+        assertTrue(fixture.world.ready(VIEWER, id));
+        assertEquals(WorldWire.Kind.FRAME, assertInstanceOf(WorldWire.Fragment.class, fixture.deliver()).kind());
+    }
+
+    @Test void requestingAQueuedProfileProgramDirectlyPromotesItsExistingTransfer() {
+        var fixture = new AsyncTransport();
+        var id = new ActionId("test:demanded-profile-program");
+        fixture.registerProfileProgram(id, 10);
+        fixture.prepareInBackground(id);
+        long ticket = fixture.world.lastTicket(VIEWER);
+        assertTrue(fixture.world.submit(VIEWER, emptyFrame(UUID.randomUUID(), 1)));
+        assertTrue(fixture.world.prepare(VIEWER, id));
+        assertEquals(ticket, assertInstanceOf(WorldWire.Fragment.class, fixture.deliver()).ticket());
+        assertTrue(fixture.world.ready(VIEWER, id));
+    }
+
+    @Test void aWarmClientAcknowledgesMatchingProgramsInOnePlanAndDownloadsCacheMisses() {
+        var fixture = new AsyncTransport();
+        var cached = new ActionId("test:cached-program");
+        var missing = new ActionId("test:missing-cache-program");
+        fixture.registerProfileProgram(cached, 20);
+        fixture.registerProfileProgram(missing, 10);
+        String cachedHash = fixture.world.programDigest(cached).orElseThrow();
+        String missingHash = fixture.world.programDigest(missing).orElseThrow();
+        String unknown = "f".repeat(64);
+        fixture.world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.PROGRAM_CACHE);
+        fixture.receive(new WorldWire.ProgramInventory(List.of(cachedHash, missingHash, unknown)));
+        fixture.prepareInBackground(missing);
+
+        assertFalse(fixture.world.ready(VIEWER, cached));
+        var plan = assertInstanceOf(WorldWire.ProgramCachePlan.class, fixture.deliver());
+        assertEquals(List.of(cachedHash, missingHash), plan.hashes());
+        fixture.receive(new WorldWire.ProgramCacheAck(plan.ticket() + 1, List.of(missingHash)));
+        assertFalse(fixture.world.ready(VIEWER, missing));
+        fixture.receive(new WorldWire.ProgramCacheAck(plan.ticket(), List.of(cachedHash)));
+        assertTrue(fixture.world.ready(VIEWER, cached));
+        assertFalse(fixture.world.ready(VIEWER, missing));
+
+        fixture.prepareInBackground(missing);
+        assertEquals(missingHash, fixture.deliverFragment().hash());
+        assertTrue(fixture.world.ready(VIEWER, missing));
+    }
+
+    @Test void cacheAcknowledgementsDoNotAuthorizeAnUnsentOrReplacedProgram() {
+        var fixture = new AsyncTransport();
+        fixture.registerProfileProgram(PROGRAM, 20);
+        String hash = fixture.world.programDigest(PROGRAM).orElseThrow();
+        fixture.world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.PROGRAM_CACHE);
+        fixture.receive(new WorldWire.ProgramInventory(List.of(hash)));
+        long ticket = fixture.world.lastTicket(VIEWER);
+        fixture.receive(new WorldWire.ProgramCacheAck(ticket, List.of(hash)));
+        assertFalse(fixture.world.ready(VIEWER, PROGRAM));
+        var plan = assertInstanceOf(WorldWire.ProgramCachePlan.class, fixture.deliver());
+        assertEquals(ticket, plan.ticket());
+
+        fixture.world.unregister(PROGRAM);
+        fixture.registerProfileProgram(PROGRAM, 50);
+        fixture.receive(new WorldWire.ProgramCacheAck(ticket, List.of(hash)));
+        assertFalse(fixture.world.ready(VIEWER, PROGRAM));
+        fixture.prepareInBackground(PROGRAM);
+        assertNotEquals(hash, fixture.deliverFragment().hash());
+        assertTrue(fixture.world.ready(VIEWER, PROGRAM));
+    }
+
+    @Test void anUnacknowledgedCachePlanFallsBackToSendingTheProgram() {
+        var fixture = new AsyncTransport();
+        fixture.registerProfileProgram(PROGRAM, 20);
+        String hash = fixture.world.programDigest(PROGRAM).orElseThrow();
+        fixture.world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldWire.PROGRAM_CACHE);
+        fixture.receive(new WorldWire.ProgramInventory(List.of(hash)));
+        var plan = assertInstanceOf(WorldWire.ProgramCachePlan.class, fixture.deliver());
+
+        fixture.clock.addAndGet(5001);
+        fixture.receive(new WorldWire.ProgramCacheAck(plan.ticket(), List.of(hash)));
+        assertFalse(fixture.world.ready(VIEWER, PROGRAM));
+        fixture.prepareInBackground(PROGRAM);
+        assertEquals(hash, fixture.deliverFragment().hash());
+        assertTrue(fixture.world.ready(VIEWER, PROGRAM));
+    }
+
+    private static Frame emptyFrame(UUID scope, long generation) {
+        return new Frame(scope, generation, 1, "minecraft:overworld", true,
+                List.of(), List.of(), List.of(), 5000);
+    }
+
+    private static final class AsyncTransport implements ProtectedDispatch {
+        private record Pending(WorldWire.Envelope envelope, LongConsumer done) {}
+
+        final AtomicLong clock = new AtomicLong(1000);
+        final ServerWorldVisuals world = new ServerWorldVisuals(id -> true, clock::get, this);
+        private final ArrayDeque<Pending> inFlight = new ArrayDeque<>();
+        private WorldWire.Envelope envelope;
+        private long receiptSequence;
+        private boolean rejectNext;
+        private final WorldAssembly assembly = new WorldAssembly();
+
+        AsyncTransport() {
+            world.negotiate(VIEWER, 17, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT);
+        }
+
+        @Override public boolean submit(UUID viewer, byte[] bytes, LongConsumer done, Consumer<String> failed) {
+            if (rejectNext) {
+                rejectNext = false;
+                return false;
+            }
+            inFlight.addLast(new Pending(WorldWire.decode(((Wire.WorldData) Wire.decode(bytes)).payload()), done));
+            return true;
+        }
+
+        @Override public Retirement captureRetirement(UUID viewer, long epoch) {
+            return reason -> fail(reason);
+        }
+
+        void registerProfileProgram(ActionId id, int displayBytes) {
+            var model = new DisplayTemplate(DisplayKind.TEXT, new byte[displayBytes]);
+            assertTrue(world.register(new Program(id, program().particles(), List.of(model), program().emitters())));
+        }
+
+        void prepareInBackground(ActionId id) {
+            world.prepareProfileProgram(VIEWER, id, world.programDigest(id).orElseThrow());
+        }
+
+        void receive(WorldWire.Message message) {
+            world.receive(VIEWER, WorldWire.encode(new WorldWire.Envelope(17, ++receiptSequence, clock.get(), message)));
+        }
+
+        WorldWire.Fragment deliverFragment() {
+            var next = deliver();
+            return assertInstanceOf(WorldWire.Fragment.class, next instanceof WorldWire.Clock ? deliver() : next);
+        }
+
+        WorldWire.Message deliver() {
+            world.tick();
+            assertFalse(inFlight.isEmpty());
+            var pending = inFlight.removeFirst();
+            envelope = pending.envelope();
+            pending.done().accept(clock.get());
+            var message = envelope.message();
+            if (message instanceof WorldWire.Fragment fragment) {
+                var complete = assembly.accept(fragment, clock.get());
+                if (complete != null) {
+                    var programId = complete.value() instanceof Program program ? program.id() : null;
+                    var receipt = new WorldWire.Feedback(complete.ticket(), programId, programId == null ? "" : complete.hash(), true, "");
+                    receive(receipt);
+                }
+            }
+            return message;
+        }
     }
 
     @Test void retirementFollowsTheLastStopAndPrecedesANewDefinitionOfTheSameId() {

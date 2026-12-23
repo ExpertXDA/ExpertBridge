@@ -7,9 +7,12 @@ import dev.expertbridge.api.Visuals.Vec;
 
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.joml.Vector3fc;
 
 /** Coordinate conversion and interpolation used by the visual replica renderer. */
 final class VisualTransforms {
+    private static final Vector3fc MAX_COMPOSED_SCALE = new Vector3f(256);
+
     private VisualTransforms() {}
 
     static VisualPose offset(VisualPose pose, Vec offset) {
@@ -17,13 +20,16 @@ final class VisualTransforms {
     }
 
     static VisualPose compose(VisualPose pose, Transform transform) {
-        Vector3f translated =
-                pose.rotation()
-                        .transform(vec(transform.position()).mul(pose.scale()), new Vector3f());
+        var translated = vec(transform.position()).mul(pose.scale());
+        pose.rotation().transform(translated);
+        var scale = transform.scale();
+        var rotation = new Quaternionf(pose.rotation());
+        if (!Rotation.IDENTITY.equals(transform.rotation())) rotation.mul(quat(transform.rotation()));
         return new VisualPose(
                 pose.position().add(translated.x, translated.y, translated.z),
-                new Quaternionf(pose.rotation()).mul(quat(transform.rotation())).normalize(),
-                new Vector3f(pose.scale()).mul(vec(transform.scale())).min(new Vector3f(256)));
+                rotation.normalize(),
+                new Vector3f(pose.scale()).mul((float) scale.x(), (float) scale.y(), (float) scale.z())
+                        .min(MAX_COMPOSED_SCALE));
     }
 
     static Vector3f vec(Vec value) {

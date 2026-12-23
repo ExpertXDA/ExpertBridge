@@ -6,9 +6,11 @@ import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.GDI32;
 import com.sun.jna.platform.win32.User32;
 import com.sun.jna.platform.win32.WinDef.HDC;
+import com.sun.jna.platform.win32.WinDef.HBITMAP;
 import com.sun.jna.platform.win32.WinDef.HWND;
 import com.sun.jna.platform.win32.WinDef.RECT;
 import com.sun.jna.platform.win32.WinGDI;
+import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
 import com.sun.jna.win32.StdCallLibrary;
@@ -57,67 +59,105 @@ record WindowsVideoWindow(HWND window, int processId, String title) implements V
     @Override public void capture(VideoCapture.Session session) throws Exception {
         if (!ACTIVE_CAPTURE.compareAndSet(false, true)) throw new IOException("Another window capture is still closing");
         try {
-            captureFrames(session);
+            var user = User32.INSTANCE;
+            var bounds = new RECT();
+            var pid = new IntByReference();
+            while (session.active()) {
+                var mode = VideoCapture.CaptureMode.current(session);
+                if (mode.encoded() && user.GetClientRect(window, bounds)) {
+                    WindowsGraphicsVideo.capture(session, mode, "hwnd", Pointer.nativeValue(window.getPointer()),
+                            bounds.right - bounds.left, bounds.bottom - bounds.top, () ->
+                                    user.GetWindowThreadProcessId(window, pid) != 0 && pid.getValue() == processId
+                                            && user.IsWindowVisible(window) && !CaptureApi.INSTANCE.IsIconic(window));
+                }
+                if (mode.active(session)) captureFrames(session, mode);
+            }
         } finally {
             ACTIVE_CAPTURE.set(false);
         }
     }
 
-    private void captureFrames(VideoCapture.Session session) throws Exception {
+    private void captureFrames(VideoCapture.Session session, VideoCapture.CaptureMode mode) throws Exception {
         var user = User32.INSTANCE;
         var process = new IntByReference();
-        while (session.active()) {
-            long start = System.nanoTime();
-            var bounds = new RECT();
-            if (user.GetWindowThreadProcessId(window, process) == 0 || process.getValue() != processId
-                    || !user.IsWindowVisible(window) || CaptureApi.INSTANCE.IsIconic(window)
-                    || !user.GetClientRect(window, bounds))
-                throw new IOException("The selected window is unavailable");
-            int width = bounds.right - bounds.left;
-            int height = bounds.bottom - bounds.top;
-            if (width < 1 || height < 1 || (long) width * height > MAX_PIXELS)
-                throw new IOException("The selected window has an unsupported size");
-            var image = captureWindow(width, height);
-            if (user.GetWindowThreadProcessId(window, process) != 0 && process.getValue() == processId)
-                session.frame(image);
-            VideoCapture.waitForFrame(start, session.quality());
+        var cadence = new VideoCapture.Cadence();
+        var bounds = new RECT();
+        WindowBitmap buffer = null;
+        try (var queue = new VideoCapture.FrameQueue(session)) {
+            while (mode.active(session)) {
+                cadence.await(mode.fps());
+                if (user.GetWindowThreadProcessId(window, process) == 0 || process.getValue() != processId
+                        || !user.IsWindowVisible(window) || CaptureApi.INSTANCE.IsIconic(window)
+                        || !user.GetClientRect(window, bounds))
+                    throw new IOException("The selected window is unavailable");
+                int width = bounds.right - bounds.left;
+                int height = bounds.bottom - bounds.top;
+                if (width < 1 || height < 1 || (long) width * height > MAX_PIXELS)
+                    throw new IOException("The selected window has an unsupported size");
+                if (buffer == null || !buffer.matches(width, height)) {
+                    if (buffer != null) buffer.close();
+                    buffer = null;
+                    buffer = new WindowBitmap(width, height);
+                }
+                var image = queue.image(width, height, BufferedImage.TYPE_INT_RGB);
+                buffer.capture(window, image);
+                if (user.GetWindowThreadProcessId(window, process) != 0 && process.getValue() == processId)
+                    queue.offer(image, mode.quality());
+            }
+        } finally {
+            if (buffer != null) buffer.close();
         }
     }
 
-    private BufferedImage captureWindow(int width, int height) throws IOException {
-        var gdi = GDI32.INSTANCE;
-        HDC context = gdi.CreateCompatibleDC(null);
-        if (context == null) throw new IOException("Cannot create window capture context");
-        try {
+    private static final class WindowBitmap implements AutoCloseable {
+        final int width;
+        final int height;
+        final HDC context;
+        final HBITMAP bitmap;
+        final HANDLE previous;
+        final Pointer pixels;
+
+        WindowBitmap(int width, int height) throws IOException {
+            this.width = width;
+            this.height = height;
+            var gdi = GDI32.INSTANCE;
+            context = gdi.CreateCompatibleDC(null);
+            if (context == null) throw new IOException("Cannot create window capture context");
             var info = new WinGDI.BITMAPINFO();
             info.bmiHeader.biWidth = width;
             info.bmiHeader.biHeight = -height;
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
             info.bmiHeader.biCompression = WinGDI.BI_RGB;
-            var pixels = new PointerByReference();
-            var bitmap = gdi.CreateDIBSection(context, info, WinGDI.DIB_RGB_COLORS, pixels, null, 0);
-            if (bitmap == null) throw new IOException("Cannot create window capture bitmap");
-            try {
-                var previous = gdi.SelectObject(context, bitmap);
-                if (previous == null || Pointer.nativeValue(previous.getPointer()) == -1)
-                    throw new IOException("Cannot select window capture bitmap");
-                try {
-                    var buffer = pixels.getValue();
-                    buffer.clear((long) width * height * Integer.BYTES);
-                    if (!CaptureApi.INSTANCE.PrintWindow(window, context, PW_CLIENTONLY | PW_RENDERFULLCONTENT))
-                        throw new IOException("The selected application cannot render its window");
-                    var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-                    var data = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-                    buffer.read(0, data, 0, data.length);
-                    return image;
-                } finally {
-                    gdi.SelectObject(context, previous);
-                }
-            } finally {
-                gdi.DeleteObject(bitmap);
+            var address = new PointerByReference();
+            bitmap = gdi.CreateDIBSection(context, info, WinGDI.DIB_RGB_COLORS, address, null, 0);
+            if (bitmap == null) {
+                gdi.DeleteDC(context);
+                throw new IOException("Cannot create window capture bitmap");
             }
-        } finally {
+            previous = gdi.SelectObject(context, bitmap);
+            if (previous == null || Pointer.nativeValue(previous.getPointer()) == -1) {
+                gdi.DeleteObject(bitmap);
+                gdi.DeleteDC(context);
+                throw new IOException("Cannot select window capture bitmap");
+            }
+            pixels = address.getValue();
+        }
+
+        boolean matches(int width, int height) { return this.width == width && this.height == height; }
+
+        void capture(HWND window, BufferedImage image) throws IOException {
+            var data = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            pixels.clear((long) data.length * Integer.BYTES);
+            if (!CaptureApi.INSTANCE.PrintWindow(window, context, PW_CLIENTONLY | PW_RENDERFULLCONTENT))
+                throw new IOException("The selected application cannot render its window");
+            pixels.read(0, data, 0, data.length);
+        }
+
+        @Override public void close() {
+            var gdi = GDI32.INSTANCE;
+            gdi.SelectObject(context, previous);
+            gdi.DeleteObject(bitmap);
             gdi.DeleteDC(context);
         }
     }

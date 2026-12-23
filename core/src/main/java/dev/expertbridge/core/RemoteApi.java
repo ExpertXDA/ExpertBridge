@@ -12,6 +12,27 @@ import java.util.function.*;
 
 /** Backend API in explicit proxy mode. Calls/listeners are confined to the platform server thread. */
 public final class RemoteApi implements ExpertBridgeApi {
+    private ItemStores itemService;
+
+    public void installItemStores(ItemStores service) {
+        check();
+        if (itemService != null) throw new IllegalStateException("Item storage already installed");
+        itemService = Objects.requireNonNull(service);
+    }
+
+    @Override
+    public boolean hasItemStores() {
+        check();
+        return itemService != null;
+    }
+
+    @Override
+    public ItemStores itemStores() {
+        check();
+        if (itemService == null) throw new UnsupportedOperationException("Item storage adapter unavailable");
+        return itemService;
+    }
+
     @Override
     public boolean hasContextInput() {
         return true;
@@ -99,9 +120,11 @@ public final class RemoteApi implements ExpertBridgeApi {
         final UUID token;
         long sent, received = -1, epoch, inputSequence;
         final Set<ActionId> holds = new HashSet<>();
+        final Set<UUID> nativePackOffers = new LinkedHashSet<>();
         String version;
         List<String> cachedBundles = List.of();
         ClientState state = ClientState.UNKNOWN;
+        boolean nativePackBatches;
 
         Peer(UUID t) {
             token = t;
@@ -141,6 +164,8 @@ public final class RemoteApi implements ExpertBridgeApi {
                         id -> state(id) == ClientState.ACTIVE && visualPeers.contains(id),
                         this::sendVisual,
                         RemoteApi::now);
+        visualService.vanillaPackPlan(this::expectVanillaPack);
+        visualService.vanillaPackBatchEnd(this::finishNativePackBatch);
         worldService = new ServerWorldVisuals(
                 id -> state(id) == ClientState.ACTIVE, this::sendWorld, RemoteApi::now);
     }
@@ -160,6 +185,23 @@ public final class RemoteApi implements ExpertBridgeApi {
             // Preserve Put + first Lease in one authenticated internal packet. Expanding the
             // batch here allowed a backend disconnect to leave a proxy instance without a lease.
             sendFrame(player, peer.token, ++peer.sent, InternalWire.VISUAL_BATCH, payload);
+    }
+
+    private boolean expectVanillaPack(UUID player, Wire.PackExpectation expectation) {
+        var peer = peers.get(player);
+        if (peer == null || !peer.nativePackBatches || peer.epoch != expectation.epoch()
+                || peer.nativePackOffers.size() >= Wire.NativePackBatch.MAX_PACKS) return false;
+        if (peer.nativePackOffers.add(expectation.id()))
+            sendFrame(player, peer.token, ++peer.sent, InternalWire.VERSION, Wire.encode(expectation));
+        return true;
+    }
+
+    private void finishNativePackBatch(UUID player) {
+        var peer = peers.get(player);
+        if (peer == null || !peer.nativePackBatches || peer.nativePackOffers.isEmpty()) return;
+        var packet = new Wire.NativePackBatch(peer.epoch, List.copyOf(peer.nativePackOffers));
+        peer.nativePackOffers.clear();
+        sendFrame(player, peer.token, ++peer.sent, InternalWire.VERSION, Wire.encode(packet));
     }
 
     private void sendWorld(UUID player, byte[] payload) {
@@ -379,6 +421,7 @@ public final class RemoteApi implements ExpertBridgeApi {
 
             if (previousEpoch != peer.epoch || peer.state != ClientState.ACTIVE) {
                 peer.cachedBundles = List.of();
+                peer.nativePackOffers.clear();
                 worldService.disconnect(carrier);
                 uiService.disable(
                         carrier,
@@ -388,15 +431,17 @@ public final class RemoteApi implements ExpertBridgeApi {
             }
             if (input.available() > 0 && input.readBoolean()) contextPeers.add(carrier);
             else contextPeers.remove(carrier);
-            boolean visual =
-                    input.available() > 0
-                            && input.readBoolean()
-                            && peer.state == ClientState.ACTIVE;
+            int visualFlags = input.available() > 0 ? input.readUnsignedByte() : 0;
+            boolean visual = visualFlags != 0 && peer.state == ClientState.ACTIVE;
+            peer.nativePackBatches = visual && (visualFlags & InternalWire.STATE_NATIVE_PACK_BATCHES) != 0;
+            if (!peer.nativePackBatches) peer.nativePackOffers.clear();
             int visualVersion = input.available() > 0 ? input.readUnsignedByte() : 1;
             if (visual) {
                 visualPeers.add(carrier);
                 visualService.cachedBundleHashes(carrier, peer.epoch, peer.cachedBundles);
                 visualService.negotiate(carrier, peer.epoch, visualVersion);
+                visualService.backendWideResources(carrier, peer.epoch,
+                        (visualFlags & InternalWire.STATE_WIDE_RESOURCE_RELAY) != 0);
             } else {
                 visualPeers.remove(carrier);
                 visualService.disconnect(carrier);

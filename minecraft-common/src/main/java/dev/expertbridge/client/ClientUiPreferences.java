@@ -11,7 +11,7 @@ import java.util.Properties;
 
 /** Local UI settings, shared by every server without exposing account or device information. */
 final class ClientUiPreferences {
-    enum Option { GLASS, REFRACTION, POINTER_HIGHLIGHT, REDUCE_MOTION, ANIMATED_IMAGES }
+    enum Option { GLASS, REFRACTION, POINTER_HIGHLIGHT, REDUCE_MOTION, ANIMATED_IMAGES, OPTIONAL_CINEMATICS }
     private static Properties values;
 
     private ClientUiPreferences() {}
@@ -29,7 +29,8 @@ final class ClientUiPreferences {
     }
 
     static boolean enabled(Option option) {
-        boolean defaultsOn = option == Option.GLASS || option == Option.REFRACTION || option == Option.POINTER_HIGHLIGHT;
+        boolean defaultsOn = option == Option.GLASS || option == Option.REFRACTION
+                || option == Option.POINTER_HIGHLIGHT || option == Option.OPTIONAL_CINEMATICS;
         return Boolean.parseBoolean(get(option.name(), Boolean.toString(defaultsOn)));
     }
 

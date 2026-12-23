@@ -2,6 +2,7 @@ package dev.expertbridge.core;
 
 import dev.expertbridge.api.VisualMesh;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
@@ -14,6 +15,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** Local encrypted content-addressed cache. The client owner can access its key. */
 public final class EncryptedMeshCache {
     private static final int MAGIC = 0x45424d31, IV_BYTES = 12, KEY_BYTES = 32;
+    private static final int HEADER_BYTES = Integer.BYTES + IV_BYTES;
     private static final int MAX_ENTRY_BYTES = 8 * 1024 * 1024;
     private static final int MAX_STORED_BYTES = MAX_ENTRY_BYTES + 64;
     private static final long MAX_DISK_BYTES = 64L * 1024 * 1024;
@@ -86,10 +88,11 @@ public final class EncryptedMeshCache {
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
             cipher.updateAAD(hash.getBytes(StandardCharsets.US_ASCII));
             byte[] encrypted = cipher.doFinal(plain);
-            var buffer = java.nio.ByteBuffer.allocate(4 + IV_BYTES + encrypted.length);
-            buffer.putInt(MAGIC).put(iv).put(encrypted);
-            OwnerOnlyFile.replace(
-                    target, STORAGE_PURPOSE, output -> output.write(buffer.array()));
+            byte[] header = ByteBuffer.allocate(HEADER_BYTES).putInt(MAGIC).put(iv).array();
+            OwnerOnlyFile.replace(target, STORAGE_PURPOSE, output -> {
+                output.write(header);
+                output.write(encrypted);
+            });
             return trim();
         } catch (GeneralSecurityException ex) { throw new IOException("Cannot encrypt mesh cache", ex); }
     }
@@ -244,17 +247,15 @@ public final class EncryptedMeshCache {
                 file,
                 STORAGE_PURPOSE,
                 input -> stored[0] = input.readNBytes(MAX_STORED_BYTES + 1));
-        if (stored[0].length < 4 + IV_BYTES + 16 || stored[0].length > MAX_STORED_BYTES)
+        byte[] record = stored[0];
+        if (record.length < HEADER_BYTES + 16 || record.length > MAX_STORED_BYTES)
             return Optional.empty();
         try {
-            var buffer = java.nio.ByteBuffer.wrap(stored[0]);
-            if (buffer.getInt() != MAGIC) return Optional.empty();
-            byte[] iv = new byte[IV_BYTES]; buffer.get(iv);
-            byte[] encrypted = new byte[buffer.remaining()]; buffer.get(encrypted);
+            if (ByteBuffer.wrap(record).getInt() != MAGIC) return Optional.empty();
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, record, Integer.BYTES, IV_BYTES));
             cipher.updateAAD(hash.getBytes(StandardCharsets.US_ASCII));
-            byte[] plain = cipher.doFinal(encrypted);
+            byte[] plain = cipher.doFinal(record, HEADER_BYTES, record.length - HEADER_BYTES);
             if (!hash.equals(VisualMeshAssembly.sha256(plain))) return Optional.empty();
             return Optional.of(plain);
         } catch (GeneralSecurityException | IllegalArgumentException ex) { return Optional.empty(); }

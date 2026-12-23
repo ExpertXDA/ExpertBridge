@@ -13,6 +13,7 @@ final class SceneOverlayController {
  private UiDocument doc;private UiSceneOverlay model;private final BiConsumer<UiDocument.Node,String> submit;
  private final UiSceneOverlayMath.Input input=new UiSceneOverlayMath.Input();
  private final Map<String,net.minecraft.client.gui.components.Button> nativeButtons=new LinkedHashMap<>();
+ net.minecraft.client.gui.components.Button shortcutButton(String key) { return nativeButtons.get(key); }
  private Map<String,UiStyledLayout.Rect> boxes=Map.of();private int width,height;private long lastSend=-1;
  private final UiSceneOverlayMath.AudioState audioState=new UiSceneOverlayMath.AudioState();private final Map<String,UUID> sounds=new HashMap<>();private boolean ready;
  SceneOverlayController(UiDocument doc,BiConsumer<UiDocument.Node,String> send){submit=send;update(doc);}

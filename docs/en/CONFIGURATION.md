@@ -8,6 +8,10 @@ The server creates `plugins/ExpertBridge/config.yml`. Set `identity.network-id` 
 
 `/expertbridge download` opens the client download choices. Paper and Leaf highlight a recognized client loader, and `/expertbridge download all` shows all available links. Stable server builds link to the matching client JARs in `client.download-repository`. Use a public GitHub repository for downloads accessible to every player. Set `client.download-links.fabric`, `client.download-links.neoforge` or `client.download-links.forge` to override a link with an HTTPS download, including for development builds.
 
+On Paper and Leaf 1.21.11, set `client.required: true` to require ExpertBridge 5.0.0 or newer for gameplay. The server blocks gameplay input while it checks the client version. Clients with a missing or outdated mod see a native Minecraft dialog with two buttons, Download ExpertBridge and Leave server. Escape cannot close the dialog. The leave button disconnects immediately, and the server disconnects players who are still waiting 30 seconds after the dialog opens. This mode is disabled by default.
+
+Set `client.required-download-url` to a single HTTPS link to the mod or modpack. An empty value uses the GitHub release for the server plugin's version in `client.download-repository`. If that release is unpublished, set a link players can access before enabling the requirement.
+
 ## Server plugin updates
 
 Bridge checks the official GitHub Releases at startup and every six hours. It offers only published stable versions newer than the running plugin. The console logs an available update and operators get a clickable release link when they join. Operators and the console can also use `/expertbridge update check` and `/expertbridge update install`. To install manually, download the Paper JAR from the link and put it in the server's plugin update folder before restarting.

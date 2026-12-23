@@ -1,0 +1,23 @@
+{
+  "source": "Authorized recovered LovsPlayer1.5.0 named source; source classes compiled for differential checks, original binary not executed",
+  "sha256": {
+    "client/ScenePetClient.java": "b1cf5f662c66b44ba8a48847f17e41a83d783a7aab4d4d80a07ed7f389075574",
+    "client/SceneTouchRuntime.java": "3f87425fbd4c21c66a011f6fd45af9b9b7d0d6ff79b503ab775b37ba46a6d8a5",
+    "anim/SceneTouchMotion.java": "83bf46cc3c3e3ca918e977aee3a28d9979a9561af2a949b2106890f4de89a4e2"
+  },
+  "verified": [
+    "SceneTouchMotion exact full source except package",
+    "ScenePetClient.mouse delta/guiScale*.012 and SceneTouchRuntime.move double->float-before-add/clamp",
+    "ScenePetClient.input LEFT/button0 raw pressure flag2; OPENflag1 remains registered action owned on server"
+  ],
+  "validation": {
+    "pointer_and_motion_differential_checks": 160010,
+    "real_minecraft_frame_checks": 50,
+    "controller_checks": 34,
+    "server_junit_tests": 10
+  },
+  "boundaries": [
+    "v2 wire and authorization policy adapt source to Bridge",
+    "native input/GPU/full-session parity still requires live running client"
+  ]
+}

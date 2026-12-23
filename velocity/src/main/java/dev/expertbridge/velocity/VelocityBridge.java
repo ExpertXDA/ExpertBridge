@@ -399,7 +399,15 @@ public final class VelocityBridge {
             return;
         }
         if (uiRelay.fromClient(player, packet)) return;
+        boolean enablesPackBatches = packet instanceof Wire.ResourceCatalog catalog
+                && catalog.status() == Wire.ResourceCatalog.NATIVE_PACK_BATCHES
+                && catalog.epoch() == peers.get(player).epoch
+                && !bridge.supportsNativePackBatches(player);
         bridge.receive(player, bytes);
+        if (enablesPackBatches && bridge.supportsNativePackBatches(player)) {
+            var peer = peers.get(player);
+            session(new ExpertBridgeApi.SessionEvent(player, bridge.clients().state(player), peer.epoch, peer.backend));
+        }
         if (packet instanceof Wire.AudioBankReady ack) {
             var peer=peers.get(player);
             if(peer!=null && peer.epoch==ack.epoch() && bridge.clients().state(player)==ClientState.ACTIVE
@@ -463,6 +471,7 @@ public final class VelocityBridge {
             case InternalWire.UI -> receiveBackendUi(player, peer, frame.payload());
             case InternalWire.VISUAL -> receiveBackendVisual(player, peer, frame.payload());
             case InternalWire.VISUAL_BATCH -> receiveBackendVisualBatch(player, peer, frame.payload());
+            case InternalWire.VERSION -> receiveBackendPackControl(player, peer, frame.payload());
             case InternalWire.WORLD -> receiveBackendWorld(player, peer, frame.payload());
             default -> {
                 actions.receive(player, peer, frame.payload());
@@ -486,6 +495,7 @@ public final class VelocityBridge {
                 || kind == InternalWire.CONTEXTS
                 || kind == InternalWire.VISUAL
                 || kind == InternalWire.VISUAL_BATCH
+                || kind == InternalWire.VERSION
                 || kind == InternalWire.WORLD
                 || kind == InternalWire.UI;
     }
@@ -517,6 +527,15 @@ public final class VelocityBridge {
                 log.info("UI_PROXY_RESULT outcome={}", result.outcome());
         } catch (IllegalArgumentException invalid) {
             log.warn("Rejected backend UI frame: {}", invalid.getMessage());
+        }
+    }
+
+    private void receiveBackendPackControl(UUID player, BackendPeer peer, byte[] payload) {
+        if (!peer.synced) return;
+        try {
+            bridge.forwardNativePackControl(player, Wire.decode(payload));
+        } catch (IllegalArgumentException invalid) {
+            log.warn("Rejected malformed backend pack control");
         }
     }
 
@@ -602,7 +621,9 @@ public final class VelocityBridge {
             out.writeByte(event.state().ordinal());
             out.writeLong(event.epoch());
             out.writeBoolean(bridge.input().supportsContexts(event.player()));
-            out.writeBoolean(bridge.visuals().supported(event.player()));
+            int visualFlags = bridge.visuals().supported(event.player()) ? 1 | InternalWire.STATE_WIDE_RESOURCE_RELAY : 0;
+            if (bridge.supportsNativePackBatches(event.player())) visualFlags |= InternalWire.STATE_NATIVE_PACK_BATCHES;
+            out.writeByte(visualFlags);
             peer.epoch = event.epoch();
             uiRelay.session(
                     event.player(),
@@ -635,6 +656,27 @@ public final class VelocityBridge {
                 sendBackend(event.player(), peer, InternalWire.VERSION,
                         Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
                                 dev.expertbridge.core.WorldWire.PROGRAM_RETIREMENT)));
+                if (bridge.worldVisuals().blockModels(event.player())) {
+                    sendBackend(event.player(), peer, InternalWire.VERSION,
+                            Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                    dev.expertbridge.core.WorldWire.BLOCK_MODELS)));
+                    // This capability describes the proxy's decoder on the backend link.
+                    sendBackend(event.player(), peer, InternalWire.VERSION,
+                            Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                    dev.expertbridge.core.WorldWire.BLOCK_FRAME_PALETTE)));
+                }
+                if (bridge.worldVisuals().blockModelResidency(event.player()))
+                    sendBackend(event.player(), peer, InternalWire.VERSION,
+                            Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                    dev.expertbridge.core.WorldWire.BLOCK_MODEL_RESIDENCY)));
+                if (bridge.worldVisuals().blockAnimations(event.player()))
+                    sendBackend(event.player(), peer, InternalWire.VERSION,
+                            Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                    dev.expertbridge.core.WorldWire.BLOCK_ANIMATIONS)));
+                if (bridge.worldVisuals().blockDetails(event.player()))
+                    sendBackend(event.player(), peer, InternalWire.VERSION,
+                            Wire.encode(new Wire.WorldFeatures(event.epoch(), dev.expertbridge.api.WorldVisuals.VERSION,
+                                    dev.expertbridge.core.WorldWire.BLOCK_DETAILS)));
             }
             uiRelay.features(event.player())
                     .ifPresent(

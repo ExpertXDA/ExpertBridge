@@ -30,7 +30,7 @@ final class LocalVideoPreview implements VideoCapture.Session, AutoCloseable {
     }
 
     @Override public boolean active() { return active; }
-    @Override public VideoCapture.Quality quality() { return VideoCapture.Quality.STANDARD; }
+    @Override public VideoCapture.Quality quality() { return VideoCapture.Quality.PREVIEW; }
 
     @Override public synchronized boolean attach(Process process) {
         if (!active) return false;

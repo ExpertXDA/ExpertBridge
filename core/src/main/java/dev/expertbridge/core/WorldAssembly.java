@@ -6,7 +6,12 @@ import java.util.*;
 
 /** Per-connection, all-or-nothing reassembly. Incomplete frames never reach the renderer. */
 public final class WorldAssembly {
-    public record Completed(long ticket, WorldWire.Kind kind, Object value, String hash) {}
+    public record Completed(long ticket, WorldWire.Kind kind, Object value, String hash, byte[] programBytes) {
+        public Completed(long ticket, WorldWire.Kind kind, Object value, String hash) {
+            this(ticket, kind, value, hash, null);
+        }
+        @Override public byte[] programBytes() { return programBytes == null ? null : programBytes.clone(); }
+    }
     private static final class Pending {
         final WorldWire.Fragment header;
         final byte[][] pieces;
@@ -52,6 +57,9 @@ public final class WorldAssembly {
         byte[] value = bytes.toByteArray();
         if (value.length != header.totalBytes() || value.length > WorldVisuals.MAX_FRAME_BYTES
                 || !WorldCodec.hash(value).equals(header.hash())) throw new IllegalArgumentException("World frame hash");
-        return new Completed(fragment.ticket(), header.kind(), WorldCodec.decode(value), header.hash());
+        Object decoded = header.kind() == WorldWire.Kind.FRAME && BlockFrameCodec.encoded(value)
+                ? BlockFrameCodec.decode(value) : WorldCodec.decode(value);
+        return new Completed(fragment.ticket(), header.kind(), decoded, header.hash(),
+                header.kind() == WorldWire.Kind.PROGRAM ? value : null);
     }
 }

@@ -73,12 +73,14 @@ final class RemoteMediaView extends AbstractWidget {
     }
 
     static final class Resource {
+        private static final float[] SPEEDS = {.75f, 1, 1.25f, 1.5f, 2};
         private final Identifier textureId = Identifier.fromNamespaceAndPath("expertbridge", "ui_media/" + UUID.randomUUID());
         private MediaView view;
         private Future<UiImageTransfer.Image> pending;
         private Future<Boolean> saving;
         private Future<?> audio;
         private VoiceState voice = new VoiceState(null);
+        private int speedIndex = 1;
         private long openedAt;
         private UiImageTransfer.Image image;
         private DynamicTexture texture;
@@ -86,6 +88,7 @@ final class RemoteMediaView extends AbstractWidget {
         private long elapsed, lastFrameTime;
         private boolean playing, failed;
         private boolean saved, saveFailed;
+        private final java.util.concurrent.atomic.AtomicInteger saveProgress = new java.util.concurrent.atomic.AtomicInteger();
         private net.minecraft.client.gui.screens.Screen viewerRequestedBy;
         private Component viewerTitle;
         private MediaView.Ref attemptedAutoLoad;
@@ -120,13 +123,14 @@ final class RemoteMediaView extends AbstractWidget {
         }
 
         boolean voice() { return view.content().format() == MediaView.Format.WAV; }
+        boolean file() { return view.content().format() == MediaView.Format.FILE; }
 
         boolean needsChatGrant() { return expired() || failed; }
 
         void loadChatPreview() { loadSameServerPreview(); }
 
         void loadSameServerPreview() {
-            if (image != null || pending != null || expired() || voice() || !ClientBridge.active()
+            if (image != null || pending != null || expired() || voice() || file() || !ClientBridge.active()
                     || MediaView.httpsPin(view.origin()).isEmpty()) return;
             long now = System.nanoTime();
             if (view.content().equals(attemptedAutoLoad) && (autoAttempts >= 3 || now < nextAutoLoad)) return;
@@ -144,22 +148,50 @@ final class RemoteMediaView extends AbstractWidget {
 
         private void toggleVoice() {
             if (audio != null) {
-                audio.cancel(true);
-                audio = null;
-                voice = new VoiceState(voice.note);
+                pauseVoice();
                 return;
             }
+            startVoice(voice.note != null && voice.position >= voice.note.samples().length ? 0 : voice.position);
+        }
+
+        private void pauseVoice() {
+            if (audio != null) audio.cancel(true);
+            audio = null;
+            var paused = new VoiceState(voice.note);
+            paused.position = voice.position;
+            voice = paused;
+        }
+
+        private void seek(double fraction) {
+            if (voice.note == null || expired()) return;
+            boolean resume = audio != null;
+            pauseVoice();
+            voice.position = (int) Math.round(fraction * (voice.note.samples().length - 1));
+            if (resume) startVoice(voice.position);
+        }
+
+        private void nextSpeed() {
+            if (expired()) return;
+            boolean resume = audio != null;
+            pauseVoice();
+            speedIndex = (speedIndex + 1) % SPEEDS.length;
+            if (resume) startVoice(voice.position);
+        }
+
+        private void startVoice(int start) {
             MediaView requested = view;
             String device = Minecraft.getInstance().options.soundDevice().get();
             var state = new VoiceState(voice.note);
+            state.position = start;
             voice = state;
+            float speed = SPEEDS[speedIndex];
             try {
                 audio = WORKERS.submit(() -> {
                     if (state.note == null) state.note = VoiceNote.decode(UiImageTransfer.fetch(requested,
                             System.nanoTime() + TimeUnit.SECONDS.toNanos(12)));
                     if (Thread.currentThread().isInterrupted()) return null;
                     try (var playback = new MultimediaPlayback(device)) {
-                        playback.playVoiceNote(state.note.samples(), state.note.rate(), frame -> state.position = frame);
+                        playback.playVoiceNote(state.note.samples(), state.note.rate(), start, speed, frame -> state.position = frame);
                     }
                     return null;
                 });
@@ -211,7 +243,8 @@ final class RemoteMediaView extends AbstractWidget {
         }
 
         void activate(Component title) {
-            if (voice()) click();
+            if (file()) save();
+            else if (voice()) click();
             else if (!openImage(title) && !expired()) {
                 viewerRequestedBy = Minecraft.getInstance().screen;
                 viewerTitle = title;
@@ -220,23 +253,30 @@ final class RemoteMediaView extends AbstractWidget {
         }
 
         private boolean openImage(Component title) {
+            return openImage(title, null);
+        }
+
+        private boolean openImage(Component title, ClientImageViewer.Navigation navigation) {
             var selected = image;
             return selected != null && !expired()
                     && ClientImageViewer.show(textureId, selected.width(), selected.height(), title,
-                            () -> image == selected && !expired(), this::paintFrame, this::save);
+                            () -> image == selected && !expired(), this::paintFrame, this::save, navigation);
         }
 
         void save() {
-            if (image == null || expired() || saving != null) return;
+            if (image == null && !file() || expired() || saving != null) return;
             var requested = view;
-            String title = ClientBridge.text("ui_media_save").getString();
-            String name = "image." + requested.content().format().name().toLowerCase(Locale.ROOT);
+            boolean document = file();
+            String title = ClientBridge.text(document ? "ui_file_save" : "ui_media_save").getString();
+            String name = document ? FileAttachmentLabel.safeName(requested.fallback())
+                    : "image." + requested.content().format().name().toLowerCase(Locale.ROOT);
             saved = saveFailed = false;
+            saveProgress.set(0);
             try {
                 saving = WORKERS.submit(() -> {
                     String target = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_saveFileDialog(title, name, null, "");
                     if (target == null || Thread.currentThread().isInterrupted()) return false;
-                    UiImageTransfer.save(requested, Path.of(target));
+                    UiImageTransfer.save(requested, Path.of(target), saveProgress::set);
                     return true;
                 });
             } catch (RejectedExecutionException full) { saveFailed = true; }
@@ -317,6 +357,15 @@ final class RemoteMediaView extends AbstractWidget {
 
     void previewAction(java.util.function.BooleanSupplier action) { previewAction = action; }
 
+    boolean imageReady() { return active && resource.image != null && !resource.expired(); }
+
+    boolean openGallery(ClientImageViewer.Navigation navigation) { return resource.openImage(getMessage(), navigation); }
+
+    boolean galleryClick(MouseButtonEvent event) {
+        return event.button() == 0 && imageReady() && isMouseOver(event.x(), event.y())
+                && (height < 32 || event.y() < getY() + height - 14);
+    }
+
     void update(MediaView view) {
         resource.update(view);
         setMessage(Component.literal(view.fallback()));
@@ -325,7 +374,16 @@ final class RemoteMediaView extends AbstractWidget {
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
         if (!active || !isMouseOver(event.x(), event.y())) return false;
         if (previewAction != null && event.button() == 0) return previewAction.getAsBoolean();
-        if (event.button() == 0 && resource.image != null && height >= 32 && event.y() >= getY() + height - 14) resource.save();
+        if (event.button() == 0 && resource.voice() && width >= 100 && event.x() >= getX() + 29) {
+            if (event.x() >= getX() + width - 34) resource.nextSpeed();
+            else if (resource.voice.note == null) resource.click();
+            else resource.seek(Math.clamp((event.x() - getX() - 29) / (width - 66), 0, 1));
+            return true;
+        }
+        if (event.button() == 0 && resource.image != null && height >= 32 && event.y() >= getY() + height - 14) {
+            if (resource.image.frames().size() > 1 && event.x() < getX() + width / 2) resource.click();
+            else resource.save();
+        }
         else if (event.button() == 0) resource.activate(getMessage());
         else return false;
         return true;
@@ -353,6 +411,10 @@ final class RemoteMediaView extends AbstractWidget {
         hover = motion ? hover + (target - hover) * elapsed : target;
         if (previewAction == null || hover > .05f)
             fillCard(graphics, x, y, width, height, blend(theme.panel(), theme.elevated(), hover));
+        if (resource.file()) {
+            renderFile(graphics, x, y);
+            return;
+        }
         if (resource.voice()) {
             renderVoice(graphics, x, y);
             return;
@@ -384,8 +446,31 @@ final class RemoteMediaView extends AbstractWidget {
         if (imageHeight < height) {
             String key = resource.saving != null ? "ui_media_saving" : resource.saved ? "ui_media_saved"
                     : resource.saveFailed ? "ui_media_save_failed" : "ui_media_save";
-            graphics.drawCenteredString(font, font.plainSubstrByWidth(ClientBridge.text(key).getString(), width - 12),
-                    x + width / 2, y + imageHeight + 3, theme.muted());
+            boolean animated = image.frames().size() > 1;
+            int saveWidth = animated ? width / 2 : width;
+            if (animated) RemoteUiAppearance.centered(graphics, font, resource.playing ? "GIF Ⅱ" : "GIF ▷",
+                    x, y + imageHeight + 3, width - saveWidth, theme.interactive());
+            RemoteUiAppearance.centered(graphics, font, ClientBridge.text(key).getString(), x + width - saveWidth,
+                    y + imageHeight + 3, saveWidth, theme.muted());
+        }
+    }
+
+    private void renderFile(GuiGraphics graphics, int x, int y) {
+        ComposerIcon.FILE.draw(graphics, x + 7, y + 6, theme.interactive());
+        int textLeft = x + 27, available = Math.max(1, width - 34);
+        graphics.drawString(font, font.plainSubstrByWidth(getMessage().getString(), available), textLeft, y + 5, theme.text(), false);
+        String label = resource.expired() ? ClientBridge.text("ui_media_expired").getString()
+                : resource.saving != null ? ClientBridge.text("ui_media_saving").getString() + " " + resource.saveProgress.get() + "%"
+                : resource.saveFailed ? ClientBridge.text("ui_media_save_failed").getString()
+                : resource.saved ? ClientBridge.text("ui_media_saved").getString()
+                : FileAttachmentLabel.size(resource.view.content().bytes()) + " · " + ClientBridge.text("ui_file_save").getString();
+        graphics.drawString(font, font.plainSubstrByWidth(label, available), textLeft, y + 17,
+                resource.saveFailed ? theme.error() : theme.muted(), false);
+        if (resource.saving != null) {
+            int right = textLeft + available;
+            graphics.fill(textLeft, y + height - 4, right, y + height - 3, theme.border());
+            graphics.fill(textLeft, y + height - 4, textLeft + available * resource.saveProgress.get() / 100,
+                    y + height - 3, theme.interactive());
         }
     }
 
@@ -398,17 +483,21 @@ final class RemoteMediaView extends AbstractWidget {
         int accent = resource.expired() || !active ? theme.border() : theme.interactive();
         fillCard(graphics, iconX, centerY - 9, 18, 18, accent);
         int ink = (accent >>> 8 & 255) >= 128 ? 0xff151923 : 0xfff5f7ff;
-        if (playing) graphics.fill(iconX + 6, centerY - 3, iconX + 12, centerY + 3, ink);
+        if (playing) {
+            graphics.fill(iconX + 6, centerY - 4, iconX + 8, centerY + 4, ink);
+            graphics.fill(iconX + 10, centerY - 4, iconX + 12, centerY + 4, ink);
+        }
         else for (int i = 0; i < 6; i++)
             graphics.fill(iconX + 7 + i, centerY - (6 - i) / 2, iconX + 8 + i, centerY + (7 - i) / 2, ink);
 
         int start = x + 29;
-        int space = width - 35;
+        boolean speed = width >= 100;
+        int space = width - (speed ? 66 : 35);
         if (space < 10) return;
         boolean error = resource.failed || resource.expired();
         String label = error ? ClientBridge.text(resource.expired() ? "ui_media_expired" : "ui_voice_playback_failed").getString()
                 : data == null ? (playing ? ClientBridge.text("ui_voice_loading").getString() : getMessage().getString())
-                : timeLabel(playing ? state.position : data.samples().length, data.rate());
+                : timeLabel(state.position, data.rate()) + " / " + timeLabel(data.samples().length, data.rate());
         if (data != null && !error) {
             int bars = Math.min(32, space / 3);
             int progress = Math.clamp(state.position * bars / data.samples().length, 0, bars);
@@ -424,6 +513,12 @@ final class RemoteMediaView extends AbstractWidget {
         }
         graphics.drawString(font, font.plainSubstrByWidth(label, space), start, y + Math.max(13, height - 12),
                 error ? theme.error() : theme.muted(), false);
+        if (speed) {
+            fillCard(graphics, x + width - 34, centerY - 7, 29, 14, theme.elevated());
+            float rate = Resource.SPEEDS[resource.speedIndex];
+            String text = (rate == Math.round(rate) ? Integer.toString(Math.round(rate)) : Float.toString(rate)) + "×";
+            RemoteUiAppearance.centered(graphics, font, text, x + width - 34, centerY - 4, 29, theme.text());
+        }
     }
 
     private static String timeLabel(int frames, int rate) {

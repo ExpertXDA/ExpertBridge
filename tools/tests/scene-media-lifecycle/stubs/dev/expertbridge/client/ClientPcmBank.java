@@ -1,0 +1,1 @@
+package dev.expertbridge.client;import dev.expertbridge.api.SceneMedia;import dev.expertbridge.core.PcmAudio;public class ClientPcmBank{public static PcmAudio pcm;public static boolean available=true;public static boolean ready(SceneMedia.Resource r){return available;}public static PcmAudio get(SceneMedia.Resource r,String s){return available?pcm:null;}}

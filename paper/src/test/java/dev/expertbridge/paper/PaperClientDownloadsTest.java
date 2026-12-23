@@ -33,6 +33,25 @@ class PaperClientDownloadsTest {
                 PaperClientMessages.resolveDownload("ExpertXDA/ExpertBridge-3", "4.0.0", Loader.FORGE, "").toString());
     }
 
+    @Test void requirementLinksToOneReleasePageOrCustomHttpsDownload() {
+        assertEquals(URI.create("https://github.com/ExpertXDA/ExpertBridge/releases/tag/v5.0.0"),
+                PaperClientMessages.resolveRequiredDownload("ExpertXDA/ExpertBridge-3", "5.0.0", ""));
+        assertEquals(URI.create("https://example.net/modpack"),
+                PaperClientMessages.resolveRequiredDownload("owner/repo", "5.0.0", "https://example.net/modpack"));
+        assertEquals(URI.create("https://github.com/ExpertXDA/ExpertBridge/releases"),
+                PaperClientMessages.resolveRequiredDownload("owner/../bad", "5.0.0-rc.1", "http://example.net"));
+    }
+
+    @Test void requirementAdmitsStableFiveOrNewer() {
+        assertFalse(PaperClientRequirement.meetsMinimum(null));
+        assertFalse(PaperClientRequirement.meetsMinimum("unknown"));
+        assertFalse(PaperClientRequirement.meetsMinimum("4.1.1"));
+        assertFalse(PaperClientRequirement.meetsMinimum("5.0.0-rc.1"));
+        assertTrue(PaperClientRequirement.meetsMinimum("5.0.0"));
+        assertTrue(PaperClientRequirement.meetsMinimum("5.0.0+build.1"));
+        assertTrue(PaperClientRequirement.meetsMinimum("5.2.0"));
+    }
+
     @Test void unknownOrUnsupportedLoaderGetsTheAvailableChoices() {
         var links = links();
         assertNull(Loader.forBrand("vanilla"));

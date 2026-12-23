@@ -1,0 +1,1 @@
+package net.minecraft.resources; public record Identifier(String namespace,String path){public static Identifier fromNamespaceAndPath(String n,String p){return new Identifier(n,p);} public String getNamespace(){return namespace;} public String getPath(){return path;}}

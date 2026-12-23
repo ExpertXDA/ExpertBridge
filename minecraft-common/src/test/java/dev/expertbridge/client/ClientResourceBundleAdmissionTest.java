@@ -3,8 +3,10 @@ package dev.expertbridge.client;
 import dev.expertbridge.core.VisualWire;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -77,7 +79,7 @@ class ClientResourceBundleAdmissionTest {
         assertArrayEquals(new byte[3], files.get("assets/example/file.bin"));
     }
 
-    private static byte[] archive(String name, int size) throws IOException {
+    private static InputStream archive(String name, int size) throws IOException {
         var output = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(output)) {
             zip.putNextEntry(new ZipEntry(name));
@@ -89,6 +91,6 @@ class ClientResourceBundleAdmissionTest {
             }
             zip.closeEntry();
         }
-        return output.toByteArray();
+        return new ByteArrayInputStream(output.toByteArray());
     }
 }

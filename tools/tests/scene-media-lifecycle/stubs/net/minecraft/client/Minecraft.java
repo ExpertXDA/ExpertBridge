@@ -1,0 +1,3 @@
+package net.minecraft.client;
+import net.minecraft.client.sounds.SoundManager;import java.util.*;import net.minecraft.network.chat.Component;
+public class Minecraft{private static final Minecraft INSTANCE=new Minecraft();public Object level=new Object(),player=new Object(),screen;public boolean paused;public final Options options=new Options();public final Font font=new Font();private final SoundManager sounds=new SoundManager();public static Minecraft getInstance(){return INSTANCE;}public SoundManager getSoundManager(){return sounds;}public boolean isPaused(){return paused;}public static class Options{public boolean hideGui;}public static class Font{public List<String> split(Component c,int w){return List.of(c.value());}public int width(String s){return s.length();}}}

@@ -4,13 +4,18 @@ import dev.expertbridge.api.*;
 import dev.expertbridge.core.ItemTransfers;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
 
 import java.lang.reflect.*;
+import java.util.EnumMap;
+import java.util.Optional;
 
 /** Paper 1.21.11 full ItemStack codec. No lossy material/name reconstruction and no client item input. */
 public final class PaperItems {
     public static final ActionId FORMAT = new ActionId("paper:itemstack_1.21.11");
+    private static final EnumMap<Material, Optional<NamespacedKey>> EQUIPMENT_MODELS = new EnumMap<>(Material.class);
 
     private PaperItems() {}
 
@@ -64,6 +69,29 @@ public final class PaperItems {
                     .toString();
         } catch (ReflectiveOperationException e) {
             throw unsupported(e);
+        }
+    }
+
+    static NamespacedKey defaultEquipmentModel(Material material) {
+        thread();
+        return EQUIPMENT_MODELS.computeIfAbsent(material, PaperItems::readEquipmentModel).orElse(null);
+    }
+
+    private static Optional<NamespacedKey> readEquipmentModel(Material material) {
+        try {
+            // A Bukkit ItemMeta only exposes item overrides. Read the carrier's native default from Paper.
+            var component = Class.forName("io.papermc.paper.datacomponent.DataComponentType$Valued");
+            var types = Class.forName("io.papermc.paper.datacomponent.DataComponentTypes");
+            var defaultData = Material.class.getMethod("getDefaultData", component);
+            var data = defaultData.invoke(material, types.getField("EQUIPPABLE").get(null));
+            if (data == null) return Optional.empty();
+            var equippable = Class.forName("io.papermc.paper.datacomponent.item.Equippable");
+            var asset = equippable.getMethod("assetId").invoke(data);
+            if (asset == null) return Optional.empty();
+            var key = Class.forName("net.kyori.adventure.key.Key").getMethod("asString").invoke(asset);
+            return Optional.of(NamespacedKey.fromString((String) key));
+        } catch (ReflectiveOperationException e) {
+            throw new UnsupportedOperationException("Paper 1.21.11 default equipment model unavailable", e);
         }
     }
 

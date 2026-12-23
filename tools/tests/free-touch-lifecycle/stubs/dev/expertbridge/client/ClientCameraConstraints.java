@@ -1,0 +1,1 @@
+package dev.expertbridge.client;import net.minecraft.world.phys.Vec3;import net.minecraft.world.entity.Entity;import dev.expertbridge.api.CameraConstraints;public class ClientCameraConstraints{public static Vec3 apply(Entity e,Vec3 v,CameraConstraints c,float a){return v;}}

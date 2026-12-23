@@ -12,6 +12,8 @@ ExpertBridge связывает плагины Paper и Leaf с клиентом
 
 Fabric Bridge включает ERP 1.2.1. Тот же артефакт доступен отдельно. Встроенный ERP обслуживает обычные паки на сервере без Bridge. При передаче ресурсов Bridge интерфейс ERP показывает загрузку, проверку, применение и подготовку.
 
+На Fabric 1.21.11 для просмотра рецептов MoonStrix Foundation можно установить JEI 27.55.0.122 или новее. Сервер отправляет только доступные игроку рецепты. После обновления Bridge убери отдельный мод MoonStrix Foundation JEI. Сам JEI остаётся необязательным.
+
 ## Разработка
 
 Подключи JAR `expertbridge-api` нужной версии с областью `compileOnly`. На Paper получи `ExpertBridgeApi` из Bukkit `ServicesManager`. Установи [пример Spring-chain](examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) и выполни `bridgephysics <игрок>`, чтобы запустить независимый Wasm-модуль.

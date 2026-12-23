@@ -14,6 +14,12 @@ remains strict. The default provider implementation delegates to strict `update`
 detect method availability before using an older runtime API. Schema 15 and the
 wire format are unchanged. This is a full snapshot, not a network diff.
 
+`owner.updateLive(player, session, document, Set.of("mana"))` also allows the
+caption and tooltip of a named standard or selectable button to refresh when they display a value
+that leaves the action's meaning intact. Action, availability, bounds or tree
+changes still require acknowledgement of the new revision. The overload uses
+the existing wire format.
+
 ## Local canvas and presentation (schema16)
 
 Schema16 adds bounded, noninteractive `UiCanvas.Scene` primitives and local
@@ -25,6 +31,8 @@ static document when only decoration is unavailable. `/bridgecanvas` is an
 independent server example. This does not implement hit testing, a full responsive
 grid, item stores, network diffs or durable gameplay operations. See the Russian
 SDK guide for exact limits and the development progress report for tested scope.
+
+With schema33, set `UiPresentation.windowTransition` to `new UiTransition(UiTransition.Effect.FADE, millis)` for a fade on open and close. The duration is 1–400 ms. The server session closes and the window stops accepting input at the start of the exit fade. Reduced motion, session resets and replacement windows bypass the remaining animation.
 
 ## Players
 
@@ -55,11 +63,24 @@ if (caps.isPresent() && caps.get().supports(document)) {
 
 DISPATCHED only confirms UI handler dispatch; it is not a durable inventory commit. Repeated sequences return the known result without repeating the listener. Buttons wait for confirmation; bounded retries reuse the same sequence. Text fields debounce changes by 150 ms. Moving the caret alone sends nothing. Scroll, drafts, focus and selection survive applicable updates.
 
+## Window shortcuts
+
+UI schema 42 supports up to 16 shortcuts in a regular `WINDOW`. Each shortcut targets an existing button with an `ActionId` and uses A–Z or 0–9 with Control or Alt and optional Shift. The first press activates the visible, enabled button through the same action and revision checks as a click. Focused text fields and open menus keep their input.
+
+```java
+var windowWithKeys = document.withShortcuts(List.of(
+    new UiShortcut("open_details", 'D', UiShortcut.Modifier.CONTROL)));
+```
+
+Use a distinct chord per binding and show it in the button tooltip or next to the label. A changed binding requires acknowledgement of the new revision. `UiTrees.replace` preserves bindings whose buttons survive. Clients on schema 41 and below retain the original clickable buttons and actions.
+
 ## Components
 
 WINDOW: PANEL, ROW, COLUMN, TEXT, BUTTON, TEXT_FIELD, SEARCH, NUMBER_FIELD, SLIDER, CHECKBOX, TOGGLE, SCROLL, LIST, PROGRESS, ICON. HUD: containers, text, progress and icons, without input capture. PLAYER_INVENTORY: containers, ITEM_SLOT and READ_ONLY_SLOT.
 
 Use `.number(value, min, max, step)` for numeric inputs/sliders, `.checked(value)` for toggles and `.tooltip(text)` for widget hints. Numeric bounds and step are validated on both peers before handlers run. The slider sends after pointer release and supports native keyboard control. Plugin updates provide canonical server values. ICON uses bounded full ItemStack JSON, decoded before tree installation.
+
+If a new standard window snapshot changes a slider's range, step or action during a drag, the client cancels the gesture and restores the confirmed value. The user can then start a new drag.
 
 For SEARCH, `.text(value)` sets the current query and `.tooltip(hint)` also labels the empty field. The hint is clipped to the available width.
 
@@ -85,7 +106,7 @@ Actual game scripts use isolated loopback servers and explicitly owned test JVMs
 
 A LIST with `VirtualPage(total, start, pageSize, rowHeight, generation, failed)` sends one bounded page of a larger data set. Limits: 1,000,000 records; 128 rows/page; row height 10–64. Each row has y=0 and the declared height. Use `UiNodes.page(...)` and an action on the LIST. Increase generation whenever sorting/filtering changes the data set.
 
-`UiPages.bind(owner, key, access, provider, platformExecutor, errors)` manages asynchronous page loading. The provider must quickly return a CompletionStage; use your own bounded executor and source timeouts for database/network IO. Do not access Bukkit from worker threads. The platform executor must return completion to the owning server thread. Access is checked before fetching and before publishing. One request per session runs at a time; scrolling coalesces to the latest requested page. Closed sessions and old generations discard stale responses. The 5-second helper timeout does not cancel external IO. Errors retain previous rows and require user interaction to retry. Close the binding before the Owner on plugin disable.
+`UiPages.bind(owner, key, access, provider, platformExecutor, errors)` manages asynchronous page loading. The provider must quickly return a CompletionStage. Use a bounded executor and source timeouts for external I/O, and keep Bukkit access on the owning server thread. The platform executor returns completions to that thread. Access is checked before fetching and publishing. Each session runs one request for its current generation and coalesces scroll changes to the latest requested page. A new generation can load as soon as the binding has spare capacity. Closed windows and obsolete generations discard stale results. Errors retain previous rows and require user interaction to retry. Close the binding before the Owner on plugin disable.
 
 `owner.document(player, session)` returns the current ready window/inventory tree owned by that registration. `UiTrees.replace(document, key, node)` performs a validated immutable subtree replacement. Only list navigation may use an older UI revision when the current data generation still matches; gameplay actions keep strict revision checks.
 
@@ -106,6 +127,8 @@ Paper RemoteApi supports UI behind Velocity. Register owners on the backend; the
 GRAPH requires schema 12. Its typed Graph control declares up to 128 unique links and 64 direct native BUTTON children; each link references existing direct child keys. The whole document is limited to 256 graph links. Node coordinates are within ±4096; node size is 16–512 by 14–24 logical pixels. See the compilable UiGraphExample in docs-example and the `/bridgegraph` consumer.
 
 Wheel zooms locally from 0.5 to 2 around the pointer; middle drag pans. With graph/node focus, arrows pan, +/- zoom and Home resets the view. Tab visits the background and visible nodes. Enter on the background resets the view; Enter/Space on a node invokes its registered action. Clicking activates only after release without dragging. A movable graph requires its own registered action; releasing a node drag sends `UiGraphs.Move(key,x,y)`. The owner validates application permissions/position constraints and publishes confirmed bounds. Pan/zoom never performs gameplay actions. This is non-item dragging and cannot implement inventory transfer.
+
+The node follows the pointer during the gesture. After release, the client shows the last confirmed bounds until the owner publishes new ones.
 
 Native rebuilds preserve focus/caret/selection before Minecraft clears them; an off-screen graph node falls back to viewport focus. Disabled ancestors block descendant actions on both peers. A pending move disables graph actions until confirmation. Demo positions are in-memory presentation state, not durable storage.
 
@@ -129,7 +152,7 @@ The owner receives the selected key as action.value(), rechecks application perm
 
 ## Bounded asynchronous sources (dev.9)
 
-The new overload is `UiPages.bind(owner,key,new UiPages.Limits(64,5000),access,provider,platformExecutor,errors)`. The existing overload retains these defaults. Limits apply to unresolved provider stages across one binding (1–256) and the presentation deadline in milliseconds (100–60,000). Each session keeps one unresolved stage and only its latest desired viewport.
+`UiPages.bind(owner,key,new UiPages.Limits(64,5000),access,provider,platformExecutor,errors)` sets the number of unresolved provider stages per binding (1–256) and the presentation deadline in milliseconds (100–60,000). The existing overload uses these defaults. An obsolete request occupies its slot until it settles. When the binding is at capacity, a session with an in-flight request keeps only its latest requested viewport.
 
 Timeout displays an error but retains admission until the original stage settles. Closing a window also retains that slot, so repeated open/close cannot bypass the bound. Expired results are never published. After settlement only the latest desired request of a still-valid window starts. When capacity is full, new work gets failed-state and RejectedExecutionException through errors; other owners remain active. Previously loaded rows stay intact.
 

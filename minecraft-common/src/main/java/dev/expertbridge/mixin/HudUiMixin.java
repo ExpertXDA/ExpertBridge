@@ -18,6 +18,7 @@ public abstract class HudUiMixin {
     private void bridge$hud(GuiGraphics graphics, DeltaTracker tracker, CallbackInfo ci) {
         ClientHud.render(graphics);
         dev.expertbridge.client.ClientSceneMedia.render(graphics);
+        dev.expertbridge.client.ClientCinematics.render(graphics);
         if (net.minecraft.client.Minecraft.getInstance().screen == null)
             dev.expertbridge.client.ClientInteractiveToasts.render(graphics, -1, -1, false);
     }

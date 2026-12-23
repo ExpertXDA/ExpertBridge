@@ -8,12 +8,53 @@ import java.util.*;
 public final class WorldWire {
     public static final int CHUNK_BYTES = 30_000, MAX_CHUNKS = 16;
     public static final String PROGRAM_RETIREMENT = "expertbridge:world/program-retirement-v1";
+    public static final String PROGRAM_CACHE = "expertbridge:world/program-cache-v1";
+    private static final int MAX_PROGRAM_HASHES = 256;
+    public static final String BLOCK_MODELS = "expertbridge:world/block-models-v1";
+    public static final String BLOCK_MODEL_RESIDENCY = "expertbridge:world/block-model-residency-v1";
+    public static final String BLOCK_ANIMATIONS = "expertbridge:world/block-animation-v1";
+    public static final String BLOCK_DETAILS = "expertbridge:world/block-details-v1";
+    public static final String BLOCK_FRAME_PALETTE = "expertbridge:world/block-frame-palette-v1";
+    public static final String FRAGMENT_CLOCK = "expertbridge:world/fragment-clock-v1";
+    private static final int CLOCKED_FRAGMENT = 13;
     private WorldWire() {}
     public enum Kind { FRAME, PROGRAM, STATE }
-    public sealed interface Message permits Fragment, Feedback, Clear, Stop, Lease, Clock, Fault, Request, Camera, ForgetProgram {}
-    public record Envelope(long epoch, long sequence, long sentMillis, Message message) {
+    public sealed interface Message permits Fragment, Feedback, Clear, Stop, Lease, Clock, Fault, Request, Camera,
+            ForgetProgram, ProgramInventory, ProgramCachePlan, ProgramCacheAck {}
+    public record ProgramInventory(List<String> hashes) implements Message {
+        public ProgramInventory { hashes = checkedHashes(hashes); }
+    }
+    public record ProgramCachePlan(long ticket, List<String> hashes) implements Message {
+        public ProgramCachePlan {
+            if (ticket < 1) throw new IllegalArgumentException("World program cache ticket");
+            hashes = checkedHashes(hashes);
+        }
+    }
+    public record ProgramCacheAck(long ticket, List<String> hashes) implements Message {
+        public ProgramCacheAck {
+            if (ticket < 1) throw new IllegalArgumentException("World program cache ticket");
+            hashes = checkedHashes(hashes);
+        }
+    }
+
+    private static List<String> checkedHashes(List<String> hashes) {
+        if (hashes.size() > MAX_PROGRAM_HASHES) throw new IllegalArgumentException("World program hash count");
+        var unique = new HashSet<String>();
+        for (String hash : hashes) {
+            AnimationWire.checkedHash(hash);
+            if (!unique.add(hash)) throw new IllegalArgumentException("Duplicate World program hash");
+        }
+        return List.copyOf(hashes);
+    }
+    public record Envelope(long epoch, long sequence, long sentMillis, Message message, long sourceTickMillis) {
+        public Envelope(long epoch, long sequence, long sentMillis, Message message) {
+            this(epoch, sequence, sentMillis, message, -1);
+        }
+
         public Envelope {
             if (sequence < 1 || sentMillis < 0) throw new IllegalArgumentException("World envelope clock");
+            if (sourceTickMillis < -1 || sourceTickMillis >= 0 && !(message instanceof Fragment))
+                throw new IllegalArgumentException("World fragment clock");
             Objects.requireNonNull(message);
         }
     }
@@ -48,9 +89,11 @@ public final class WorldWire {
         }
     }
     public record Lease(List<UUID> scopes, int timeoutMillis) implements Message {
+        static final int MAX_SCOPES = 256;
+
         public Lease {
             scopes = List.copyOf(scopes);
-            if (scopes.isEmpty() || scopes.size() > 256 || scopes.stream().distinct().count() != scopes.size()
+            if (scopes.isEmpty() || scopes.size() > MAX_SCOPES || scopes.stream().distinct().count() != scopes.size()
                     || timeoutMillis < 1000 || timeoutMillis > 30_000) throw new IllegalArgumentException("World lease bounds");
         }
     }
@@ -69,6 +112,12 @@ public final class WorldWire {
         return fragments(ticket, kind, payload, WorldCodec.hash(payload));
     }
 
+    static List<Fragment> blockFrameFragments(long ticket, WorldVisuals.Frame frame) {
+        var compact = BlockFrameCodec.encode(frame);
+        return compact == null ? fragments(ticket, Kind.FRAME, frame)
+                : fragments(ticket, Kind.FRAME, compact, WorldCodec.hash(compact));
+    }
+
     static List<Fragment> fragments(long ticket, Kind kind, byte[] payload, String hash) {
         if (payload.length == 0 || payload.length > WorldVisuals.MAX_FRAME_BYTES)
             throw new IllegalArgumentException("World fragment bounds");
@@ -84,7 +133,9 @@ public final class WorldWire {
             var bytes = new ByteArrayOutputStream(); var out = new DataOutputStream(bytes);
             out.writeByte(WorldVisuals.VERSION); out.writeLong(frame.epoch()); out.writeLong(frame.sequence()); out.writeLong(frame.sentMillis());
             if (frame.message() instanceof Fragment p) {
-                out.writeByte(0); out.writeLong(p.ticket()); out.writeByte(p.kind().ordinal());
+                out.writeByte(frame.sourceTickMillis() < 0 ? 0 : CLOCKED_FRAGMENT);
+                if (frame.sourceTickMillis() >= 0) out.writeLong(frame.sourceTickMillis());
+                out.writeLong(p.ticket()); out.writeByte(p.kind().ordinal());
                 out.writeByte(p.index()); out.writeByte(p.count()); out.writeInt(p.totalBytes());
                 out.writeUTF(p.hash()); out.writeShort(p.bytes.length); out.write(p.bytes);
             } else if (frame.message() instanceof Feedback p) {
@@ -102,6 +153,9 @@ public final class WorldWire {
             else if(frame.message() instanceof Request p){out.writeByte(7);uuid(out,p.scope());}
             else if(frame.message() instanceof Camera p){out.writeByte(8);out.writeBoolean(p.firstPerson());}
             else if(frame.message() instanceof ForgetProgram p){out.writeByte(9);out.writeUTF(p.program().value());out.writeUTF(p.hash());}
+            else if (frame.message() instanceof ProgramInventory p) { out.writeByte(10); hashes(out, p.hashes()); }
+            else if (frame.message() instanceof ProgramCachePlan p) { out.writeByte(11); out.writeLong(p.ticket()); hashes(out, p.hashes()); }
+            else if (frame.message() instanceof ProgramCacheAck p) { out.writeByte(12); out.writeLong(p.ticket()); hashes(out, p.hashes()); }
             out.flush();
             if (bytes.size() > Wire.MAX_BYTES - 8) throw new IllegalArgumentException("World packet size");
             return bytes.toByteArray();
@@ -114,8 +168,12 @@ public final class WorldWire {
             var in = new DataInputStream(new ByteArrayInputStream(bytes));
             if (in.readUnsignedByte() != WorldVisuals.VERSION) throw new IllegalArgumentException("World schema");
             long epoch = in.readLong(), sequence = in.readLong(), sent = in.readLong();
-            Message message = switch (in.readUnsignedByte()) {
-                case 0 -> {
+            int type = in.readUnsignedByte();
+            long sourceTick = type == CLOCKED_FRAGMENT ? in.readLong() : -1;
+            if (type == CLOCKED_FRAGMENT && sourceTick < 0)
+                throw new IllegalArgumentException("World fragment clock");
+            Message message = switch (type) {
+                case 0, CLOCKED_FRAGMENT -> {
                     long ticket = in.readLong(); int kind = in.readUnsignedByte();
                     if (kind >= Kind.values().length) throw new IllegalArgumentException("World payload kind");
                     int index = in.readUnsignedByte(), count = in.readUnsignedByte(), size = in.readInt();
@@ -133,7 +191,7 @@ public final class WorldWire {
                 case 3 -> new Stop(uuid(in));
                 case 4 -> {
                     int count = in.readUnsignedShort();
-                    if (count > 256) throw new IllegalArgumentException("World lease list");
+                    if (count > Lease.MAX_SCOPES) throw new IllegalArgumentException("World lease list");
                     List<UUID> ids = new ArrayList<>(count);
                     for (int i = 0; i < count; i++) ids.add(uuid(in));
                     yield new Lease(ids, in.readInt());
@@ -143,11 +201,28 @@ public final class WorldWire {
                 case 7 -> new Request(uuid(in));
                 case 8 -> new Camera(in.readBoolean());
                 case 9 -> new ForgetProgram(new ActionId(in.readUTF()),in.readUTF());
+                case 10 -> new ProgramInventory(hashes(in));
+                case 11 -> new ProgramCachePlan(in.readLong(), hashes(in));
+                case 12 -> new ProgramCacheAck(in.readLong(), hashes(in));
                 default -> throw new IllegalArgumentException("World message type");
             };
             if (in.available() != 0) throw new IllegalArgumentException("Trailing world packet bytes");
-            return new Envelope(epoch, sequence, sent, message);
+            return new Envelope(epoch, sequence, sent, message, sourceTick);
         } catch (IOException invalid) { throw new IllegalArgumentException("World packet truncated", invalid); }
+    }
+
+    private static void hashes(DataOutputStream out, List<String> hashes) throws IOException {
+        out.writeShort(hashes.size());
+        for (String hash : hashes) out.writeUTF(hash);
+    }
+
+    private static List<String> hashes(DataInputStream in) throws IOException {
+        int count = in.readUnsignedShort();
+        if (count > MAX_PROGRAM_HASHES || count * 66 > in.available())
+            throw new IllegalArgumentException("World program hash count");
+        var hashes = new ArrayList<String>(count);
+        for (int i = 0; i < count; i++) hashes.add(in.readUTF());
+        return hashes;
     }
 
     private static void uuid(DataOutputStream out, UUID id) throws IOException { out.writeLong(id.getMostSignificantBits()); out.writeLong(id.getLeastSignificantBits()); }

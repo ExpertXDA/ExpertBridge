@@ -10,10 +10,14 @@
     ],
     "client": [
       "dev.expertbridge.fabric.FabricClient"
+    ],
+    "jei_mod_plugin": [
+      "dev.expertbridge.fabric.jei.FoundationRecipePlugin"
     ]
   },
   "mixins": [
-    "expertbridge.mixins.json"
+    "expertbridge.mixins.json",
+    "expertbridge.creative.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.19.2",
@@ -21,6 +25,9 @@
     "expertresourcepacks": ">=1.2.0 <2.0.0",
     "minecraft": "1.21.11",
     "java": ">=21"
+  },
+  "suggests": {
+    "jei": ">=27.55.0.122"
   },
   "license": "LicenseRef-ExpertBridge"
 }

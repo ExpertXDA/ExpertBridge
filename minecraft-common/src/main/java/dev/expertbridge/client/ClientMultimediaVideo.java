@@ -5,6 +5,7 @@ import dev.expertbridge.api.Multimedia.Format;
 import dev.expertbridge.core.MultimediaClientLink;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
@@ -15,13 +16,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 
 /** Video reception and one explicitly enabled local capture. */
-final class ClientMultimediaVideo {
+public final class ClientMultimediaVideo {
     static final ClientVideoViews VIEWS = new ClientVideoViews();
     private static final AtomicBoolean CAPTURING = new AtomicBoolean();
     private static final AtomicLong SEQUENCE = new AtomicLong();
     private static volatile Capture sharing;
     private static volatile boolean captureFailed;
-    private static long captureAt;
     private static long indicatorAt;
     private static final long LOWER_AFTER = TimeUnit.MILLISECONDS.toNanos(750);
     private static final long RAISE_AFTER = TimeUnit.SECONDS.toNanos(5);
@@ -35,14 +35,18 @@ final class ClientMultimediaVideo {
         final VideoCapture.Source source;
         volatile QualityStatus profile;
         volatile long lastFrame = System.nanoTime();
+        final VideoCapture.Cadence cadence = new VideoCapture.Cadence();
+        final VideoCapture.Cadence jpegCadence = new VideoCapture.Cadence();
         Thread worker;
         Process process;
+        private BufferedImage gameImage;
         private LiveVideoCodec encoder;
         private VideoCapture.Quality encoderQuality;
+        private boolean hardwareEncoder = true;
         private boolean encoderFailed;
         private Format lastFormat;
-        long budgetStart;
-        int bytes;
+        private long budgetAt;
+        private double availableBytes;
         long pressureSince;
         long clearSince;
 
@@ -72,37 +76,69 @@ final class ClientMultimediaVideo {
             frame(image, quality());
         }
 
+        @Override public boolean acceptsEncodedVideo() {
+            return active() && link.preferredVideoFormat(channel) == Format.H264_IDR;
+        }
+
+        @Override public void encodedFrame(byte[] frame, VideoCapture.Quality attempted) {
+            VideoPipelineMetrics.captured();
+            if (prepareFrame(attempted)) publish(frame, Format.H264_IDR, attempted);
+        }
+
         private void frame(BufferedImage image, VideoCapture.Quality attempted) {
-            synchronized (ClientMultimediaVideo.class) {
-                if (!active() || attempted != quality()) return;
-                long now = System.nanoTime();
-                lastFrame = now;
-                adapt(now, link.videoBacklogged(now));
-                if (attempted != quality()) return;
-            }
+            if (!prepareFrame(attempted)) return;
             try {
                 byte[] encoded = encodeH264(image, attempted);
                 var format = encoded == null ? Format.JPEG : Format.H264_IDR;
-                if (encoded == null) encoded = VideoCapture.jpeg(image, attempted);
-                if (encoded.length > format.limit()) return;
-                synchronized (ClientMultimediaVideo.class) {
-                    if (!active() || attempted != quality()) return;
-                    long now = System.nanoTime();
-                    if (now - budgetStart >= 1_000_000_000L) {
-                        budgetStart = now;
-                        bytes = 0;
-                    }
-                    if (bytes + encoded.length > attempted.bytesPerSecond) return;
-                    if (link.publishVideo(channel, grant, new Frame(format, SEQUENCE.getAndIncrement(), encoded), source.input())) {
-                        bytes += encoded.length;
-                        if (lastFormat != format) {
-                            LiveVideoCodec.report(format == Format.H264_IDR ? "Publishing H.264 with NVENC" : "Publishing JPEG");
-                            lastFormat = format;
-                        }
-                    }
+                if (encoded == null) {
+                    var settings = attempted.settings();
+                    if (!jpegCadence.due(System.nanoTime(), VideoCapture.jpegFps(settings))) return;
+                    encoded = VideoCapture.jpeg(image, settings);
                 }
+                VideoPipelineMetrics.captured();
+                publish(encoded, format, attempted);
             } catch (IOException | RuntimeException failure) {
                 end(this, true);
+            }
+        }
+
+        private boolean prepareFrame(VideoCapture.Quality attempted) {
+            synchronized (ClientMultimediaVideo.class) {
+                if (!active() || attempted != quality()) return false;
+                long now = System.nanoTime();
+                lastFrame = now;
+                adapt(now, link.videoBacklogged(now));
+                return attempted == quality();
+            }
+        }
+
+        private void publish(byte[] encoded, Format format, VideoCapture.Quality attempted) {
+            if (encoded.length > format.limit()) {
+                VideoPipelineMetrics.oversized();
+                return;
+            }
+            synchronized (ClientMultimediaVideo.class) {
+                if (!active() || attempted != quality()) return;
+                long now = System.nanoTime();
+                int bitrateBudget = attempted.settings().bytesPerSecond();
+                // Keep one bounded burst of credit across second boundaries and debit accepted frames only.
+                int burst = Math.max(format.limit(), bitrateBudget / 12);
+                availableBytes = budgetAt == 0 ? burst
+                        : Math.min(burst, availableBytes + (now - budgetAt) * (bitrateBudget / 1_000_000_000.0));
+                budgetAt = now;
+                if (encoded.length > availableBytes) {
+                    VideoPipelineMetrics.rateLimited();
+                    return;
+                }
+                if (link.publishVideo(channel, grant, new Frame(format, SEQUENCE.getAndIncrement(), encoded), source.input())) {
+                    VideoPipelineMetrics.queued();
+                    availableBytes -= encoded.length;
+                    if (lastFormat != format) {
+                        LiveVideoCodec.report(format == Format.JPEG ? "Publishing JPEG" :
+                                hardwareEncoder ? "Publishing H.264 with NVENC" : "Publishing H.264 in software");
+                        lastFormat = format;
+                    }
+                }
             }
         }
 
@@ -118,25 +154,32 @@ final class ClientMultimediaVideo {
                 if (encoder != null && (encoderQuality != attempted || !encoder.size().equals(size))) closeEncoder();
                 current = encoder;
             }
-            try {
-                if (current == null) {
-                    current = LiveVideoCodec.encoder(size, attempted);
+            while (true) {
+                try {
+                    if (current == null) {
+                        current = LiveVideoCodec.encoder(size, attempted, hardwareEncoder);
+                        synchronized (ClientMultimediaVideo.class) {
+                            if (!active() || quality() != attempted) {
+                                current.close();
+                                return null;
+                            }
+                            encoder = current;
+                            encoderQuality = attempted;
+                        }
+                    }
+                    return current.encode(image);
+                } catch (IOException | RuntimeException unavailable) {
                     synchronized (ClientMultimediaVideo.class) {
-                        if (!active() || quality() != attempted) {
-                            current.close();
+                        if (!active() || quality() != attempted) return null;
+                        closeEncoder();
+                        if (!hardwareEncoder) {
+                            encoderFailed = true;
                             return null;
                         }
-                        encoder = current;
-                        encoderQuality = attempted;
+                        hardwareEncoder = false;
+                        current = null;
                     }
                 }
-                return current.encode(image);
-            } catch (IOException | RuntimeException unavailable) {
-                synchronized (ClientMultimediaVideo.class) {
-                    closeEncoder();
-                    if (active() && quality() == attempted) encoderFailed = true;
-                }
-                return null;
             }
         }
 
@@ -153,17 +196,23 @@ final class ClientMultimediaVideo {
                 clearSince = 0;
                 if (pressureSince == 0) pressureSince = now;
                 if (now - pressureSince >= LOWER_AFTER && quality() != VideoCapture.Quality.LOW) {
-                    setProfile(new QualityStatus(current.requested(), current.effective().lower()));
+                    adaptProfile(current, current.effective().lower(), "send backlog");
                     pressureSince = now;
                 }
             } else {
                 pressureSince = 0;
                 if (clearSince == 0) clearSince = now;
                 if (now - clearSince >= RAISE_AFTER && current.effective() != current.requested()) {
-                    setProfile(new QualityStatus(current.requested(), current.effective().higher()));
+                    adaptProfile(current, current.effective().higher(), "send queue recovered");
                     clearSince = now;
                 }
             }
+        }
+
+        private void adaptProfile(QualityStatus current, VideoCapture.Quality effective, String reason) {
+            if (VideoPipelineMetrics.enabled())
+                LiveVideoCodec.report("Screen share quality " + current.effective() + " -> " + effective + " (" + reason + ")");
+            setProfile(new QualityStatus(current.requested(), effective));
         }
 
         private void setProfile(QualityStatus next) {
@@ -193,6 +242,7 @@ final class ClientMultimediaVideo {
 
     static void tick(Minecraft client, MultimediaClientLink link) {
         VIEWS.tick(client, link);
+        VideoPipelineMetrics.tick(link);
         long now = System.nanoTime();
         var capture = sharing;
         if (capture == null) return;
@@ -204,14 +254,24 @@ final class ClientMultimediaVideo {
             client.player.displayClientMessage(ClientBridge.text("media_sharing_indicator"), true);
             indicatorAt = now;
         }
-        if (capture.source != VideoCapture.GAME) {
-            if (now - capture.lastFrame >= 8_000_000_000L) end(capture, true);
-            return;
-        }
+        if (capture.source != VideoCapture.GAME && now - capture.lastFrame >= 8_000_000_000L) end(capture, true);
+    }
+
+    public static void present(Minecraft client) {
+        VIEWS.present(client);
+    }
+
+    public static int videoRenderLimit() {
+        return VIEWS.videoRenderLimit();
+    }
+
+    public static void captureGame(Minecraft client) {
+        var capture = sharing;
+        if (capture == null || capture.source != VideoCapture.GAME || !capture.active()) return;
         var profile = capture.quality();
         if (!client.isWindowActive() || client.player == null || client.screen != null || client.getOverlay() != null
-                || now - captureAt < 1_000_000_000L / profile.fps || !CAPTURING.compareAndSet(false, true)) return;
-        captureAt = now;
+                || CAPTURING.get() || !capture.cadence.due(System.nanoTime(), profile.settings().fps())
+                || !CAPTURING.compareAndSet(false, true)) return;
         try {
             Screenshot.takeScreenshot(client.getMainRenderTarget(), 1, image ->
                     Thread.startVirtualThread(() -> encode(capture, profile, image)));
@@ -224,14 +284,26 @@ final class ClientMultimediaVideo {
     private static void encode(Capture capture, VideoCapture.Quality profile, NativeImage image) {
         try (image) {
             if (!capture.active() || capture.quality() != profile) return;
-            double scale = Math.min(1, Math.min(profile.width / (double) image.getWidth(),
-                    profile.height / (double) image.getHeight()));
+            var settings = profile.settings();
+            double scale = Math.min(1, Math.min(settings.width() / (double) image.getWidth(),
+                    settings.height() / (double) image.getHeight()));
             int width = Math.max(1, (int) (image.getWidth() * scale));
             int height = Math.max(1, (int) (image.getHeight() * scale));
-            var frame = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            for (int y = 0; y < height; y++)
-                for (int x = 0; x < width; x++)
-                    frame.setRGB(x, y, image.getPixel(x * image.getWidth() / width, y * image.getHeight() / height));
+            var frame = capture.gameImage;
+            if (frame == null || frame.getWidth() != width || frame.getHeight() != height)
+                capture.gameImage = frame = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            var data = ((DataBufferInt) frame.getRaster().getDataBuffer()).getData();
+            if (width == image.getWidth() && height == image.getHeight()) {
+                var pixels = org.lwjgl.system.MemoryUtil.memIntBuffer(image.getPointer(), data.length);
+                for (int i = 0; i < data.length; i++) {
+                    int abgr = pixels.get(i);
+                    data[i] = (abgr & 255) << 16 | abgr & 0xff00 | (abgr >>> 16) & 255;
+                }
+            } else {
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                        data[y * width + x] = image.getPixel(x * image.getWidth() / width, y * image.getHeight() / height);
+            }
             capture.frame(frame, profile);
         } catch (RuntimeException failure) {
             end(capture, true);
@@ -295,6 +367,7 @@ final class ClientMultimediaVideo {
     static void reset() {
         stopSharing();
         captureFailed = false;
+        VideoPipelineMetrics.reset();
         VIEWS.reset();
         ClientWorldVideoScreens.reset();
     }

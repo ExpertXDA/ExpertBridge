@@ -28,6 +28,9 @@ public final class InternalWire {
 
     /** 42-byte authenticated header, 12-byte nonce and 16-byte GCM tag. */
     public static final int MAX_PAYLOAD = Wire.MAX_BYTES - 70;
+    /** Extra bit in STATE's visual boolean byte. Existing readers treat any nonzero byte as true. */
+    public static final int STATE_WIDE_RESOURCE_RELAY = 2;
+    public static final int STATE_NATIVE_PACK_BATCHES = 4;
 
     public record Frame(int kind, UUID player, UUID token, long sequence, byte[] payload) {
         public Frame {

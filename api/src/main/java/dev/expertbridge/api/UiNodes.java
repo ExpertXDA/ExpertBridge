@@ -60,6 +60,8 @@ public final class UiNodes {
         public Builder sceneOverlay(UiSceneOverlay overlay){control=Objects.requireNonNull(overlay);return this;}
         public Builder localFolder(UiLocalFolder folder){control=Objects.requireNonNull(folder);return this;}
         public Builder scrollList(UiScrollList list) { control=Objects.requireNonNull(list); return this; }
+        public Builder map(UiMap.Scene scene) { control = Objects.requireNonNull(scene); return this; }
+        public Builder blockScene(UiBlockScene scene) { control = Objects.requireNonNull(scene); return this; }
 
         public Builder draft(UiDraft draft) {
             control = Objects.requireNonNull(draft);
@@ -102,6 +104,8 @@ public final class UiNodes {
         }
 
         public Builder styledWindow(UiStyledWindow style) { control=Objects.requireNonNull(style); return this; }
+        public Builder hudProgram(UiHudProgram program) { control = Objects.requireNonNull(program); return this; }
+        public Builder voiceRoster(UiVoiceRoster roster) { control = Objects.requireNonNull(roster); return this; }
 
         public Builder previewEditor(UiPreviewEditor editor) {
             control = Objects.requireNonNull(editor); return this;

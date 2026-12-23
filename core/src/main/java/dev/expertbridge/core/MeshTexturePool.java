@@ -15,14 +15,19 @@ public final class MeshTexturePool<T> {
     private int bytes;
     public MeshTexturePool(int maxCount,int maxBytes) { this.maxCount=maxCount; this.maxBytes=maxBytes; }
     public Lease<T> acquire(String hash,int size,Supplier<T> create) {
-        var existing=entries.get(hash);
-        if(existing!=null) {
-            if(existing.lease.bytes()!=size) throw new IllegalArgumentException("Texture hash/size conflict");
-            existing.references++; return existing.lease;
-        }
+        var existing=acquireExisting(hash,size);
+        if(existing!=null) return existing;
         if(size<1 || entries.size()>=maxCount || (long)bytes+size>maxBytes) return null;
         var lease=new Lease<>(hash,Objects.requireNonNull(create.get()),size);
         entries.put(hash,new Entry<>(lease)); bytes+=size; return lease;
+    }
+    /** Retain a resident texture without creating a replacement if it has been released. */
+    public Lease<T> acquireExisting(String hash, int size) {
+        var entry = entries.get(hash);
+        if (entry == null) return null;
+        if (entry.lease.bytes() != size) throw new IllegalArgumentException("Texture hash/size conflict");
+        entry.references++;
+        return entry.lease;
     }
     public void release(Lease<T> lease,Consumer<T> dispose) {
         var entry=entries.get(lease.hash());

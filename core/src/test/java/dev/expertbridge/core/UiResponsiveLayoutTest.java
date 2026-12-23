@@ -6,6 +6,48 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UiResponsiveLayoutTest {
+    @Test void compactVideoUsesAvailableHeightAndKeepsFooterActionsFullyVisible() {
+        var videoChannel = new UiLiveVideo(UUID.randomUUID());
+        var watch = UiNodes.node("watch", UiDocument.Kind.BUTTON).at(110, 5).size(46, 14)
+                .action(new ActionId("demo:watch")).build();
+        var roster = UiNodes.node("roster", UiDocument.Kind.SCROLL).at(8, 22).size(202, 58).build();
+        var rosterGroup = UiNodes.node("roster-group", UiDocument.Kind.PANEL).size(218, 216).add(roster).build();
+        var video = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).at(8, 82).size(202, 92)
+                .liveVideo(videoChannel).build();
+        var share = UiNodes.node("share", UiDocument.Kind.LIVE_VIDEO).at(8, 178).size(202, 18)
+                .tooltip(UiLiveVideo.SHARE_BUTTON).liveVideo(videoChannel).build();
+        var end = UiNodes.node("end", UiDocument.Kind.BUTTON).size(74, 15)
+                .action(new ActionId("demo:end")).build();
+        var footer = UiNodes.node("footer", UiDocument.Kind.ROW).at(8, 197).size(202, 16).add(end).build();
+        var root = UiNodes.node("root", UiDocument.Kind.PANEL).size(218, 216)
+                .tooltip(UiDocument.COMPACT_WINDOW).add(watch, rosterGroup, video, share, footer).build();
+
+        assertSame(root, UiResponsiveLayout.fitCompactWindow(root, 239));
+        var fitted = UiResponsiveLayout.fitCompactWindow(root, 199);
+        assertEquals(199, fitted.bounds().height());
+        assertSame(watch, fitted.children().getFirst());
+        assertSame(roster, fitted.children().get(1).children().getFirst());
+        assertEquals(new UiDocument.Bounds(8, 82, 202, 75), fitted.children().get(2).bounds());
+        assertEquals(new UiDocument.Bounds(8, 161, 202, 18), fitted.children().get(3).bounds());
+        assertEquals(new UiDocument.Bounds(8, 180, 202, 16), fitted.children().getLast().bounds());
+        assertSame(end, fitted.children().getLast().children().getFirst());
+        assertEquals(92, video.bounds().height());
+
+        var veryShort = UiResponsiveLayout.fitCompactWindow(root, 130);
+        assertEquals(40, veryShort.children().get(2).bounds().height());
+        assertEquals(164, veryShort.bounds().height());
+    }
+
+    @Test void compactVideoDoesNotCutThroughOverlaidControls() {
+        var video = UiNodes.node("video", UiDocument.Kind.LIVE_VIDEO).at(8, 10).size(100, 92)
+                .liveVideo(new UiLiveVideo(UUID.randomUUID())).build();
+        var overlay = UiNodes.node("overlay", UiDocument.Kind.BUTTON).at(8, 80).size(80, 16)
+                .action(new ActionId("demo:overlay")).build();
+        var root = UiNodes.node("root", UiDocument.Kind.PANEL).size(120, 125)
+                .tooltip(UiDocument.COMPACT_WINDOW).add(video, overlay).build();
+        assertSame(root, UiResponsiveLayout.fitCompactWindow(root, 100));
+    }
+
     @Test void viewportWindowGivesEmptyHistoryTheSameSpaceAsPopulatedHistory() {
         var history = UiNodes.node("history", UiDocument.Kind.MEASURED_LIST).size(402, 25)
                 .action(new ActionId("demo:history"))

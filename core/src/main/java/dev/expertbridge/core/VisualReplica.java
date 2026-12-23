@@ -39,18 +39,26 @@ public final class VisualReplica {
     private final Map<UUID, Map<String, VisualWire.SurfaceMotion>> surfaces = new HashMap<>();
     private final Map<UUID, Long> leaseDeadlines = new HashMap<>();
     private final Set<UUID> expiredInstances = new HashSet<>();
+    private Animation[] timedTrackTemplates;
 
-    public Map<ActionId, VisualWire.Prepare> preparations() { return Collections.unmodifiableMap(preparations); }
+    private final Map<ActionId, VisualWire.Prepare> preparationView = Collections.unmodifiableMap(preparations);
+    private final Map<UUID, HeldPose> heldPoseView = Collections.unmodifiableMap(heldPoses);
+    private final Map<ActionId, VisualMesh.Asset> meshView = Collections.unmodifiableMap(meshes);
+    private final Map<UUID, HeldMask> maskView = Collections.unmodifiableMap(masks);
+    private final Map<ActionId, Asset> assetView = Collections.unmodifiableMap(assets);
+    private final Map<UUID, Instance> instanceView = Collections.unmodifiableMap(instances);
+
+    public Map<ActionId, VisualWire.Prepare> preparations() { return preparationView; }
     public VisualWire.SurfaceMotion surface(UUID id, String node) {
         return surfaces.getOrDefault(id, Map.of()).get(node);
     }
 
     public Map<UUID, HeldPose> heldPoses() {
-        return Collections.unmodifiableMap(heldPoses);
+        return heldPoseView;
     }
 
     public Map<ActionId, VisualMesh.Asset> meshes() {
-        return Collections.unmodifiableMap(meshes);
+        return meshView;
     }
 
     private void clearResources() {
@@ -62,6 +70,7 @@ public final class VisualReplica {
         surfaces.clear();
         leaseDeadlines.clear();
         expiredInstances.clear();
+        timedTrackTemplates = null;
         meshes.clear();
         meshHashes.clear();
         meshSizes.clear();
@@ -71,7 +80,7 @@ public final class VisualReplica {
     }
 
     public Map<UUID, HeldMask> masks() {
-        return Collections.unmodifiableMap(masks);
+        return maskView;
     }
 
     private long epoch, sequence = -1, lastReceived;
@@ -91,15 +100,21 @@ public final class VisualReplica {
     }
 
     public Map<ActionId, Asset> assets() {
-        return Collections.unmodifiableMap(assets);
+        return assetView;
     }
 
     public Map<UUID, Instance> instances() {
-        return Collections.unmodifiableMap(instances);
+        return instanceView;
     }
 
     public Map<String, Animation> animations(UUID id) {
-        return Collections.unmodifiableMap(animations.getOrDefault(id, Map.of()));
+        var attached = animations.get(id);
+        return attached == null ? Map.of() : Collections.unmodifiableMap(attached);
+    }
+
+    public Animation animation(UUID id, String node) {
+        var attached = animations.get(id);
+        return attached == null ? null : attached.get(node);
     }
 
     public long lastReceived() {
@@ -108,6 +123,27 @@ public final class VisualReplica {
 
     public long sequence() {
         return sequence;
+    }
+
+    public boolean hasLocallyExpiredLease(VisualWire.Lease lease) {
+        if (expiredInstances.isEmpty()) return false;
+        for (UUID id : lease.instances())
+            if (expiredInstances.contains(id)) return true;
+        return false;
+    }
+
+    /** Resolves a compact timed track for pose blending before the frame is applied. */
+    public VisualWire.Operation resolveTimedTrack(VisualWire.Operation operation) {
+        return switch (operation) {
+            case VisualWire.TimedTrackTemplate template -> template.timed();
+            case VisualWire.TimedTrackReference reference -> {
+                var template = timedTrackTemplates == null ? null : timedTrackTemplates[reference.slot()];
+                yield template == null ? null : new VisualWire.TimedAnimate(
+                        new Animation(reference.instance(), template.node(), template.frames(), template.loop()),
+                        reference.startedMillis());
+            }
+            default -> operation;
+        };
     }
 
     public boolean synchronizedState() {
@@ -128,9 +164,16 @@ public final class VisualReplica {
     /** Removes expired instance state, including all dependent animation/surface/held state.
      * Generations remain tombstoned until an authoritative Clear/snapshot or a newer generation. */
     public Set<UUID> expire(long now) {
+        if (leaseDeadlines.isEmpty()) return Set.of();
+        List<UUID> expired = null;
+        for (var entry : leaseDeadlines.entrySet()) {
+            if (entry.getValue() > now) continue;
+            if (expired == null) expired = new ArrayList<>();
+            expired.add(entry.getKey());
+        }
+        if (expired == null) return Set.of();
         var removed = new LinkedHashSet<UUID>();
-        for (var entry : List.copyOf(leaseDeadlines.entrySet()))
-            if (entry.getValue() <= now) expireInstance(entry.getKey(), removed);
+        for (var id : expired) expireInstance(id, removed);
         return Set.copyOf(removed);
     }
 
@@ -174,7 +217,16 @@ public final class VisualReplica {
         if (!synchronizedState || frame.sequence() != sequence + 1) return invalidate();
         expire(now);
         assembly.expire(now);
-        var operation = frame.operation();
+        var operation = resolveTimedTrack(frame.operation());
+        if (operation == null) return invalidate();
+        if (frame.operation() instanceof VisualWire.TimedTrackTemplate template) {
+            if (timedTrackTemplates == null)
+                timedTrackTemplates = new Animation[VisualWire.TIMED_TRACK_TEMPLATE_LIMIT];
+            if (timedTrackTemplates[template.slot()] != null || template.timed().startedMillis() > frame.sentMillis())
+                return invalidate();
+            // Later instances can share this curve even if the first instance expired locally.
+            timedTrackTemplates[template.slot()] = template.timed().animation();
+        }
         UUID dependent = switch (operation) {
             case VisualWire.TintState p -> p.tint().instance();
             case VisualWire.MaterialState p -> p.material().instance();

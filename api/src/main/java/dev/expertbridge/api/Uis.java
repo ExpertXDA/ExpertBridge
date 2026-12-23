@@ -45,6 +45,13 @@ public interface Uis {
         default boolean updateLive(UUID player, UUID session, UiDocument document) {
             return update(player, session, document);
         }
+        /** Refresh button captions or tooltips when their values do not change an action's meaning.
+         * Only the named buttons may change those two fields without expiring an outstanding action.
+         * Standard buttons and buttons with a selected state support this refresh.
+         * Older providers apply the regular live-update rules. */
+        default boolean updateLive(UUID player, UUID session, UiDocument document, Set<String> liveLabelKeys) {
+            return updateLive(player, session, document);
+        }
         /** Replaces one existing row without changing its key or the list generation. */
         default boolean replaceMeasuredRow(UUID player, UUID session, long revision, String listKey, MeasuredList.Row row) {
             if (!current(player, session, revision)) return false;
@@ -59,7 +66,7 @@ public interface Uis {
                 if (previous.version() >= row.version()) return false;
                 rows.set(i, row);
                 var updated = new MeasuredList(list.generation(), list.before(), list.after(), list.pageLimit(),
-                        list.estimatedHeight(), list.initiallyFollowTail(), rows);
+                        list.estimatedHeight(), list.initiallyFollowTail(), rows, list.textLayout());
                 return updateLive(player, session, displayed.replaceControl(listKey, updated));
             }
             return false;

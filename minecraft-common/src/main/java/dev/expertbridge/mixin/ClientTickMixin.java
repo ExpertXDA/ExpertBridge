@@ -1,6 +1,7 @@
 package dev.expertbridge.mixin;
 
 import dev.expertbridge.client.ClientBridge;
+import dev.expertbridge.client.ClientHud;
 import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.client.ClientWorldVisuals;
 
@@ -23,5 +24,10 @@ public class ClientTickMixin {
     private void bridge$tick(CallbackInfo ci) {
         ClientUpdateNotice.tick((Minecraft) (Object) this);
         ClientBridge.tick();
+    }
+
+    @Inject(method = "onResourceLoadFinished", at = @At("TAIL"))
+    private void bridge$fontResourcesReloaded(CallbackInfo ci) {
+        ClientHud.fontResourcesReloaded();
     }
 }

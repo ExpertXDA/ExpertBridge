@@ -15,6 +15,16 @@ public final class VisualMesh {
             MAX_PNG_BYTES = 131072,
             MAX_ENCODED_BYTES = 262144;
 
+    /** Names an optional, lower-detail part on the same atlas as the supplied base group. */
+    public static String detailPartKey(String group, int fromDistance) {
+        Visuals.key(group);
+        Visuals.detailDistance(fromDistance);
+        if (group.startsWith("lod/")) throw new IllegalArgumentException("Nested mesh detail group");
+        String key = "lod/" + fromDistance + "/" + group;
+        Visuals.key(key);
+        return key;
+    }
+
     public record Vertex(float x, float y, float z, float u, float v) {
         public Vertex {
             Visuals.finite(x, y, z, u, v);

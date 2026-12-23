@@ -40,15 +40,37 @@ public final class Wire {
                     AnimationAssetReady,
                     AnimationRefresh,
                     VisualAssetReady,
+                    VisualReadyBatch,
                     WorldFeatures,
                     WorldData,
                     AudioBankReady,
-                    AudioBankRequest, VisualCryptoOffer, VisualCryptoAccept, VisualEncrypted, ResourceReady, ResourceBusy, CameraData, AvatarData, AvatarContactData, ActorControlData, AvatarConstraintData, SceneMediaData, FreeTouchData, ClientNoticeData, ActorCollisionData, SceneButtonData, ActionPickData, PhysicsData, ResourceCatalog, PackExpectation {}
+                    AudioBankRequest, VisualCryptoOffer, VisualCryptoAccept, VisualEncrypted, ResourceReady, ResourceBusy, CameraData, AvatarData, AvatarContactData, ActorControlData, AvatarConstraintData, SceneMediaData, FreeTouchData, ClientNoticeData, ActorCollisionData, SceneButtonData, ActionPickData, PhysicsData, ResourceCatalog, PackExpectation, NativePackBatch, CinematicData {}
+
+    public record CinematicData(byte[] payload) implements Packet {
+        public CinematicData {
+            Objects.requireNonNull(payload);
+            if (payload.length > CinematicWire.MAX_BYTES) throw new IllegalArgumentException("Cinematic payload");
+            payload = payload.clone();
+        }
+        @Override public byte[] payload() { return payload.clone(); }
+    }
 
     public record PackExpectation(long epoch, UUID id) implements Packet {
         public PackExpectation {
             if (epoch <= 0) throw new IllegalArgumentException("Invalid pack expectation epoch");
             Objects.requireNonNull(id);
+        }
+    }
+
+    public record NativePackBatch(long epoch, List<UUID> packs) implements Packet {
+        static final int MAX_PACKS = 32;
+
+        public NativePackBatch {
+            if (epoch <= 0 || packs.isEmpty() || packs.size() > MAX_PACKS)
+                throw new IllegalArgumentException("Invalid vanilla pack batch");
+            packs = List.copyOf(packs);
+            if (new HashSet<>(packs).size() != packs.size())
+                throw new IllegalArgumentException("Duplicate vanilla pack batch member");
         }
     }
 
@@ -59,9 +81,12 @@ public final class Wire {
         public static final int PREPARE = 3;
         public static final int INITIAL_OPEN = 4;
         public static final int INITIAL_SEALED = 5;
+        public static final int NATIVE_PACK_BATCHES = 6;
+        public static final int VISUAL_READY_BATCHES = 7;
 
         public ResourceCatalog {
-            if (status == CAPABILITY || status == INITIAL_OPEN || status == INITIAL_SEALED) {
+            if (status == CAPABILITY || status == INITIAL_OPEN || status == INITIAL_SEALED
+                    || status == NATIVE_PACK_BATCHES || status == VISUAL_READY_BATCHES) {
                 if (!namespace.isEmpty() || !hash.isEmpty()) throw new IllegalArgumentException("Catalog capability frame");
             } else {
                 if (status != READY && status != REJECTED && status != PREPARE) throw new IllegalArgumentException("Catalog state");
@@ -175,6 +200,21 @@ public final class Wire {
             Objects.requireNonNull(asset);
             AnimationWire.checkedHash(hash);
             if (request < 1) throw new IllegalArgumentException("Visual ready request");
+        }
+    }
+
+    public record VisualReadyBatch(long epoch, List<VisualAssetReady> entries) implements Packet {
+        public static final int MAX_ENTRIES = 16;
+
+        public VisualReadyBatch {
+            if (epoch <= 0 || entries.isEmpty() || entries.size() > MAX_ENTRIES)
+                throw new IllegalArgumentException("Visual readiness batch size or epoch");
+            entries = List.copyOf(entries);
+            var assets = new HashSet<ActionId>();
+            for (var entry : entries) {
+                if (entry.epoch() != epoch || !assets.add(entry.asset()))
+                    throw new IllegalArgumentException("Invalid readiness batch entry");
+            }
         }
     }
 
@@ -404,6 +444,13 @@ public final class Wire {
             else if (packet instanceof PhysicsData p) { out.writeByte(47); out.writeShort(p.payload.length); out.write(p.payload); }
             else if (packet instanceof ResourceCatalog p) { out.writeByte(48); out.writeLong(p.epoch()); str(out,p.namespace(),64); str(out,p.hash(),64); out.writeByte(p.status()); }
             else if (packet instanceof PackExpectation p) { out.writeByte(49); out.writeLong(p.epoch()); uuid(out,p.id()); }
+            else if (packet instanceof NativePackBatch p) {
+                out.writeByte(51);
+                out.writeLong(p.epoch());
+                out.writeByte(p.packs().size());
+                for (UUID pack : p.packs()) uuid(out, pack);
+            }
+            else if (packet instanceof CinematicData p) { out.writeByte(50); out.writeShort(p.payload.length); out.write(p.payload); }
             else if (packet instanceof ActionPickData p) {out.writeByte(46);out.writeShort(p.payload.length);out.write(p.payload);}
             else if (packet instanceof SceneButtonData p) {out.writeByte(45);out.writeShort(p.payload.length);out.write(p.payload);}
             else if (packet instanceof ActorCollisionData p) { out.writeByte(44); out.writeShort(p.payload.length); out.write(p.payload); }
@@ -525,10 +572,13 @@ public final class Wire {
             if (packet instanceof VisualAssetReady p) {
                 out.writeByte(25);
                 out.writeLong(p.epoch());
-                str(out, p.asset().value(), 128);
-                str(out, p.hash(), 64);
-                out.writeLong(p.request());
-                out.writeBoolean(p.ready());
+                writeVisualReady(out, p);
+            }
+            if (packet instanceof VisualReadyBatch p) {
+                out.writeByte(52);
+                out.writeLong(p.epoch());
+                out.writeByte(p.entries().size());
+                for (var entry : p.entries()) writeVisualReady(out, entry);
             }
             if (packet instanceof AnimationRefresh p) {
                 out.writeByte(24);
@@ -569,6 +619,16 @@ public final class Wire {
                         case 47 -> new PhysicsData(readBounded(in, in.readUnsignedShort(), PhysicsWire.MAX_BYTES));
                         case 48 -> new ResourceCatalog(in.readLong(), str(in,64), str(in,64), in.readUnsignedByte());
                         case 49 -> new PackExpectation(in.readLong(), uuid(in));
+                        case 51 -> {
+                            long epoch = in.readLong();
+                            int count = in.readUnsignedByte();
+                            if (count < 1 || count > NativePackBatch.MAX_PACKS || count * 16 > in.available())
+                                throw new IllegalArgumentException("Invalid vanilla pack batch size");
+                            var packs = new ArrayList<UUID>(count);
+                            for (int i = 0; i < count; i++) packs.add(uuid(in));
+                            yield new NativePackBatch(epoch, packs);
+                        }
+                        case 50 -> new CinematicData(readBounded(in, in.readUnsignedShort(), CinematicWire.MAX_BYTES));
                         case 46 -> new ActionPickData(readBounded(in,in.readUnsignedShort(),ActionPickWire.MAX_PACKET));
                         case 45 -> new SceneButtonData(readBounded(in,in.readUnsignedShort(),SceneButtonWire.MAX_PACKET));
                         case 44 -> new ActorCollisionData(readBounded(in, in.readUnsignedShort(), ActorCollisionWire.MAX_PACKET));
@@ -603,8 +663,16 @@ public final class Wire {
                             if(size>MAX_BYTES-8 || size>in.available())throw new IllegalArgumentException("World payload limit");
                             yield new WorldData(in.readNBytes(size));
                         }
-                        case 25 -> new VisualAssetReady(in.readLong(), new ActionId(str(in, 128)),
-                                str(in, 64), in.readLong(), bool(in));
+                        case 25 -> readVisualReady(in, in.readLong());
+                        case 52 -> {
+                            long epoch = in.readLong();
+                            int count = in.readUnsignedByte();
+                            if (count < 1 || count > VisualReadyBatch.MAX_ENTRIES)
+                                throw new IllegalArgumentException("Visual readiness batch size");
+                            var entries = new ArrayList<VisualAssetReady>(count);
+                            for (int i = 0; i < count; i++) entries.add(readVisualReady(in, epoch));
+                            yield new VisualReadyBatch(epoch, entries);
+                        }
                         case 21 -> new AnimationFeatures(in.readLong(), in.readUnsignedByte());
                         case 24 -> new AnimationRefresh(in.readLong());
                         case 23 -> new AnimationAssetReady(in.readLong(), str(in, 64), bool(in));
@@ -727,6 +795,17 @@ public final class Wire {
         } catch (IOException | IndexOutOfBoundsException e) {
             throw new IllegalArgumentException("Malformed frame", e);
         }
+    }
+
+    private static void writeVisualReady(DataOutputStream out, VisualAssetReady ready) throws IOException {
+        str(out, ready.asset().value(), 128);
+        str(out, ready.hash(), 64);
+        out.writeLong(ready.request());
+        out.writeBoolean(ready.ready());
+    }
+
+    private static VisualAssetReady readVisualReady(DataInputStream in, long epoch) throws IOException {
+        return new VisualAssetReady(epoch, new ActionId(str(in, 128)), str(in, 64), in.readLong(), bool(in));
     }
 
     private static void uuid(DataOutputStream out, UUID id) throws IOException {

@@ -12,7 +12,10 @@ public interface Visuals {
     /** Non-mutating owner-thread snapshot, at most 64 namespaces, no payload/hash/private path. */
     default Map<String, ResourceStatus> resourceStatus(UUID viewer) { return Map.of(); }
 
-    int VERSION = 19;
+    int VERSION = 22;
+    int TIMED_TRACK_TEMPLATE_VERSION = 22;
+    int WIDE_RESOURCE_CHUNK_VERSION = 21;
+    int MOB_BODY_VERSION = 20;
     int RESOURCE_RELEASE_VERSION = 19;
     /** Native bounded PNG/TrueType GUI assets in authenticated bundles. */
     int GUI_RESOURCE_VERSION = 14;
@@ -71,8 +74,14 @@ public interface Visuals {
     /** Exact registered visual definition and mesh dependency hash for profile declarations. */
     default Optional<String> definitionDigest(ActionId asset) { return Optional.empty(); }
 
+    /** The immutable registered definition, including its animation node keys. */
+    default Optional<Asset> definition(ActionId asset) { return Optional.empty(); }
+
     /** Announce a known ordinary pack immediately before issuing its vanilla offer. */
     default boolean expectVanillaPack(UUID viewer, UUID pack) { return false; }
+
+    /** Seal the group of ordinary pack offers announced and sent for this viewer. */
+    default void finishVanillaPackBatch(UUID viewer) {}
 
     /** Play one registered bank event at an authoritative world position. */
     default boolean playAudio(UUID viewer, String event, String dimension, Vec origin, float volume, float pitch) { return false; }
@@ -92,7 +101,9 @@ public interface Visuals {
         RIGHT_HAND,
         CAPE,
         ELYTRA,
-        BODY_ROOT;
+        BODY_ROOT,
+        /** Root attachment that replaces a tracked non-player living model. */
+        MOB_BODY;
 
         public boolean equipmentSocket() {
             return this == LEFT_HAND || this == RIGHT_HAND || this == CAPE || this == ELYTRA;
@@ -178,6 +189,8 @@ public interface Visuals {
                 throw new IllegalArgumentException("Invalid attachment target");
             if (target == Target.NODE) key(node);
             else if (!node.isEmpty()) throw new IllegalArgumentException("Unexpected parent node");
+            if (bone == Bone.MOB_BODY && target != Target.ENTITY)
+                throw new IllegalArgumentException("Mob body requires an entity attachment");
             if (target != Target.WORLD
                     && (Math.abs(offset.x) > 16
                             || Math.abs(offset.y) > 16
@@ -244,6 +257,7 @@ public interface Visuals {
             parent = parent == null ? "" : parent;
             if (!parent.isEmpty()) Visuals.key(parent);
             Objects.requireNonNull(bone);
+            if (bone == Bone.MOB_BODY) throw new IllegalArgumentException("Mob body must attach an instance");
             Objects.requireNonNull(kind);
             Objects.requireNonNull(transform);
             Objects.requireNonNull(view);
@@ -313,6 +327,8 @@ public interface Visuals {
                     || nodes.size() > 32
                     || nodes.stream().map(Node::key).distinct().count() != nodes.size())
                 throw new IllegalArgumentException("Instance state limits");
+            if (nodes.stream().flatMap(node -> node.path.stream()).anyMatch(a -> a.bone == Bone.MOB_BODY))
+                throw new IllegalArgumentException("Mob body must attach the root");
             if (id.equals(attachment.parent)) throw new IllegalArgumentException("Self attachment");
         }
     }
@@ -328,16 +344,20 @@ public interface Visuals {
         public Animation {
             Objects.requireNonNull(instance);
             key(node);
-            frames = List.copyOf(frames);
-            if (frames.size() < 2 || frames.size() > 16 || frames.getFirst().millis != 0)
-                throw new IllegalArgumentException("Animation frame limits");
-            int prior = -1;
-            for (var frame : frames) {
-                if (frame.millis <= prior)
-                    throw new IllegalArgumentException("Nonmonotonic keyframes");
-                prior = frame.millis;
-            }
+            frames = animationFrames(frames);
         }
+    }
+
+    static List<Keyframe> animationFrames(List<Keyframe> frames) {
+        frames = List.copyOf(frames);
+        if (frames.size() < 2 || frames.size() > 16 || frames.getFirst().millis != 0)
+            throw new IllegalArgumentException("Animation frame limits");
+        int prior = -1;
+        for (var frame : frames) {
+            if (frame.millis <= prior) throw new IllegalArgumentException("Nonmonotonic keyframes");
+            prior = frame.millis;
+        }
+        return frames;
     }
 
     enum CueShape {
@@ -550,6 +570,10 @@ public interface Visuals {
     static void key(String value) {
         if (value == null || !value.matches("[a-z0-9_./-]{1,64}") || value.contains(".."))
             throw new IllegalArgumentException("Invalid node key");
+    }
+
+    static void detailDistance(int blocks) {
+        if (blocks < 4 || blocks > 256) throw new IllegalArgumentException("Visual detail distance must be 4 to 256 blocks");
     }
 
     static void resource(String value) {

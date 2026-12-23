@@ -10,7 +10,8 @@ public record MeshPoseClip(List<VisualMesh.Part> frames, int millis, boolean loo
     public record Sample(int first,int second,float weight) {}
 
     public static MeshPoseClip read(VisualMesh.Asset mesh, VisualMesh.Part base) {
-        var match=KEY.matcher(base.key());
+        var detail = MeshDetailLevels.parse(base.key());
+        var match=KEY.matcher(detail == null ? base.key() : detail.group());
         if(!match.matches()) return null;
         int millis=Integer.parseInt(match.group(2));
         if(millis<50 || millis>60000)return null;

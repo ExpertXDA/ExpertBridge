@@ -32,7 +32,7 @@ public final class ModVersion {
     }
 
     static boolean supportsMultimedia(String version) {
-        return version != null && version.startsWith("4.");
+        return version != null && (version.startsWith("4.") || version.startsWith("5."));
     }
 
     public static int compare(String left, String right) {

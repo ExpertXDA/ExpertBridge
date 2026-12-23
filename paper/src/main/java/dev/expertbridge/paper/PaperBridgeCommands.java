@@ -214,6 +214,7 @@ final class PaperBridgeCommands implements CommandExecutor {
                     : List.of("status", "download");
             var result = new java.util.ArrayList<>(choices.stream().filter(v -> v.startsWith(prefix)).toList());
             if (sender instanceof Player && "voice-share".startsWith(prefix)) result.add("voice-share");
+            if (sender instanceof Player && "recover-items".startsWith(prefix)) result.add("recover-items");
             if (sender.hasPermission(PaperBridgeUpdates.PERMISSION) && "update".startsWith(prefix)) result.add("update");
             return result;
         }

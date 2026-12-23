@@ -188,6 +188,15 @@ public interface Multimedia {
 
         Source source();
 
+        /** Enables short-lived speech activity for a direct voice channel. No audio is exposed. */
+        default void trackSpeaking(boolean enabled) { }
+
+        /** Returns active publishers audible to the viewer, plus their own voice activity. */
+        default Set<UUID> activeSpeakers(UUID viewer) { return Set.of(); }
+
+        /** Returns effective audio permissions, or null when this channel cannot report the endpoint state. */
+        default Access effectiveAudioAccess(UUID player) { return null; }
+
         /**
          * Enables configured server-side processing by named plugins for their eligible players.
          * Microphone mute, publish access and transport selection still apply.

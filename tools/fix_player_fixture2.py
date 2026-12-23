@@ -1,0 +1,2 @@
+from pathlib import Path
+p=Path('tools/platform_test.py');s=p.read_text().replace("if playerdata.exists():shutil.move(str(playerdata),str(playerdata.with_name(playerdata.name+'.lab-backup-'+str(time.time_ns()))))","for saved in (playerdata,playerdata.with_suffix('.dat_old')):\n if saved.exists():shutil.move(str(saved),str(saved.with_name(saved.name+'.lab-backup-'+str(time.time_ns()))))");p.write_text(s)

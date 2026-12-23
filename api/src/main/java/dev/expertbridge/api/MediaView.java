@@ -7,6 +7,8 @@ import java.util.Objects;
 public record MediaView(URI origin, Ref content, String fallback, boolean animate)
         implements UiDocument.Control {
     public static final int PINNED_HTTPS_SCHEMA = 38;
+    public static final int FILE_SCHEMA = 44;
+    public static final String FILE_NAME_HEADER = "X-Bridge-File-Name";
     public static final String VOICE_VOLUME = "bridge.media.voice-note-volume/1";
     public static final String PREVIEW_BUTTON = "bridge.media/preview-button/1";
     private static final String PIN_PREFIX = "spki-";
@@ -54,7 +56,8 @@ public record MediaView(URI origin, Ref content, String fallback, boolean animat
     }
 
     public enum Format {
-        PNG("image/png"), JPEG("image/jpeg"), WEBP("image/webp"), GIF("image/gif"), WAV("audio/wav");
+        PNG("image/png"), JPEG("image/jpeg"), WEBP("image/webp"), GIF("image/gif"), WAV("audio/wav"),
+        FILE("application/octet-stream");
         private final String mime;
         Format(String mime) { this.mime = mime; }
         public String mime() { return mime; }
@@ -66,7 +69,7 @@ public record MediaView(URI origin, Ref content, String fallback, boolean animat
             UiDocument.requireOpaqueKey(id);
             Objects.requireNonNull(format);
             if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid media hash");
-            boolean dimensions = format == Format.WAV ? width == 0 && height == 0
+            boolean dimensions = format == Format.WAV || format == Format.FILE ? width == 0 && height == 0
                     : width > 0 && height > 0 && width <= 4096 && height <= 4096 && (long) width * height <= MAX_PIXELS;
             if (!dimensions || bytes < 1 || bytes > MAX_BYTES || expiresAtMillis < 1)
                 throw new IllegalArgumentException("Invalid media limits");

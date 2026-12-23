@@ -45,6 +45,10 @@ public final class PlayerSlotData {
             items.forEach((k, v) -> copy.put(k, v.clone()));
             return copy;
         }
+
+        public Optional<byte[]> item(String key) {
+            return Optional.ofNullable(items.get(key)).map(byte[]::clone);
+        }
     }
 
     public record State(

@@ -82,6 +82,11 @@ public final class UiOwners {
             return delegate.updateLive(player, session, document);
         }
 
+        @Override
+        public boolean updateLive(UUID player, UUID session, UiDocument document, Set<String> liveLabelKeys) {
+            return delegate.updateLive(player, session, document, liveLabelKeys);
+        }
+
         public void close(UUID player, UUID session) {
             delegate.close(player, session);
         }

@@ -15,7 +15,9 @@ import org.joml.Vector3f;
 
 /** Isolated, epoch-owned client world renderer. Every frame is decoded before any operation applies. */
 public final class ClientWorldVisuals {
-    private record Definition(String hash,int bytes,WorldProgramRuntime.Compiled compiled) {}
+    private static final long BLOCK_RECONFIRM_MILLIS = 12000;
+    private record Definition(String hash,int bytes,WorldProgramRuntime.Compiled compiled,boolean cached) {}
+    private record CachePlan(long ticket, ArrayDeque<String> pending, List<String> installed) {}
     private static final class CommitFailure extends RuntimeException {
         final UUID scope;final long generation;
         CommitFailure(Frame frame,Throwable cause){super(cause);scope=frame.scope();generation=frame.generation();}
@@ -27,12 +29,17 @@ public final class ClientWorldVisuals {
     }
     private static final class Scope {
         final UUID id;long generation,deadline,frameTick=-1;State state;
+        boolean residentBlocks;
+        long confirmationDeadline;
         long sampledMillis,sampledTicks,lastTicket,particleEvents,requestedParticles,lastProgramTick;
         final Map<UUID,Node> nodes=new LinkedHashMap<>();
         final Map<Integer,Long> samples=new HashMap<>();
+        UUID[] displayIds;
         Scope(UUID id){this.id=id;}
     }
     private static final WorldAssembly assembly=new WorldAssembly();
+    // Encoded programs only. Render objects and the world's registry never survive a session.
+    private static final AvatarAssetCache<byte[]> programCache = new AvatarAssetCache<>(256, 4 * 1024 * 1024);
     private static final Map<ActionId,Definition> programs=new LinkedHashMap<>();
     private static final Map<UUID,Scope> scopes=new LinkedHashMap<>();
     private static final Map<UUID,Long> generations=new LinkedHashMap<>();
@@ -43,27 +50,82 @@ public final class ClientWorldVisuals {
     private static int programBytes;
     private static boolean announced;
     private static Boolean reportedFirstPerson;
+    private static String programCacheScope = "";
+    private static boolean inventorySent;
+    private static CachePlan cachePlan;
     private ClientWorldVisuals() {}
 
     public static void reset(long nextEpoch) {
-        for(var scope:scopes.values())removeNodes(scope,"epoch");
-        scopes.clear();generations.clear();programs.clear();assembly.clear();programBytes=0;
-        epoch=nextEpoch;received=sequence=0;sourceClock.reset();level=null;announced=false;reportedFirstPerson=null;WorldTrace.flush();
+        reset(nextEpoch, false);
+    }
+
+    static void recover(long nextEpoch) {
+        reset(nextEpoch, level != null && level == Minecraft.getInstance().level);
+    }
+
+    private static void reset(long nextEpoch, boolean keepBlocks) {
+        long deadline = now() + BLOCK_RECONFIRM_MILLIS;
+        for (var scope : List.copyOf(scopes.values())) {
+            if (keepBlocks && scope.residentBlocks) {
+                if (scope.confirmationDeadline == 0) scope.confirmationDeadline = deadline;
+                scope.frameTick = -1;
+            } else remove(scope.id, "epoch");
+        }
+        if (!keepBlocks) {
+            ClientBlockModels.reset(level);
+            sourceClock.reset();
+            level = null;
+        }
+        WorldRenderStates.reset();
+        generations.clear();programs.clear();assembly.clear();programBytes=0;
+        epoch=nextEpoch;received=sequence=0;announced=false;reportedFirstPerson=null;WorldTrace.flush();
+        cachePlan = null;
+        inventorySent = false;
         acceptedFrames=acceptedStates=particleEvents=requestedParticles=rejectedTransfers=runtimeFaults=0;
     }
     public static void tick() {
         var mc=Minecraft.getInstance();
-        if(!ClientBridge.active()||mc.level==null||mc.player==null)return;
-        if(level!=mc.level) {
-            long oldSequence=sequence;reset(ClientBridge.epoch());sequence=oldSequence;level=mc.level;
+        if(level!=null&&level!=mc.level) {
+            long oldSequence=sequence;reset(ClientBridge.epoch());sequence=oldSequence;
         }
+        long now=now();
+        for (var scope : List.copyOf(scopes.values())) {
+            if (scope.confirmationDeadline != 0 && scope.confirmationDeadline <= now) remove(scope.id, "recovery expired");
+            else if (!scope.residentBlocks && scope.deadline <= now) remove(scope.id, "lease");
+        }
+        if(!ClientBridge.active()||mc.level==null||mc.player==null) {
+            if (level != null) ClientBlockModels.tick(level);
+            return;
+        }
+        level=mc.level;
         if(!announced) {
+            if (!ClientBridge.visualFeaturesAdvertised()) return;
             // Capability is advertised only with a real world registry and native render factories.
             try {
                 for(var kind:DisplayKind.values())NativeWorldPackets.create(level,kind).discard();
                 ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldVisuals.NATIVE_FORMAT));
                 ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.PROGRAM_RETIREMENT));
-                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,PlayerImprint.FEATURE));announced=true;
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,PlayerImprint.FEATURE));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_MODELS));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_MODEL_RESIDENCY));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.FRAGMENT_CLOCK));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_ANIMATIONS));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_DETAILS));
+                ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_FRAME_PALETTE));
+                announced=true;
+                String scope = ClientBridge.network.equals("standalone") ? ClientBridge.cacheScope() : "";
+                if (!scope.equals(programCacheScope)) {
+                    programCache.clear();
+                    programCacheScope = scope;
+                }
+                if (!scope.isEmpty() && programCache.size() != 0) {
+                    var hashes = List.copyOf(programCache.keys());
+                    ClientBridge.send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_CACHE));
+                    inventorySent = true;
+                    send(new WorldWire.ProgramInventory(hashes));
+                    if (Boolean.getBoolean("expertbridge.lab"))
+                        System.out.println("BRIDGE_WORLD_PROGRAM_CACHE offered=" + hashes.size());
+                }
             } catch(RuntimeException|LinkageError unavailable){return;}
         }
         boolean firstPerson=mc.options.getCameraType().isFirstPerson()
@@ -71,9 +133,9 @@ public final class ClientWorldVisuals {
         if(reportedFirstPerson==null || reportedFirstPerson!=firstPerson) {
             send(new WorldWire.Camera(firstPerson));reportedFirstPerson=firstPerson;
         }
-        long now=now();
         for(var expired:assembly.expired(now))feedback(expired.ticket(),null,"",false,"Incomplete frame expired");
-        for(var scope:List.copyOf(scopes.values()))if(scope.deadline<=now)remove(scope.id,"lease");
+        applyCachedPrograms();
+        ClientBlockModels.tick(level);
         if(now-lastTrace>=1000){lastTrace=now;WorldTrace.flush();}
     }
 
@@ -84,12 +146,21 @@ public final class ClientWorldVisuals {
         if(envelope.epoch()!=epoch||envelope.sequence()<=received)return;
         received=envelope.sequence();
         if(envelope.message() instanceof WorldWire.Fragment fragment) {
+            long receivedAt = now();
+            if (envelope.sourceTickMillis() >= 0) sourceClock.confirm(envelope.sourceTickMillis(), receivedAt);
             WorldAssembly.Completed complete=null;
             try {
-                complete=assembly.accept(fragment,now());if(complete==null)return;
+                complete=assembly.accept(fragment,receivedAt);if(complete==null)return;
                 ActionId id=null;
                 switch(complete.kind()) {
-                    case PROGRAM -> {var program=(Program)complete.value();id=program.id();define(program,complete.hash());}
+                    case PROGRAM -> {
+                        var program = (Program) complete.value();
+                        id = program.id();
+                        define(program, complete.hash(), fragment.totalBytes(), false);
+                        if (!programCacheScope.isEmpty() && !programCache.containsKey(complete.hash()))
+                            programCache.put(complete.hash(), complete.programBytes(), fragment.totalBytes(),
+                                    ignored -> false, ignored -> {});
+                    }
                     case FRAME -> frame((Frame)complete.value());
                     case STATE -> state((State)complete.value(),complete.ticket());
                 }
@@ -105,6 +176,11 @@ public final class ClientWorldVisuals {
                 ActionId id=complete!=null&&complete.value() instanceof Program p?p.id():null;
                 feedback(fragment.ticket(),id,id==null?"":fragment.hash(),false,reason(invalid));
             }
+        } else if (envelope.message() instanceof WorldWire.ProgramCachePlan plan) {
+            if (inventorySent && cachePlan == null) {
+                inventorySent = false;
+                cachePlan = new CachePlan(plan.ticket(), new ArrayDeque<>(plan.hashes()), new ArrayList<>());
+            }
         } else if(envelope.message() instanceof WorldWire.Clear clear)remove(clear.scope(),"clear");
         else if(envelope.message() instanceof WorldWire.Stop stop)remove(stop.instance(),"stop");
         else if(envelope.message() instanceof WorldWire.ForgetProgram forget)forget(forget);
@@ -114,19 +190,58 @@ public final class ClientWorldVisuals {
         } else if(envelope.message() instanceof WorldWire.Clock clock)sourceClock.confirm(clock.tickMillis(),now());
     }
 
-    private static void define(Program program,String hash) {
+    static double blockAnimationTime() { return sourceClock.presentation(now()); }
+
+    private static void applyCachedPrograms() {
+        var plan = cachePlan;
+        if (plan == null) return;
+        long start = System.nanoTime();
+        for (int i = 0; i < 8 && !plan.pending().isEmpty(); i++) {
+            if (i > 0 && System.nanoTime() - start >= 2_000_000L) break;
+            String hash = plan.pending().removeFirst();
+            byte[] bytes = programCache.get(hash);
+            if (bytes == null) continue;
+            try {
+                if (!(WorldCodec.decode(bytes) instanceof Program program)) continue;
+                define(program, hash, bytes.length, true);
+                plan.installed().add(hash);
+            } catch (RuntimeException | LinkageError unavailable) {
+                // Missing or incompatible entries can be prepared again from the server.
+            }
+        }
+        if (plan.pending().isEmpty()) {
+            send(new WorldWire.ProgramCacheAck(plan.ticket(), plan.installed()));
+            if (Boolean.getBoolean("expertbridge.lab"))
+                System.out.println("BRIDGE_WORLD_PROGRAM_CACHE installed=" + plan.installed().size());
+            cachePlan = null;
+        }
+    }
+
+    private static void define(Program program,String hash,int bytes,boolean cached) {
         var previous=programs.get(program.id());
         if(previous!=null) {
-            if(!previous.hash().equals(hash))throw new IllegalArgumentException("Immutable program hash conflict");return;
+            if (previous.hash().equals(hash)) {
+                if (!cached && previous.cached())
+                    programs.put(program.id(), new Definition(hash, previous.bytes(), previous.compiled(), false));
+                return;
+            }
+            if (cached || !previous.cached() || scopes.values().stream().anyMatch(scope ->
+                    scope.state != null && scope.state.program().equals(program.id())))
+                throw new IllegalArgumentException("Immutable program hash conflict");
         }
-        int bytes=WorldCodec.encode(program).length;
-        if(programs.size()>=256||programBytes+bytes>32*1024*1024)throw new IllegalArgumentException("Program cache budget");
+        int previousBytes = previous == null ? 0 : previous.bytes();
+        if ((previous == null && programs.size() >= 256) || programBytes - previousBytes + bytes > 32*1024*1024)
+            throw new IllegalArgumentException("Program cache budget");
         var compiled=WorldProgramRuntime.compile(level,program);
-        programs.put(program.id(),new Definition(hash,bytes,compiled));programBytes+=bytes;
+        programs.put(program.id(),new Definition(hash,bytes,compiled,cached));programBytes+=bytes-previousBytes;
         WorldTrace.program(program.id(), hash, "PREPARE", programs.size(), programBytes);
     }
 
     private static void forget(WorldWire.ForgetProgram forget) {
+        if (cachePlan != null) {
+            cachePlan.pending().remove(forget.hash());
+            cachePlan.installed().remove(forget.hash());
+        }
         var current = programs.get(forget.program());
         if (current == null || !current.hash().equals(forget.hash())) return;
         if (scopes.values().stream().anyMatch(scope ->
@@ -146,8 +261,15 @@ public final class ClientWorldVisuals {
             var decoded=NativeWorldPackets.particle(level,particle);physical+=Math.max(1,decoded.getCount());particles.add(decoded);
         }
         if(physical>65536)throw new IllegalArgumentException("Frame particle work budget");
-        var templates=new ArrayList<NativeWorldPackets.Template>();
-        for(var display:frame.displays())templates.add(NativeWorldPackets.template(level,display.template()));
+        var templates=new ArrayList<NativeWorldPackets.Template>(frame.displays().size());
+        Map<DisplayTemplate,NativeWorldPackets.Template> blockTemplates=null;
+        for(var display:frame.displays()) {
+            var template=display.template();
+            if(template.kind()==DisplayKind.CUSTOM_BLOCK) {
+                if(blockTemplates==null)blockTemplates=new IdentityHashMap<>();
+                templates.add(blockTemplates.computeIfAbsent(template, value->NativeWorldPackets.template(level,value)));
+            } else templates.add(NativeWorldPackets.template(level,template));
+        }
         var ids=new HashSet<UUID>();
         if(old!=null&&old.generation==frame.generation()&&!frame.replace())ids.addAll(old.nodes.keySet());
         ids.removeAll(frame.removals());for(var display:frame.displays())ids.add(display.id());
@@ -171,12 +293,17 @@ public final class ClientWorldVisuals {
         for(UUID id:frame.removals())removeNode(scope,id,"remove");
         for(int i=0;i<frame.displays().size();i++) {
             var snapshot=frame.displays().get(i);var template=templates.get(i);
-            var node=node(scope,snapshot.id(),template,snapshot.position(),snapshot.yaw(),snapshot.pitch());
-            NativeWorldPackets.position(node.entity,snapshot,false);
-            node.requested=new Vec3(snapshot.position().x(),snapshot.position().y(),snapshot.position().z());
+            var position=new Vec3(snapshot.position().x(),snapshot.position().y(),snapshot.position().z());
+            var node=node(scope,snapshot.id(),template,position,snapshot.yaw(),snapshot.pitch());
+            NativeWorldPackets.position(node.entity,position,snapshot.yaw(),snapshot.pitch(),snapshot.interpolate(),false);
+            node.requested=position;
             node.requestedYaw=snapshot.yaw();node.requestedPitch=snapshot.pitch();
             WorldTrace.display(level,scope.id,frame.tick(),i,"FRAME",snapshot.id(),node.entity,template,"UPSERT",node.requested,node.requestedYaw,node.requestedPitch);
         }
+        // Projection still checks the exact local carrier before drawing or masking it.
+        scope.residentBlocks = frame.particles().isEmpty() && !scope.nodes.isEmpty() && scope.nodes.values().stream()
+                .allMatch(node -> node.entity instanceof ClientBlockModels.Projection);
+        scope.confirmationDeadline = 0;
         for(int i=0;i<particles.size();i++) {
             var packet=particles.get(i);NativeWorldPackets.emit(packet);WorldTrace.particle(level,scope.id,frame.tick(),i,"FRAME",packet);
             emitted(scope,packet);
@@ -195,6 +322,7 @@ public final class ClientWorldVisuals {
         if(scope==null)scope=new Scope(state.instance());
         if(scope.generation!=state.generation()||scope.state!=null&&!scope.state.program().equals(state.program())) {
             removeNodes(scope,"program generation");scope.samples.clear();
+            scope.displayIds = new UUID[definition.compiled().displayCost()];
         }
         scope.generation=state.generation();scope.state=state;scope.deadline=now()+state.leaseMillis();
         scope.sampledMillis=now();scope.sampledTicks=sourceClock.confirmed();scope.lastTicket=ticket;
@@ -220,13 +348,12 @@ public final class ClientWorldVisuals {
                 double delta=state.clock()==Clock.REALTIME?now-scope.sampledMillis:presentation-scope.sampledTicks;
                 double seconds=(state.elapsedMillis()+Math.max(0,delta)*state.rate())/1000.0;
                 long cadence=state.clock()==Clock.SERVER_TICKS?(long)(presentation/50):now/50;
-                var expansion=WorldProgramRuntime.expand(definition.compiled(),state,seconds,cadence,anchor,scope.samples);
+                var expansion=WorldProgramRuntime.expand(definition.compiled(),state,seconds,cadence,anchor,scope.samples,scope.displayIds);
                 var alive=new HashSet<UUID>();for(var draw:expansion.displays())alive.add(draw.id());
                 for(var entry:List.copyOf(scope.nodes.entrySet()))
                     if(expansion.sampled().contains(entry.getValue().emitter)&&!alive.contains(entry.getKey()))removeNode(scope,entry.getKey(),"disabled");
                 for(var draw:expansion.displays()) {
-                    var at=new Visuals.Vec(draw.position().x,draw.position().y,draw.position().z);
-                    var node=node(scope,draw.id(),draw.template(),at,0,0);node.emitter=draw.emitter();
+                    var node=node(scope,draw.id(),draw.template(),draw.position(),0,0);node.emitter=draw.emitter();
                     NativeWorldPackets.position(node.entity,draw.position(),0,0,true,false);
                     node.requested=draw.position();node.requestedYaw=node.requestedPitch=0;
                     WorldProgramRuntime.transform((Display)node.entity,draw.transform());
@@ -245,14 +372,18 @@ public final class ClientWorldVisuals {
         }
     }
 
-    private static Node node(Scope scope,UUID id,NativeWorldPackets.Template template,Visuals.Vec at,float yaw,float pitch) {
+    private static Node node(Scope scope,UUID id,NativeWorldPackets.Template template,Vec3 at,float yaw,float pitch) {
         var node=scope.nodes.get(id);
         if(node!=null&&node.template.kind()!=template.kind()){removeNode(scope,id,"kind");node=null;}
         if(node==null) {
             UUID nativeLogical=UUID.nameUUIDFromBytes((scope.id+"/"+id).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            node=new Node(NativeWorldPackets.add(level,nativeLogical,epoch,template,new Vec3(at.x(),at.y(),at.z()),yaw,pitch),template);
+            node=new Node(NativeWorldPackets.add(level,nativeLogical,epoch,template,at,yaw,pitch),template);
             scope.nodes.put(id,node);
-        } else {NativeWorldPackets.metadata(node.entity,template);node.template=template;}
+        } else if (node.template != template) {
+            // A compiled program reuses palette entries. Its calculated pose is applied separately.
+            NativeWorldPackets.metadata(node.entity,template);
+            node.template=template;
+        }
         return node;
     }
     private static void capacity(UUID excluding,int displays,int work) {
@@ -269,8 +400,12 @@ public final class ClientWorldVisuals {
     public static Map<String,Long> diagnostics() {
         int displays=0,states=0;for(var scope:scopes.values()){displays+=scope.nodes.size();if(scope.state!=null)states++;}
         return Map.ofEntries(Map.entry("epoch",epoch),Map.entry("programs",(long)programs.size()),Map.entry("programBytes",(long)programBytes),
+                Map.entry("programCacheBytes", (long) programCache.bytes()),
                 Map.entry("scopes",(long)scopes.size()),Map.entry("states",(long)states),Map.entry("displays",(long)displays),Map.entry("sourceMillis",sourceClock.confirmed()),
                 Map.entry("acceptedFrames",acceptedFrames),Map.entry("acceptedStates",acceptedStates),Map.entry("particleEvents",particleEvents),
+                Map.entry("customBlocks",(long)ClientBlockModels.visible()),Map.entry("customBlockDetails",(long)ClientBlockModels.detailed()),
+                Map.entry("suppressedCarriers",ClientBlockModels.suppressed()),
+                Map.entry("maskedBlocks",(long)ClientBlockModels.masked()),
                 Map.entry("requestedParticles",requestedParticles),Map.entry("rejectedTransfers",rejectedTransfers),Map.entry("runtimeFaults",runtimeFaults));
     }
     public static List<Map<String,Object>> snapshots() {
@@ -325,7 +460,10 @@ public final class ClientWorldVisuals {
         for(UUID id:List.copyOf(scope.nodes.keySet()))removeNode(scope,id,reason);
     }
     private static void removeNode(Scope scope,UUID id,String reason) {
-        var node=scope.nodes.remove(id);if(node!=null){node.entity.discard();WorldTrace.removed(scope.id,id,reason);}
+        var node=scope.nodes.remove(id);
+        if(node==null)return;
+        if(node.entity instanceof ClientBlockModels.Projection block)ClientBlockModels.remove(block);
+        node.entity.discard();WorldTrace.removed(scope.id,id,reason);
     }
     private static void feedback(long ticket,ActionId program,String hash,boolean accepted,String reason) {
         send(new WorldWire.Feedback(ticket,program,hash,accepted,reason));

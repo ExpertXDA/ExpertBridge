@@ -13,6 +13,7 @@ import dev.expertbridge.core.Wire;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
 
 import java.util.UUID;
 
@@ -25,6 +26,7 @@ final class ClientRemoteUi {
     private boolean blocked;
     private boolean announced;
     private Object inventoryScreen;
+    private UiWire.Snapshot windowAfterLevelLoad;
 
     boolean enabled() {
         return !blocked;
@@ -54,6 +56,17 @@ final class ClientRemoteUi {
 
     void tick(long now) {
         InventoryUiOverlay.tick(now);
+        if (windowAfterLevelLoad != null && !(Minecraft.getInstance().screen instanceof LevelLoadingScreen)) {
+            var snapshot = windowAfterLevelLoad;
+            windowAfterLevelLoad = null;
+            if (active()) {
+                try {
+                    present(snapshot);
+                } catch (RuntimeException invalid) {
+                    rejectSnapshot(snapshot.session(), invalid);
+                }
+            }
+        }
         if (active() && announced) {
             int fallback = negotiation.fallback(now);
             if (fallback != 0)
@@ -81,6 +94,7 @@ final class ClientRemoteUi {
     }
 
     void close(UUID session) {
+        discardDeferredWindow(session);
         sessions.close(session);
         assembly.discard(session);
         send(new Wire.UiClose(ClientBridge.epoch(), session));
@@ -88,6 +102,7 @@ final class ClientRemoteUi {
 
     void reset() {
         inventoryScreen = null;
+        windowAfterLevelLoad = null;
         sessions.reset();
         ClientHud.clear();
         ClientChatToolbar.clear();
@@ -118,16 +133,15 @@ final class ClientRemoteUi {
         try {
             assembly.accept(packet, ClientBridge.now()).ifPresent(this::present);
         } catch (RuntimeException ex) {
-            LogUtils.getLogger()
-                    .warn(
-                            "ExpertBridge UI snapshot could not be presented (session={})",
-                            packet.session(),
-                            ex);
-            assembly.discard(packet.session());
-            closeSurfaces(packet.session());
-            close(packet.session());
-            ClientBridge.recordError(ClientBridge.text("ui_invalid").getString());
+            rejectSnapshot(packet.session(), ex);
         }
+    }
+
+    private void rejectSnapshot(UUID session, RuntimeException error) {
+        LogUtils.getLogger().warn("ExpertBridge UI snapshot could not be presented (session={})", session, error);
+        closeSurfaces(session, false);
+        close(session);
+        ClientBridge.recordError(ClientBridge.text("ui_invalid").getString());
     }
 
     private void present(UiWire.Snapshot snapshot) {
@@ -143,6 +157,10 @@ final class ClientRemoteUi {
             close(snapshot.session());
             return;
         }
+        if (deferUntilLevelLoaded(minecraft, snapshot)) return;
+
+        if (snapshot.document().surface() == UiDocument.Surface.WINDOW
+                && minecraft.screen instanceof RemoteUiScreen screen && screen.closing()) screen.closeRemote();
 
         if (snapshot.document().surface() == UiDocument.Surface.HUD) {
             ClientHud.update(snapshot);
@@ -194,10 +212,33 @@ final class ClientRemoteUi {
         }
     }
 
+    private boolean deferUntilLevelLoaded(Minecraft minecraft, UiWire.Snapshot snapshot) {
+        if (snapshot.document().surface() != UiDocument.Surface.WINDOW) return false;
+        if (windowAfterLevelLoad != null) {
+            if (!windowAfterLevelLoad.session().equals(snapshot.session())) {
+                close(snapshot.session());
+                return true;
+            }
+            if (snapshot.revision() <= windowAfterLevelLoad.revision()) return true;
+            windowAfterLevelLoad = null;
+        }
+        if (!(minecraft.screen instanceof LevelLoadingScreen)
+                || snapshot.document().root().kind() == UiDocument.Kind.RADIAL) return false;
+        windowAfterLevelLoad = snapshot;
+        if (Boolean.getBoolean("expertbridge.lab"))
+            LogUtils.getLogger().info("BRIDGE_UI_WAIT_FOR_LEVEL template={} revision={}",
+                    snapshot.document().template(), snapshot.revision());
+        return true;
+    }
+
+    private void discardDeferredWindow(UUID session) {
+        if (windowAfterLevelLoad != null && windowAfterLevelLoad.session().equals(session)) windowAfterLevelLoad = null;
+    }
+
     void result(Wire.UiResult packet) {
         if (packet.epoch() != ClientBridge.epoch()) return;
         var screen = remoteScreen();
-        if (screen != null && screen.session().equals(packet.session())) {
+        if (screen != null && !screen.closing() && screen.session().equals(packet.session())) {
             screen.result(packet);
         }
         if (Minecraft.getInstance().screen instanceof RemoteRadialScreen radial
@@ -207,12 +248,13 @@ final class ClientRemoteUi {
 
     void remoteClose(Wire.UiClose packet) {
         if (packet.epoch() != ClientBridge.epoch()) return;
+        discardDeferredWindow(packet.session());
         sessions.close(packet.session());
         assembly.discard(packet.session());
-        closeSurfaces(packet.session());
+        closeSurfaces(packet.session(), true);
     }
 
-    private void closeSurfaces(UUID session) {
+    private void closeSurfaces(UUID session, boolean animateWindow) {
         ClientChatToolbar.close(session);
         InventoryUiOverlay.close(session);
         ClientHud.close(session);
@@ -220,7 +262,8 @@ final class ClientRemoteUi {
                 && radial.session().equals(session)) radial.closeRemote();
         var screen = remoteScreen();
         if (screen != null && screen.session().equals(session)) {
-            screen.closeRemote();
+            if (animateWindow) screen.animateRemoteClose();
+            else screen.closeRemote();
         }
     }
 

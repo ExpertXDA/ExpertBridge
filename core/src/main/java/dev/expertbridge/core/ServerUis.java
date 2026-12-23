@@ -490,7 +490,7 @@ public final class ServerUis implements Uis {
     private record Transfer(byte[] bytes,UiWire.Snapshot logical,int length,int schema){}
     private Transfer snapshot(UUID player,Window w,UiDocument doc,long revision){
         int schema=schemas.get(player);
-        var wireDoc = schema == doc.schema() ? doc : new UiDocument(doc.template(), schema, doc.root(), doc.surface());
+        var wireDoc = UiWire.documentAtSchema(doc, schema);
         var logical=new UiWire.Snapshot(w.id,peers.get(player),revision,wireDoc,doc.surface()==UiDocument.Surface.PLAYER_INVENTORY?inventoryContexts.get(player):null,w.back.size());
         if(outbound.async()){int size=UiAdmissionMemo.encodedSize(logical,schema);return new Transfer(null,logical,size,schema);}
         byte[] bytes=UiWire.encode(logical,schema);return new Transfer(bytes,null,bytes.length,schema);
@@ -713,12 +713,17 @@ public final class ServerUis implements Uis {
         }
 
         public boolean update(UUID player, UUID session, UiDocument document) {
-            return update(player, session, document, false);
+            return update(player, session, document, false, Set.of());
         }
 
         @Override
         public boolean updateLive(UUID player, UUID session, UiDocument document) {
-            return update(player, session, document, true);
+            return updateLive(player, session, document, Set.of());
+        }
+
+        @Override
+        public boolean updateLive(UUID player, UUID session, UiDocument document, Set<String> liveLabelKeys) {
+            return update(player, session, document, true, Objects.requireNonNull(liveLabelKeys));
         }
 
         @Override public boolean navigate(UUID player, UUID session, long revision, UiDocument child,
@@ -771,7 +776,7 @@ public final class ServerUis implements Uis {
             return true;
         }
 
-        private boolean update(UUID player, UUID session, UiDocument document, boolean live) {
+        private boolean update(UUID player, UUID session, UiDocument document, boolean live, Set<String> liveLabelKeys) {
             valid(document);
             var w = window(player, session);
             if (!supported(player)
@@ -788,7 +793,7 @@ public final class ServerUis implements Uis {
             budget(w);
             if (w.bytes + data.length() > 512 * 1024 || !outbound.canQueue(player, w.id,data.length()))
                 return false;
-            if (!live || !UiInteractionGuard.same(w.document, document))
+            if (!live || !UiInteractionGuard.same(w.document, document, liveLabelKeys))
                 w.actionFloor = w.revision + 1;
             w.document = document;
             w.revision++;

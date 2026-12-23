@@ -23,6 +23,8 @@ Start with [installation](../INSTALL.md) or the [Java SDK](../SDK.md).
 - [Client chat notices v1](CLIENT_NOTICES_API.md)
 - [Compatibility](COMPATIBILITY.md)
 - [Configuration](CONFIGURATION.md)
+- [Custom items and equipment models](CUSTOM_ITEMS.md)
+- [Physical blocks, mobs, blueprints, networks, maps and cinematics](FOUNDATION_CONTENT_API.md)
 - [Free-touch view, participant withdrawal and released visuals](FREE_TOUCH_VIEW_LIFECYCLE.md)
 - [GUI resource bundles (Visuals v14)](GUI_RESOURCE_BUNDLES.md)
 - [UI32 read-only HUD drawing programs](HUD_PROGRAM_API.md)

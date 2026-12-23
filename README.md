@@ -12,6 +12,8 @@ ExpertBridge connects Paper and Leaf plugins to the Minecraft client. Plugins ca
 
 Fabric Bridge includes ERP 1.2.1. The same ERP artifact is available separately. The bundled ERP handles ordinary packs on a server that has no Bridge. When Bridge transfers resources, the ERP interface shows download, verification, apply and preparation progress.
 
+On Fabric 1.21.11, install JEI 27.55.0.122 or newer to browse MoonStrix Foundation recipes in JEI. The server sends only recipes available to the player. Remove the old MoonStrix Foundation JEI add-on after updating Bridge. JEI is optional.
+
 ## Develop
 
 Add the matching `expertbridge-api` JAR as `compileOnly`. On Paper, get `ExpertBridgeApi` from Bukkit's `ServicesManager`. Install the [Spring-chain example](examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>` to use an independent Wasm kernel.

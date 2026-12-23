@@ -57,6 +57,14 @@ public final class BridgeKeyControls {
     }
 
     public static boolean keyboard(long window, int action, KeyEvent event) {
+        if ((action == GLFW.GLFW_PRESS || action == GLFW.GLFW_REPEAT)
+                && (event.modifiers() & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_ALT)) != 0) {
+            var client = Minecraft.getInstance();
+            if (ClientBridge.active() && ClientBridge.uiEnabled() && client.getWindow().handle() == window
+                    && client.isWindowActive() && client.getOverlay() == null
+                    && client.screen instanceof RemoteUiScreen screen
+                    && screen.shortcut(event, action == GLFW.GLFW_PRESS)) return true;
+        }
         return action == GLFW.GLFW_PRESS && !OPEN.isUnbound() && OPEN.matches(event)
                 && openShortcut(window);
     }

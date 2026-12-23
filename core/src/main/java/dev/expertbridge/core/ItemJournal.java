@@ -22,7 +22,7 @@ public final class ItemJournal implements AutoCloseable {
     public record Cell(String storage, String slot) {
         public Cell {
             if (storage == null
-                    || !storage.matches("[a-z0-9_.:-]{1,160}")
+                    || !storage.matches("[a-z0-9_.:/-]{1,160}")
                     || slot == null
                     || !slot.matches("[a-zA-Z0-9_.-]{1,96}"))
                 throw new IllegalArgumentException("Invalid persistent slot key");
@@ -249,6 +249,42 @@ public final class ItemJournal implements AutoCloseable {
         return task(() -> cells.getOrDefault(cell, new byte[0]).clone());
     }
 
+    public CompletableFuture<Map<Cell, byte[]>> readCells(List<Cell> keys) {
+        return readCells(keys, false);
+    }
+
+    /** Shared player-facing views must not offer a cell while an external payment is undecided. */
+    public CompletableFuture<Map<Cell, byte[]>> readUnreservedCells(List<Cell> keys) {
+        return readCells(keys, true);
+    }
+
+    public static final class ReservedCell extends IllegalStateException {
+        private ReservedCell(Cell cell) { super("Pending item operation for " + cell); }
+    }
+
+    private CompletableFuture<Map<Cell, byte[]>> readCells(List<Cell> keys, boolean unreserved) {
+        var requested = List.copyOf(keys);
+        if (requested.size() > 256) throw new IllegalArgumentException("Too many requested item cells");
+        return task(() -> {
+            if (unreserved && !pending.isEmpty()) {
+                var lookup = new HashSet<>(requested);
+                for (var operation : pending.values())
+                    for (var change : operation.changes())
+                        if (lookup.contains(change.cell())) throw new ReservedCell(change.cell());
+            }
+            var snapshot = new LinkedHashMap<Cell, byte[]>();
+            long size = 0L;
+            for (var key : new LinkedHashSet<>(requested)) {
+                var value = cells.get(key);
+                size += value == null ? 0 : value.length;
+                if (size > MAX_RETAINED_WORK_BYTES / 2)
+                    throw new IllegalArgumentException("Item snapshot byte limit");
+                snapshot.put(key, value == null ? new byte[0] : value.clone());
+            }
+            return Collections.unmodifiableMap(snapshot);
+        }, 256L + requested.size() * 192L);
+    }
+
     public CompletableFuture<List<Intent>> recovery() {
         return task(() -> List.copyOf(pending.values()));
     }
@@ -256,26 +292,43 @@ public final class ItemJournal implements AutoCloseable {
     public CompletableFuture<Outcome> prepare(Intent intent) {
         return task(
                 () -> {
-                    if (committed.contains(intent.operation())) return Outcome.ALREADY_COMMITTED;
-                    if (aborted.contains(intent.operation())) return Outcome.ALREADY_ABORTED;
-                    if (pending.containsKey(intent.operation()))
-                        return same(pending.get(intent.operation()), intent)
-                                ? Outcome.ALREADY_PREPARED
-                                : Outcome.CONFLICT;
-                    if (pending.size() >= 4096 || committed.size() + aborted.size() >= 1000000)
-                        throw new IllegalStateException("Journal entry budget full");
-                    var locked = new HashSet<Cell>();
-                    for (var op : pending.values()) for (var c : op.changes()) locked.add(c.cell());
-                    for (var c : intent.changes()) {
-                        if (locked.contains(c.cell())) return Outcome.LOCKED;
-                        if (!Arrays.equals(c.before(), cells.getOrDefault(c.cell(), new byte[0])))
-                            return Outcome.CONFLICT;
-                    }
+                    var refusal = checkBefore(intent);
+                    if (refusal != null) return refusal;
                     pending.put(intent.operation(), intent);
                     persist();
                     return Outcome.PREPARED;
                 },
                 retained(intent));
+    }
+
+    /**
+     * Compare and apply an operation entirely in this file, with one durable replacement.
+     * There is no external mutation to coordinate before committing these cells.
+     */
+    public CompletableFuture<Outcome> commitInternal(Intent intent) {
+        if (intent.domain() != Domain.BRIDGE_ONLY)
+            throw new IllegalArgumentException("Single-file commit requires Bridge-owned cells");
+        return task(() -> {
+            var refusal = checkBefore(intent);
+            if (refusal != null) return refusal;
+            return finish(intent, true);
+        }, retained(intent));
+    }
+
+    private Outcome checkBefore(Intent intent) {
+        if (committed.contains(intent.operation())) return Outcome.ALREADY_COMMITTED;
+        if (aborted.contains(intent.operation())) return Outcome.ALREADY_ABORTED;
+        var prior = pending.get(intent.operation());
+        if (prior != null) return same(prior, intent) ? Outcome.ALREADY_PREPARED : Outcome.CONFLICT;
+        if (pending.size() >= 4096 || committed.size() + aborted.size() >= 1000000)
+            throw new IllegalStateException("Journal entry budget full");
+        var locked = new HashSet<Cell>();
+        for (var op : pending.values()) for (var c : op.changes()) locked.add(c.cell());
+        for (var c : intent.changes()) {
+            if (locked.contains(c.cell())) return Outcome.LOCKED;
+            if (!Arrays.equals(c.before(), cells.getOrDefault(c.cell(), new byte[0]))) return Outcome.CONFLICT;
+        }
+        return null;
     }
 
     /** Only operations wholly inside Bridge storage may use automatic commit. */
@@ -291,6 +344,27 @@ public final class ItemJournal implements AutoCloseable {
                                 "External participant requires verified recovery; automatic commit forbidden");
                     return finish(intent, true);
                 });
+    }
+
+    /**
+     * Finalize a VANILLA checkpoint after the platform proves the participant persisted the
+     * operation, or proves it never applied. The original evidence must match the reservation.
+     * Ambiguous outcomes remain pending. Manual resolutions still use the audited resolve method.
+     */
+    public CompletableFuture<Outcome> finishVanillaCheckpoint(UUID operation, boolean applied, byte[] evidence) {
+        byte[] expected = copy(evidence);
+        if (expected.length == 0) throw new IllegalArgumentException("Missing player checkpoint evidence");
+        return task(() -> {
+            var intent = pending.get(operation);
+            if (intent == null) {
+                if (committed.contains(operation)) return applied ? Outcome.ALREADY_COMMITTED : Outcome.CONFLICT;
+                if (aborted.contains(operation)) return applied ? Outcome.CONFLICT : Outcome.ALREADY_ABORTED;
+                return Outcome.UNKNOWN_OPERATION;
+            }
+            if (intent.domain() != Domain.VANILLA || !Arrays.equals(expected, intent.participantEvidence))
+                return Outcome.CONFLICT;
+            return finish(intent, applied);
+        }, 256L + expected.length);
     }
 
     /** Recovery decision is explicit, evidenced and durable; callers must implement administrative authorization. */

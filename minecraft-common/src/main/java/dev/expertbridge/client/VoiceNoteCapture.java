@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import javax.sound.sampled.LineUnavailableException;
 import org.lwjgl.system.MemoryStack;
 
@@ -20,6 +21,10 @@ final class VoiceNoteCapture {
     private final int limit;
     private final VoiceInput.Settings settings;
     private volatile boolean finished;
+    private volatile boolean paused;
+    private volatile int elapsedMillis;
+    private volatile int waveHead;
+    private final AtomicIntegerArray wave = new AtomicIntegerArray(24);
 
     VoiceNoteCapture(int limit, VoiceInput.Settings settings) {
         this.limit = limit;
@@ -27,6 +32,11 @@ final class VoiceNoteCapture {
     }
 
     void finish() { finished = true; }
+    boolean paused() { return paused; }
+    void togglePause() { paused = !paused; }
+    int millis() { return elapsedMillis; }
+    int bars() { return wave.length(); }
+    int bar(int index) { return wave.get((waveHead + index) % wave.length()); }
 
     UiImageTransfer.Selection record() throws Exception {
         if (finished) return null;
@@ -85,11 +95,18 @@ final class VoiceNoteCapture {
         int frames = Math.min(FRAME_LIMIT, (limit - HEADER_BYTES) / frameBytes);
         if (frames < 1) return null;
         var samples = new ByteArrayOutputStream(frames * frameBytes);
-        for (int i = 0; i < frames && !finished && !Thread.currentThread().isInterrupted(); i++) {
+        int accepted = 0;
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        while (accepted < frames && !finished && !Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
             byte[] frame = reader.next();
-            if (frame == null) break;
+            if (frame == null || finished || frame.length > limit - HEADER_BYTES - samples.size()) break;
+            if (paused) continue;
             VoiceInput.amplifyWithHeadroom(frame, settings.gain());
             samples.writeBytes(frame);
+            accepted++;
+            elapsedMillis = samples.size() * 500 / rate;
+            wave.set(waveHead % wave.length(), Math.clamp((int) Math.round(VoiceInput.level(frame) * 400), 0, 100));
+            waveHead++;
         }
         if (Thread.currentThread().isInterrupted()) return null;
         if (samples.size() == 0 && !finished) throw new LineUnavailableException("Microphone returned no PCM");

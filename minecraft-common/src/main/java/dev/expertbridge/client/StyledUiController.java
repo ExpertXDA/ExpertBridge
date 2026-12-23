@@ -17,6 +17,7 @@ final class StyledUiController {
     private final Map<String,RemotePreviewEditor> previews=new HashMap<>();private final Map<String,Double> values=new HashMap<>();
     private final Map<String,RemoteScrollList> lists=new HashMap<>();
     private final Map<String,AbstractWidget> nativeControls=new LinkedHashMap<>();
+    AbstractWidget shortcutButton(String key) { return nativeControls.get(key); }
     private String dragging,focused;private boolean ready,layoutValid=true;private int width,height;
     StyledUiController(UUID session,UiDocument doc,BiConsumer<UiDocument.Node,String> submit,Predicate<String> enabled){this.session=session;this.submit=submit;this.enabled=enabled;update(doc);}
     void update(UiDocument doc){cancel();document=doc;style=(UiStyledWindow)doc.root().control();values.clear();
@@ -27,7 +28,7 @@ final class StyledUiController {
         if(width>0)layout();
     }
     private void layout(){try{boxes=UiStyledLayout.evaluate(style,width,height);layoutValid=true;}catch(RuntimeException invalid){boxes=Map.of();layoutValid=false;}}
-    void cancel(){lists.values().forEach(RemoteScrollList::cancel);dragging=null;previews.values().forEach(RemotePreviewEditor::cancel);nativeControls.values().forEach(w->{if(w instanceof NativeSlider slider)slider.cancelPointer();});}
+    void cancel(){lists.values().forEach(RemoteScrollList::cancel);dragging=null;previews.values().forEach(RemotePreviewEditor::cancel);nativeControls.values().forEach(w->{if(w instanceof NativeSlider slider)slider.cancelPointer();else if(w instanceof RemoteMap map)map.cancelPointer();});}
     void clear(){cancel();previews.values().forEach(RemotePreviewEditor::clear);previews.clear();lists.clear();nativeControls.clear();}
     void rejected(){update(document);}
     private boolean assets(){for(String text:document.surface()==UiDocument.Surface.HUD?List.<String>of():List.of(style.panel().texture(),style.button().texture())){var id=Identifier.parse(text);if(!ClientResourcePacks.ready(id.getNamespace())||!ClientResourcePacks.contains(id))return false;}
@@ -46,7 +47,53 @@ final class StyledUiController {
         if(this.width!=width||this.height!=height){cancel();this.width=width;this.height=height;layout();}
         var ordered=new ArrayList<AbstractWidget>();var wanted=new HashSet<String>();
         for(var n:document.root().children()){var r=boxes.get(n.key());if(r==null||r.width()<1||r.height()<1)continue;
-            if(n.control() instanceof UiScrollList spec){var list=lists.computeIfAbsent(n.key(),k->new RemoteScrollList(spec));list.update(spec);list.layout(r);for(var row:list.rows()){String key=n.key()+":"+row.item().id();String nodeKey=n.key(),itemId=row.item().id();var button=(Button)nativeControls.computeIfAbsent(key,k->Button.builder(text(row.item().label()),b->{var current=document.index().get(nodeKey);var view=lists.get(nodeKey);if(ready&&current!=null&&enabled.test(nodeKey)&&view!=null&&view.accepts(itemId))submit.accept(current,itemId);}).bounds(0,0,1,1).build());place(button,row.rect());button.setMessage(text(row.item().label()));button.active=ready&&enabled.test(n.key())&&row.item().enabled();wanted.add(key);ordered.add(button);}continue;}
+            if (n.control() instanceof UiMap.Scene scene) {
+                String key = n.key();
+                var widget = nativeControls.get(key);
+                if (!(widget instanceof RemoteMap)) {
+                    widget = new RemoteMap(Minecraft.getInstance().font, value -> {
+                        var current = document.index().get(key);
+                        if (ready && current != null && enabled.test(key)) submit.accept(current, value);
+                    });
+                    nativeControls.put(key, widget);
+                }
+                ((RemoteMap) widget).update(scene, n.text(), n.action() != null, System.nanoTime() / 1_000_000);
+                place(widget, r);
+                widget.active = ready && enabled.test(key);
+                wanted.add(key);
+                ordered.add(widget);
+                continue;
+            }
+            if (n.control() instanceof UiScrollList spec) {
+                String nodeKey = n.key();
+                var list = lists.computeIfAbsent(nodeKey, key -> new RemoteScrollList(key, spec));
+                list.update(spec);
+                list.layout(r);
+                boolean active = ready && enabled.test(nodeKey);
+                boolean plainLabel = style.font().isEmpty() && style.presentation().keyBindings().isEmpty();
+                for (var row : list.rows()) {
+                    String key = row.widgetKey();
+                    String itemId = row.item().id();
+                    var label = plainLabel ? row.label() : text(row.item().label());
+                    var button = (Button) nativeControls.get(key);
+                    if (button == null) {
+                        button = Button.builder(label, clicked -> {
+                            var current = document.index().get(nodeKey);
+                            var view = lists.get(nodeKey);
+                            if (ready && current != null && enabled.test(nodeKey) && view != null && view.accepts(itemId))
+                                submit.accept(current, itemId);
+                        }).bounds(0, 0, 1, 1).build();
+                        nativeControls.put(key, button);
+                    } else if (button.getMessage() != label) {
+                        button.setMessage(label);
+                    }
+                    place(button, row.rect());
+                    button.active = active && row.item().enabled();
+                    wanted.add(key);
+                    ordered.add(button);
+                }
+                continue;
+            }
             if(n.kind()!=UiDocument.Kind.BUTTON&&!(n.control() instanceof UiDocument.Numeric))continue;
             String key=n.key();var widget=nativeControls.get(key);if(n.control() instanceof UiDocument.Numeric numeric){if(!(widget instanceof NativeSlider)){widget=new NativeSlider(key,numeric);nativeControls.put(key,widget);}((NativeSlider)widget).refresh(numeric);}else {if(!(widget instanceof Button)){widget=Button.builder(text(n.text()),b->{var current=document.index().get(key);if(ready&&current!=null&&enabled.test(key))activate(current);}).bounds(0,0,1,1).build();nativeControls.put(key,widget);}widget.setMessage(text(n.text()));}
             place(widget,r);widget.active=ready&&enabled.test(key);wanted.add(key);ordered.add(widget);
@@ -55,16 +102,66 @@ final class StyledUiController {
     }
     private static void place(AbstractWidget widget,UiStyledLayout.Rect r){widget.setX(r.x());widget.setY(r.y());widget.setWidth(Math.max(1,r.width()));widget.setHeight(Math.max(1,r.height()));}
     private final class NativeSlider extends AbstractSliderButton {
-        private final String key;private UiDocument.Numeric range;private boolean pointer;
-        NativeSlider(String key,UiDocument.Numeric range){super(0,0,1,1,Component.empty(),(range.value()-range.minimum())/(range.maximum()-range.minimum()));this.key=key;this.range=range;updateMessage();}
-        void cancelPointer(){pointer=false;}
-        void refresh(UiDocument.Numeric next){if(range.minimum()!=next.minimum()||range.maximum()!=next.maximum()||range.step()!=next.step())pointer=false;range=next;if(!pointer)value=(values.getOrDefault(key,next.value())-next.minimum())/(next.maximum()-next.minimum());updateMessage();}
+        private final String key;
+        private UiDocument.Numeric range;
+        private boolean pointer;
+        private double pointerStart;
+
+        NativeSlider(String key, UiDocument.Numeric range) {
+            super(0, 0, 1, 1, Component.empty(),
+                    (range.value() - range.minimum()) / (range.maximum() - range.minimum()));
+            this.key = key;
+            this.range = range;
+            updateMessage();
+        }
+
+        void cancelPointer() {
+            if (!pointer) return;
+            pointer = false;
+            if (key.equals(StyledUiController.this.dragging)) StyledUiController.this.dragging = null;
+            value = pointerStart;
+            applyValue();
+            updateMessage();
+        }
+
+        void refresh(UiDocument.Numeric next) {
+            if (range.minimum() != next.minimum() || range.maximum() != next.maximum()
+                    || range.step() != next.step()) cancelPointer();
+            range = next;
+            if (!pointer)
+                value = (values.getOrDefault(key, next.value()) - next.minimum()) / (next.maximum() - next.minimum());
+            updateMessage();
+        }
         protected void updateMessage(){if(key==null||range==null)return;var n=document.index().get(key);if(n!=null)setMessage(text(n.text().replace("%s",String.format(Locale.ROOT,"%."+style.digits().getOrDefault(key,2)+"f",selected()))));}
         private double selected(){return range.snap(range.minimum()+value*(range.maximum()-range.minimum()));}
         protected void applyValue(){if(range==null)return;double selected=selected();values.put(key,selected);String link=style.previewLinks().get(key);if(link!=null){String[] t=link.split(":",2);var p=previews.get(t[0]);if(p!=null)p.draft(t[1],selected);}}
         private void commit(){var n=document.index().get(key);if(ready&&n!=null&&enabled.test(key))submit.accept(n,Double.toString(selected()));}
-        public void onClick(MouseButtonEvent event,boolean twice){pointer=true;StyledUiController.this.dragging=key;super.onClick(event,twice);}
-        public void onRelease(MouseButtonEvent event){boolean was=pointer;pointer=false;StyledUiController.this.dragging=null;super.onRelease(event);if(was)commit();}
+        @Override public void onClick(MouseButtonEvent event, boolean twice) {
+            pointerStart = value;
+            pointer = true;
+            StyledUiController.this.dragging = key;
+            super.onClick(event, twice);
+        }
+
+        @Override public void setFocused(boolean focused) {
+            if (!focused) cancelPointer();
+            super.setFocused(focused);
+        }
+
+        @Override protected void onDrag(MouseButtonEvent event, double dx, double dy) {
+            if (pointer && ready && active) super.onDrag(event, dx, dy);
+        }
+
+        @Override public void onRelease(MouseButtonEvent event) {
+            super.onRelease(event);
+            if (!pointer || !ready || !active || !enabled.test(key)) {
+                cancelPointer();
+                return;
+            }
+            pointer = false;
+            StyledUiController.this.dragging = null;
+            commit();
+        }
         public boolean keyPressed(KeyEvent event){double before=value;boolean handled=super.keyPressed(event);if(value!=before)commit();return handled;}
     }
     void render(GuiGraphics g,int width,int height,int mx,int my,long now){
@@ -83,7 +180,20 @@ final class StyledUiController {
         for(var n:document.root().children()){
             var r=boxes.get(n.key());if(r==null||r.width()<1||r.height()<1||n.kind()==UiDocument.Kind.PREVIEW_EDITOR)continue;
             boolean hover=r.hit(mx,my)||nativeControls.containsKey(n.key())&&nativeControls.get(n.key()).isFocused(),active=enabled.test(n.key());int color=!active?style.palette().disabled():hover?style.palette().hover():style.palette().text();
-            if(n.control() instanceof UiScrollList spec){var list=lists.computeIfAbsent(n.key(),k->new RemoteScrollList(spec));list.update(spec);var focusedRows=new HashSet<String>();for(var row:list.rows()){var control=nativeControls.get(n.key()+":"+row.item().id());if(control!=null&&control.isFocused())focusedRows.add(row.item().id());}list.render(g,r,mx,my,active,focusedRows);continue;}
+            if (n.kind() == UiDocument.Kind.MAP) {
+                var widget = nativeControls.get(n.key());
+                if (widget instanceof RemoteMap map) {
+                    map.active = active;
+                    map.render(g, mx, my, 0);
+                }
+                continue;
+            }
+            if (n.control() instanceof UiScrollList spec) {
+                var list = lists.computeIfAbsent(n.key(), key -> new RemoteScrollList(key, spec));
+                list.update(spec);
+                list.render(g, r, mx, my, active, nativeControls);
+                continue;
+            }
             if(n.kind()==UiDocument.Kind.PROGRESS){float fraction=Float.parseFloat(n.text());g.fill(r.x(),r.y(),r.x()+r.width(),r.y()+r.height(),style.palette().track());g.fill(r.x(),r.y(),r.x()+Math.round(r.width()*fraction),r.y()+r.height(),style.palette().fill());continue;}
             var decoration=style.presentation().widgets().get(n.key());if(active&&decoration!=null&&decoration.color()!=0)color=decoration.color();
             if(n.kind()==UiDocument.Kind.TEXT&&decoration!=null){
@@ -108,14 +218,26 @@ final class StyledUiController {
         if(w.wrap()){var lines=font.split(content,r.width());int y=r.y()+(w.centerVertically()?Math.max(0,(r.height()-lines.size()*w.lineHeight())/2):0);for(var line:lines){if(y+8>r.y()+r.height())break;int x=w.alignment()==UiWidgetPresentation.Alignment.CENTER?r.x()+(r.width()-font.width(line))/2:r.x();g.drawString(font,line,x,y,color);y+=w.lineHeight();}return;}
         float fit=w.fit()?Math.min(1F,r.width()/(float)Math.max(1,font.width(content))):1F;g.pose().pushMatrix();g.pose().translate(w.alignment()==UiWidgetPresentation.Alignment.CENTER?r.x()+r.width()/2F:r.x(),r.y());g.pose().scale(fit,fit);if(w.alignment()==UiWidgetPresentation.Alignment.CENTER)g.drawCenteredString(font,content,0,0,color);else g.drawString(font,content,0,0,color);g.pose().popMatrix();
     }
+    boolean controlsChangedDuringRender(boolean wasReady) {
+        return ready != wasReady || !style.previewLinks().isEmpty();
+    }
+
+    boolean ready() { return ready; }
     boolean closeKey(int key){return ClientUiKeyLabels.closeKey(style.presentation().closeBinding(),key);}
     private void activate(UiDocument.Node node){String link=style.previewLinks().get(node.key());if(link!=null){String[] t=link.split(":",2);var p=previews.get(t[0]);if(p!=null){Double v=p.draft(t[1]);if(v!=null&&(v==0||v==1))p.draft(t[1],v==0?1:0);}}if(node.control() instanceof UiLocalFolder folder&&!ClientLocalFolders.open(folder))return;submit.accept(node,"");}
-    boolean wheel(double x,double y,double amount){if(ready)for(var list:lists.values())if(list.wheel(x,y,amount))return true;return true;}
+    boolean wheel(double x,double y,double amount){
+        if (ready) {
+            for (var widget : nativeControls.values())
+                if (widget instanceof RemoteMap map && map.scroll(x, y, amount)) return true;
+            for (var list : lists.values()) if (list.wheel(x,y,amount)) return true;
+        }
+        return true;
+    }
     boolean click(double x,double y,int button){if(!ready)return true;
         var nodes=new ArrayList<>(document.root().children());Collections.reverse(nodes);
         for(var n:nodes){var r=boxes.get(n.key());if(r==null||!r.hit(x,y)||!enabled.test(n.key()))continue;
             focused=n.kind()==UiDocument.Kind.PREVIEW_EDITOR?null:n.key();
-            if(n.control() instanceof UiScrollList){var list=lists.get(n.key());if(list!=null){list.click(x,y,button).ifPresent(v->submit.accept(n,v));if(list.dragging())dragging=n.key();}return true;}
+            if(n.control() instanceof UiScrollList){var list=lists.get(n.key());if(list!=null){list.click(x,y,button);if(list.dragging())dragging=n.key();}return true;}
             if(n.kind()==UiDocument.Kind.PREVIEW_EDITOR){var p=previews.get(n.key());if(p!=null&&p.click(x,y,button)){dragging=n.key();return true;}}
             else if(button==0&&(n.control() instanceof UiDocument.Numeric||n.kind()==UiDocument.Kind.BUTTON))return true;}
 

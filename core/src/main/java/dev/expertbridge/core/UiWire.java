@@ -36,15 +36,7 @@ public final class UiWire {
     private UiWire() {}
 
     public static byte[] encode(Snapshot snapshot, int schema) {
-        if (schema == snapshot.document().schema()) return encode(snapshot);
-        var doc = snapshot.document();
-        return encode(
-                new Snapshot(
-                        snapshot.session(),
-                        snapshot.epoch(),
-                        snapshot.revision(),
-                        new UiDocument(doc.template(), schema, doc.root(), doc.surface()),
-                        snapshot.screenContext(), snapshot.backDepth()));
+        return encode(atSchema(snapshot, schema));
     }
 
     public static byte[] encode(Snapshot snapshot) {
@@ -52,7 +44,17 @@ public final class UiWire {
     }
     /** Exact synchronous admission using the same writer, without encoding text or allocating snapshot buffers. */
     public static int encodedSize(Snapshot snapshot){var bytes=new CountingBytes();write(snapshot,bytes,new SizeOutput(bytes));return bytes.size();}
-    public static Snapshot atSchema(Snapshot snapshot,int schema){if(schema==snapshot.document().schema())return snapshot;var doc=snapshot.document();return new Snapshot(snapshot.session(),snapshot.epoch(),snapshot.revision(),new UiDocument(doc.template(),schema,doc.root(),doc.surface()),snapshot.screenContext(),snapshot.backDepth());}
+    public static Snapshot atSchema(Snapshot snapshot, int schema) {
+        if (schema == snapshot.document().schema()) return snapshot;
+        return new Snapshot(snapshot.session(), snapshot.epoch(), snapshot.revision(),
+                documentAtSchema(snapshot.document(), schema), snapshot.screenContext(), snapshot.backDepth());
+    }
+
+    static UiDocument documentAtSchema(UiDocument doc, int schema) {
+        if (schema == doc.schema()) return doc;
+        return new UiDocument(doc.template(), schema, doc.root(), doc.surface(), doc.hudPlacement(),
+                schema >= UiShortcut.SCHEMA ? doc.shortcuts() : List.of());
+    }
     private static void write(Snapshot snapshot,ByteArrayOutputStream bytes,DataOutputStream out){try{
             out.writeByte(1);
             out.writeLong(snapshot.session().getMostSignificantBits());
@@ -66,6 +68,35 @@ public final class UiWire {
             if (snapshot.screenContext() != null) {
                 out.writeLong(snapshot.screenContext().getMostSignificantBits());
                 out.writeLong(snapshot.screenContext().getLeastSignificantBits());
+            }
+            if (snapshot.document().schema() >= UiHudPlacement.SCHEMA) {
+                var placement = snapshot.document().hudPlacement();
+                out.writeBoolean(placement != null);
+                if (placement != null) {
+                    out.writeByte(placement.anchor().ordinal());
+                    out.writeByte(placement.priority());
+                    out.writeShort(placement.width());
+                    out.writeShort(placement.height());
+                    out.writeByte(placement.margin());
+                    if (snapshot.document().schema() >= UiHudPlacement.POSITION_SCHEMA) {
+                        var position = placement.position();
+                        out.writeBoolean(position != null);
+                        if (position != null) {
+                            out.writeByte(position.x());
+                            out.writeByte(position.y());
+                        }
+                    }
+                }
+            }
+            if (snapshot.document().schema() >= UiShortcut.SCHEMA) {
+                var shortcuts = snapshot.document().shortcuts();
+                out.writeByte(shortcuts.size());
+                for (var shortcut : shortcuts) {
+                    text(out, shortcut.button());
+                    out.writeByte(shortcut.key());
+                    out.writeByte(shortcut.modifier().ordinal());
+                    out.writeBoolean(shortcut.shift());
+                }
             }
             node(out, snapshot.document().root(), bytes);
             if (snapshot.backDepth() != 0) out.writeByte(snapshot.backDepth());
@@ -96,6 +127,17 @@ public final class UiWire {
             if (surface >= UiDocument.Surface.values().length)
                 throw new IllegalArgumentException("UI surface");
             UUID screenContext = bool(in) ? new UUID(in.readLong(), in.readLong()) : null;
+            UiHudPlacement placement = null;
+            if (schema >= UiHudPlacement.SCHEMA && bool(in)) {
+                int anchor = in.readUnsignedByte();
+                var anchors = UiHudPlacement.Anchor.values();
+                if (anchor >= anchors.length) throw new IllegalArgumentException("HUD anchor");
+                int priority = in.readByte(), width = in.readUnsignedShort(), height = in.readUnsignedShort(), margin = in.readUnsignedByte();
+                var position = schema >= UiHudPlacement.POSITION_SCHEMA && bool(in)
+                        ? new UiHudPlacement.Position(in.readUnsignedByte(), in.readUnsignedByte()) : null;
+                placement = new UiHudPlacement(anchors[anchor], priority, width, height, margin, position);
+            }
+            var shortcuts = schema >= UiShortcut.SCHEMA ? shortcuts(in) : List.<UiShortcut>of();
             var root = node(in, 1, new int[1]);
             int backDepth = 0;
             if (in.available() == 1) {
@@ -107,11 +149,27 @@ public final class UiWire {
                     session,
                     epoch,
                     revision,
-                    new UiDocument(template, schema, root, UiDocument.Surface.values()[surface]),
+                    new UiDocument(template, schema, root, UiDocument.Surface.values()[surface], placement, shortcuts),
                     screenContext, backDepth);
         } catch (IOException e) {
             throw new IllegalArgumentException("Truncated UI snapshot", e);
         }
+    }
+
+    private static List<UiShortcut> shortcuts(DataInputStream in) throws IOException {
+        int count = in.readUnsignedByte();
+        if (count > UiShortcut.MAX_PER_WINDOW) throw new IllegalArgumentException("UI shortcut count");
+        if (count == 0) return List.of();
+        var shortcuts = new ArrayList<UiShortcut>(count);
+        var modifiers = UiShortcut.Modifier.values();
+        for (int i = 0; i < count; i++) {
+            String button = text(in, 96);
+            char key = (char) in.readUnsignedByte();
+            int modifier = in.readUnsignedByte();
+            if (modifier >= modifiers.length) throw new IllegalArgumentException("UI shortcut modifier");
+            shortcuts.add(new UiShortcut(button, key, modifiers[modifier], bool(in)));
+        }
+        return shortcuts;
     }
 
     private static void node(
@@ -150,6 +208,27 @@ public final class UiWire {
         } else if (node.control() instanceof UiDocument.Selection selection) {
             out.writeByte(4);
             out.writeBoolean(selection.selected());
+        } else if (node.control() instanceof UiMap.Scene map) {
+            out.writeByte(44);
+            UiMapWire.write(out, map);
+        } else if (node.control() instanceof UiBlockScene scene) {
+            out.writeByte(50);
+            text(out, scene.id());
+            out.writeByte(scene.view().ordinal());
+            out.writeByte(scene.footprint().minX());
+            out.writeByte(scene.footprint().maxX());
+            out.writeByte(scene.footprint().minZ());
+            out.writeByte(scene.footprint().maxZ());
+            out.writeByte(scene.cells().size());
+            for (var cell : scene.cells()) {
+                out.writeByte(cell.x());
+                out.writeByte(cell.y());
+                out.writeByte(cell.z());
+                out.writeFloat(cell.scale());
+                text(out, cell.model());
+                text(out, cell.label());
+                out.writeBoolean(cell.article());
+            }
         } else if (node.control() instanceof UiDocument.Graph graph) {
             out.writeByte(5);
             out.writeBoolean(graph.movable());
@@ -167,10 +246,32 @@ public final class UiWire {
                 text(out, option.label());
                 out.writeBoolean(option.enabled());
             }
+        } else if (node.control() instanceof UiVoiceRoster roster) {
+            out.writeByte(49);
+            out.writeLong(roster.session().getMostSignificantBits());
+            out.writeLong(roster.session().getLeastSignificantBits());
+            out.writeLong(roster.elapsedSeconds());
+            out.writeByte(roster.microphone().ordinal());
+            out.writeByte(roster.listening().ordinal());
+            out.writeByte(roster.members().size());
+            for (var member : roster.members()) {
+                out.writeLong(member.id().getMostSignificantBits());
+                out.writeLong(member.id().getLeastSignificantBits());
+                text(out, member.name());
+                out.writeBoolean(member.transmitting());
+                out.writeBoolean(member.speaking());
+            }
+            presentation(out, roster.style());
+            out.writeBoolean(roster.style().appearance() != null);
+            if (roster.style().appearance() != null) appearance(out, roster.style().appearance());
         } else if (node.control() instanceof UiPresentation p) {
-            out.writeByte(p.extended() ? 39 : 7);
+            boolean scaled = p.scalePercent() != 100;
+            out.writeByte(scaled ? 47 : p.appearance() != null ? 45 : p.extended() ? 39 : 7);
             presentation(out, p);
-            if (p.extended()) windowEffects(out, p);
+            if (scaled || p.extended() || p.appearance() != null) windowEffects(out, p);
+            if (scaled) out.writeBoolean(p.appearance() != null);
+            if (p.appearance() != null) appearance(out, p.appearance());
+            if (scaled) out.writeByte(p.scalePercent());
         } else if (node.control() instanceof UiCanvas.Scene scene) {
             out.writeByte(8);
             scene(out, scene);
@@ -273,8 +374,15 @@ public final class UiWire {
             out.writeByte(36);
             media(out, view);
         } else if (node.control() instanceof MeasuredList list) {
-            out.writeByte(35);
-            measured(out, list);
+            boolean collections = UiDocument.measuredMediaCollection(node);
+            var layout = list.textLayout();
+            out.writeByte(layout != null ? 48 : collections ? 46 : 35);
+            measured(out, list, collections || layout != null);
+            if (layout != null) {
+                text(out, layout.highlight());
+                out.writeByte(layout.lineHeight());
+                text(out, layout.font());
+            }
         } else if (node.control() instanceof ChatSurface toolbar) {
             out.writeByte(toolbar.entryItems().isEmpty() ? 34 : 43);
             out.writeByte(toolbar.anchor().ordinal());
@@ -429,15 +537,22 @@ public final class UiWire {
                     case 32 -> UiHudWire.read(in);
                     case 33 -> draft(in);
                     case 34, 43 -> chatSurface(in, tag == 43);
-                    case 35 -> measured(in);
+                    case 35 -> measured(in, false);
                     case 36 -> media(in);
                     case 37 -> attachment(in);
                     case 38 -> itemGrid(in);
-                    case 39 -> windowEffects(in);
+                    case 39 -> windowEffects(in, false);
                     case 40, 41 -> new UiLiveVideo(new UUID(in.readLong(), in.readLong()),
                             bool(in) ? new UUID(in.readLong(), in.readLong()) : null, tag == 41);
                     case 42 -> new UiVoiceParticipant(new UUID(in.readLong(), in.readLong()),
                             new UUID(in.readLong(), in.readLong()));
+                    case 44 -> UiMapWire.read(in);
+                    case 45 -> windowEffects(in, true).withAppearance(appearance(in));
+                    case 46 -> measured(in, true);
+                    case 47 -> scaledWindow(in);
+                    case 48 -> measuredText(in);
+                    case 49 -> voiceRoster(in);
+                    case 50 -> blockScene(in);
                     default -> throw new IllegalArgumentException("Unknown UI control properties");
                 };
         int n = in.readUnsignedShort();
@@ -483,6 +598,21 @@ public final class UiWire {
 
     private static UiMesh.Vertex vertex(DataInputStream in) throws IOException {
         return new UiMesh.Vertex(in.readFloat(), in.readFloat(), in.readFloat());
+    }
+
+    private static UiBlockScene blockScene(DataInputStream in) throws IOException {
+        String id = text(in, 64);
+        int view = in.readUnsignedByte();
+        var footprint = new UiBlockScene.Footprint(in.readByte(),in.readByte(),in.readByte(),in.readByte());
+        int size = in.readUnsignedByte();
+        if (view >= UiBlockScene.View.values().length || size > UiBlockScene.MAX_CELLS)
+            throw new IllegalArgumentException("Block scene budget");
+        var cells = new ArrayList<UiBlockScene.Cell>(size);
+        for (int i = 0; i < size; i++) {
+            cells.add(new UiBlockScene.Cell(in.readByte(), in.readByte(), in.readByte(), in.readFloat(),
+                    text(in, 128), text(in, 96), bool(in)));
+        }
+        return new UiBlockScene(id, UiBlockScene.View.values()[view], footprint, cells);
     }
 
     private static void mesh(DataOutputStream out, UiMesh.Scene s) throws IOException {
@@ -601,12 +731,46 @@ public final class UiWire {
         if (transition != null) out.writeShort(transition.millis());
     }
 
-    private static UiPresentation windowEffects(DataInputStream in) throws IOException {
+    private static UiPresentation windowEffects(DataInputStream in, boolean appearance) throws IOException {
         var base = presentation(in);
         GlassMaterial glass = bool(in) ? new GlassMaterial(in.readInt(), in.readInt(), in.readUnsignedByte(), bool(in), bool(in), in.readUnsignedByte()) : null;
         UiTransition transition = bool(in) ? new UiTransition(UiTransition.Effect.FADE, in.readUnsignedShort()) : null;
-        if (glass == null && transition == null) throw new IllegalArgumentException("Empty window effects");
+        if (glass == null && transition == null && !appearance) throw new IllegalArgumentException("Empty window effects");
         return new UiPresentation(base.theme(), base.reducedMotion(), base.sounds(), base.volume(), base.transitionMillis(), glass, transition);
+    }
+
+    private static void appearance(DataOutputStream out, UiPresentation.Appearance appearance) throws IOException {
+        for (String id : appearance.fonts()) text(out, id);
+        out.writeByte(appearance.panelRadius());
+        out.writeByte(appearance.controlRadius());
+        out.writeByte(appearance.bubbleRadius());
+        out.writeInt(appearance.hoverColor());
+    }
+
+    private static UiVoiceRoster voiceRoster(DataInputStream in) throws IOException {
+        var session = new UUID(in.readLong(), in.readLong());
+        long elapsed = in.readLong();
+        var states = UiVoiceRoster.State.values();
+        int microphone = in.readUnsignedByte(), listening = in.readUnsignedByte(), count = in.readUnsignedByte();
+        if (microphone >= states.length || listening >= states.length || count > 64)
+            throw new IllegalArgumentException("Voice HUD state");
+        var members = new ArrayList<UiVoiceRoster.Member>(count);
+        for (int i = 0; i < count; i++) members.add(new UiVoiceRoster.Member(new UUID(in.readLong(), in.readLong()),
+                text(in, 32), bool(in), bool(in)));
+        var style = presentation(in);
+        if (bool(in)) style = style.withAppearance(appearance(in));
+        return new UiVoiceRoster(session, elapsed, states[microphone], states[listening], members, style);
+    }
+
+    private static UiPresentation scaledWindow(DataInputStream in) throws IOException {
+        var window = windowEffects(in, true);
+        if (bool(in)) window = window.withAppearance(appearance(in));
+        return window.withScale(in.readUnsignedByte());
+    }
+
+    private static UiPresentation.Appearance appearance(DataInputStream in) throws IOException {
+        return new UiPresentation.Appearance(text(in, 128), text(in, 128), text(in, 128), text(in, 128),
+                in.readUnsignedByte(), in.readUnsignedByte(), in.readUnsignedByte(), in.readInt());
     }
 
     private static void presentation(DataOutputStream out, UiPresentation p) throws IOException {
@@ -781,13 +945,13 @@ public final class UiWire {
         return new UiDocument.Graph(links, movable);
     }
 
-    private static boolean bool(DataInputStream in) throws IOException {
+    static boolean bool(DataInputStream in) throws IOException {
         int n = in.readUnsignedByte();
         if (n > 1) throw new IllegalArgumentException("Invalid UI boolean");
         return n == 1;
     }
 
-    private static void text(DataOutputStream out, String text) throws IOException {
+    static void text(DataOutputStream out, String text) throws IOException {
         if(out instanceof SizeOutput size){int length=utf8Size(text);out.writeShort(length);size.bytes.add(length);return;}
         byte[] b = text.getBytes(StandardCharsets.UTF_8);
         out.writeShort(b.length);
@@ -861,7 +1025,7 @@ public final class UiWire {
         text(out, ref.bearer());
     }
 
-    private static void measured(DataOutputStream out, MeasuredList list) throws IOException {
+    private static void measured(DataOutputStream out, MeasuredList list, boolean collections) throws IOException {
         out.writeLong(list.generation());
         text(out, list.before());
         text(out, list.after());
@@ -883,10 +1047,20 @@ public final class UiWire {
             }
             out.writeBoolean(row.media() != null);
             if (row.media() != null) media(out, row.media());
+            if (collections) {
+                out.writeByte(row.extraMedia().size());
+                for (var view : row.extraMedia()) media(out, view);
+            }
         }
     }
 
-    private static MeasuredList measured(DataInputStream in) throws IOException {
+    private static MeasuredList measuredText(DataInputStream in) throws IOException {
+        var list = measured(in, true);
+        return new MeasuredList(list.generation(), list.before(), list.after(), list.pageLimit(), list.estimatedHeight(),
+                list.initiallyFollowTail(), list.rows(), new MeasuredList.TextLayout(text(in, 100), in.readUnsignedByte(), text(in, 128)));
+    }
+
+    private static MeasuredList measured(DataInputStream in, boolean collections) throws IOException {
         long generation = in.readLong();
         String before = text(in, 96), after = text(in, 96);
         int limit = in.readUnsignedByte(), estimate = in.readUnsignedByte();
@@ -906,7 +1080,12 @@ public final class UiWire {
                 boolean enabled = bool(in);
                 items.add(new ActionMenu.Item(item, name, enabled, bool(in) ? new ActionId(text(in, 128)) : null));
             }
-            rows.add(new MeasuredList.Row(key, version, label, new ActionMenu(items), bool(in) ? media(in) : null));
+            MediaView primary = bool(in) ? media(in) : null;
+            int extras = collections ? in.readUnsignedByte() : 0;
+            if (extras >= MeasuredList.MAX_ROW_MEDIA) throw new IllegalArgumentException("Measured row media limit");
+            var views = new ArrayList<MediaView>(extras);
+            for (int j = 0; j < extras; j++) views.add(media(in));
+            rows.add(new MeasuredList.Row(key, version, label, new ActionMenu(items), primary, views));
         }
         return new MeasuredList(generation, before, after, limit, estimate, tail, rows);
     }
@@ -924,7 +1103,7 @@ public final class UiWire {
         return new UiDraft(scope, bytes, codePoints, enter, reply, attachments);
     }
 
-    private static String text(DataInputStream in, int limit) throws IOException {
+    static String text(DataInputStream in, int limit) throws IOException {
         int n = in.readUnsignedShort();
         if (n > limit * 4) throw new IllegalArgumentException("UI text limit");
         byte[] b = in.readNBytes(n);

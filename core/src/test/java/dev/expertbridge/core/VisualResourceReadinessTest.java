@@ -26,6 +26,25 @@ class VisualResourceReadinessTest {
             return java.util.stream.Stream.of(((Wire.VisualData) packet).payload());
         }).map(VisualWire::decode).toList();
     }
+    @Test void lateMeshInvalidatesOnlyDefinitionsThatReferenceItsItem() {
+        var pending = asset();
+        var ordinary = new Asset(new ActionId("consumer:ordinary"), List.of(
+                new Part("surface", "", Bone.INHERIT, Kind.MODEL, Transform.IDENTITY,
+                        List.of(new Model("minecraft:stone", 1, Vec.ZERO)), 1, View.ALWAYS, 0, 0)));
+        service.register(pending);
+        service.register(ordinary);
+        var missingMeshHash = service.definitionDigest(pending.id()).orElseThrow();
+        var ordinaryHash = service.definitionDigest(ordinary.id()).orElseThrow();
+
+        var mesh = VisualMeshStreamTest.mesh();
+        service.registerMesh(mesh);
+        assertNotEquals(missingMeshHash, service.definitionDigest(pending.id()).orElseThrow());
+        assertSame(ordinaryHash, service.definitionDigest(ordinary.id()).orElseThrow());
+
+        service.unregisterMesh(mesh.id());
+        assertTrue(service.definition(pending.id()).isEmpty());
+        assertSame(ordinaryHash, service.definitionDigest(ordinary.id()).orElseThrow());
+    }
     private VisualWire.Prepare drain(VisualReplica replica) {
         VisualWire.Prepare result = null;
         for (int pass = 0; pass < 5; pass++) {

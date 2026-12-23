@@ -31,7 +31,9 @@ import java.util.function.Predicate;
 
 /** Client transport endpoint and lifecycle shared by the loader adapters. */
 public final class ClientBridge {
+    private static final long VISUAL_INVENTORY_WAIT_MILLIS = 2000;
     private static boolean catalogNegotiated;
+    private static boolean visualReadinessBatches;
     public static final Map<ActionId, ActionDefinition> actions = new TreeMap<>();
     public static String network = "";
     public static String server = "";
@@ -54,6 +56,7 @@ public final class ClientBridge {
     private static long lastHello;
     private static boolean allowed;
     private static boolean visualAnnounced;
+    private static long visualInventoryDeadline;
     private static VisualSessionCrypto visualCrypto, pendingVisualCrypto;
     private static String error = "";
 
@@ -98,6 +101,7 @@ public final class ClientBridge {
     public static void shutdown() {
         ClientCameras.reset();
         ClientSceneMedia.reset();
+        ClientCinematics.reset();
         ClientNoticeDisplay.reset();
         ClientActorControl.reset();
         ClientActorCollisions.reset();ClientSceneButtons.reset();ClientActionPicks.reset();
@@ -164,10 +168,15 @@ public final class ClientBridge {
                 if (active() && expectation.epoch() == epoch && visualCrypto != null && catalogNegotiated)
                     ClientResourcePacks.expectVanilla(expectation.id());
             }
+            case Wire.NativePackBatch batch -> {
+                if (active() && batch.epoch() == epoch && visualCrypto != null && catalogNegotiated)
+                    ClientResourcePacks.sealVanillaBatch(batch.packs());
+            }
             case Wire.ResourceCatalog catalog -> {
                 if (active() && catalog.epoch() == epoch && visualCrypto != null) {
                     switch (catalog.status()) {
                         case Wire.ResourceCatalog.CAPABILITY -> catalogNegotiated = true;
+                        case Wire.ResourceCatalog.VISUAL_READY_BATCHES -> visualReadinessBatches = true;
                         case Wire.ResourceCatalog.INITIAL_OPEN -> ClientResourcePacks.openInitialEnrollment();
                         case Wire.ResourceCatalog.INITIAL_SEALED -> ClientResourcePacks.sealInitialEnrollment();
                         case Wire.ResourceCatalog.PREPARE -> {
@@ -192,6 +201,7 @@ public final class ClientBridge {
             case Wire.ActorControlData actor -> ClientActorControl.receive(actor.payload());
             case Wire.ClientNoticeData notice -> ClientNoticeDisplay.receive(notice.payload());
             case Wire.SceneMediaData media -> ClientSceneMedia.receive(media.payload());
+            case Wire.CinematicData cinematic -> ClientCinematics.receive(cinematic.payload());
             case Wire.CameraData camera -> ClientCameras.receive(camera.payload());
             case Wire.Probe ignored -> probe();
             case Wire.Welcome welcome -> welcome(welcome);
@@ -228,7 +238,7 @@ public final class ClientBridge {
 
     private static void probe() {
         REMOTE_UI.reset();
-        resetVisuals(0);
+        resetVisuals(0, retainStandaloneBlockModels());
         resetInput();
         actions.clear();
         state = ClientState.NEGOTIATING;
@@ -242,18 +252,23 @@ public final class ClientBridge {
         resetInput();
         PROFILES.clearOverrides();
         RESOURCE_READINESS.clear();
+        visualReadinessBatches = false;
         epoch = packet.epoch();
         ClientVisuals.reset(epoch);
         ClientAnimations.reset(epoch);
-        ClientWorldVisuals.reset(epoch);
+        if (retainStandaloneBlockModels() && network.equals(packet.network()) && server.equals(packet.server()))
+            ClientWorldVisuals.recover(epoch);
+        else ClientWorldVisuals.reset(epoch);
         ClientCameras.reset();
         ClientSceneMedia.reset();
+        ClientCinematics.reset();
         ClientNoticeDisplay.reset();
         ClientActorControl.reset();
         ClientActorCollisions.reset();ClientSceneButtons.reset();ClientActionPicks.reset();
         ClientAvatars.reset();
         ClientAvatarFreeTouchInput.reset();
         visualAnnounced = false;
+        visualInventoryDeadline = 0;
         visualCrypto = null;
         pendingVisualCrypto = null;
         network = packet.network();
@@ -293,7 +308,10 @@ public final class ClientBridge {
 
     private static void beginVisualCrypto() {
         if (!active() || pendingVisualCrypto != null) return;
+        visualReadinessBatches = false;
+        RESOURCE_READINESS.clear();
         ClientMultimedia.reset();
+        visualInventoryDeadline = 0;
         pendingVisualCrypto = new VisualSessionCrypto();
         send(new Wire.VisualCryptoOffer(epoch, pendingVisualCrypto.publicKey()));
     }
@@ -335,38 +353,49 @@ public final class ClientBridge {
             pendingVisualCrypto.establish(accept.publicKey(), epoch);
             visualCrypto = pendingVisualCrypto;
             pendingVisualCrypto = null;
+            send(new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.VISUAL_READY_BATCHES));
+            if (ClientResourcePacks.supportsNativePackBatches())
+                send(new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.NATIVE_PACK_BATCHES));
             var crypto = visualCrypto;
             long acceptedEpoch = epoch;
-            String cacheScope = cacheScope();
-            ClientVisuals.cacheInventory(cacheScope, hashes -> {
-                if (!active() || epoch != acceptedEpoch || visualCrypto != crypto) return;
-                if (sendInventory(hashes)) {
-                    for (int version = Visuals.VERSION; version >= 13; version--)
-                        send(new Wire.VisualFeatures(epoch, version));
-                    REMOTE_UI.announceIfNeeded();
-                    for (int schema = Animations.SCHEMA; schema >= Animations.MIN_SCHEMA; schema--)
-                        send(new Wire.AnimationFeatures(epoch, schema));
-                    send(new Wire.AvatarData(dev.expertbridge.core.AvatarWire.encode(new dev.expertbridge.core.AvatarWire.Features(epoch,ClientAvatars.SUPPORT))));
-                    send(new Wire.ActionPickData(dev.expertbridge.core.ActionPickWire.encode(new dev.expertbridge.core.ActionPickWire.Features(epoch,dev.expertbridge.api.ActionPicks.VERSION))));
-                    send(new Wire.SceneButtonData(dev.expertbridge.core.SceneButtonWire.encode(new dev.expertbridge.core.SceneButtonWire.Control(new dev.expertbridge.core.ActorCollisionWire.Features(epoch,dev.expertbridge.api.SceneButtons.VERSION),0))));
-                    send(new Wire.ActorCollisionData(dev.expertbridge.core.ActorCollisionWire.encode(new dev.expertbridge.core.ActorCollisionWire.Features(epoch,dev.expertbridge.api.ActorCollisions.VERSION))));
-                    send(new Wire.ActorControlData(dev.expertbridge.core.ActorControlWire.encode(new dev.expertbridge.core.ActorControlWire.Features(epoch,dev.expertbridge.api.ActorControl.VERSION))));
-                    send(new Wire.AvatarConstraintData(dev.expertbridge.core.AvatarConstraintWire.encode(new dev.expertbridge.core.AvatarConstraintWire.Features(epoch,dev.expertbridge.api.AvatarConstraints.VERSION))));
-                    send(new Wire.AvatarContactData(dev.expertbridge.core.AvatarContactWire.encode(new dev.expertbridge.core.AvatarContactWire.Features(epoch,ClientAvatarContactInput.supported()?dev.expertbridge.api.AvatarContacts.VERSION:0))));
-                    send(new Wire.FreeTouchData(dev.expertbridge.core.FreeTouchWire.encode(new dev.expertbridge.core.FreeTouchWire.Features(epoch,ClientAvatarFreeTouchInput.supported()?dev.expertbridge.api.AvatarFreeTouches.ADVERTISED_VERSION:0))));
-                    ClientNoticeDisplay.announce();
-                    send(new Wire.SceneMediaData(dev.expertbridge.core.SceneMediaWire.encode(new dev.expertbridge.core.SceneMediaWire.Features(epoch,dev.expertbridge.api.SceneMedia.VERSION))));
-                    send(new Wire.CameraData(dev.expertbridge.core.CameraWire.encode(new dev.expertbridge.core.CameraWire.Features(epoch, dev.expertbridge.api.Cameras.ADVERTISED_VERSION))));
-                    send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT));
-                    // World ticks can announce earlier, while the server is still waiting for protected visuals.
-                    // Repeat the additive capability only after the same crypto grant as the ordinary world channel.
-                    if (Minecraft.getInstance().level != null) {
-                        send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, dev.expertbridge.api.PlayerImprint.FEATURE));
-                        send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT));
-                    }
-                }
+            visualInventoryDeadline = now() + VISUAL_INVENTORY_WAIT_MILLIS;
+            ClientVisuals.cacheInventory(cacheScope(), hashes -> {
+                if (active() && epoch == acceptedEpoch && visualCrypto == crypto) advertiseVisualInventory(hashes);
             });
         } catch (java.security.GeneralSecurityException invalid) { pendingVisualCrypto = null; }
+    }
+
+    private static void advertiseVisualInventory(List<String> hashes) {
+        boolean initial = visualInventoryDeadline != 0;
+        if (!initial && hashes.isEmpty()) return;
+        if (!sendInventory(hashes) || !initial) return;
+        visualInventoryDeadline = 0;
+        for (int version = Visuals.VERSION; version >= 13; version--)
+            send(new Wire.VisualFeatures(epoch, version));
+        REMOTE_UI.announceIfNeeded();
+        for (int schema = Animations.SCHEMA; schema >= Animations.MIN_SCHEMA; schema--)
+            send(new Wire.AnimationFeatures(epoch, schema));
+        send(new Wire.AvatarData(dev.expertbridge.core.AvatarWire.encode(new dev.expertbridge.core.AvatarWire.Features(epoch,ClientAvatars.SUPPORT))));
+        send(new Wire.ActionPickData(dev.expertbridge.core.ActionPickWire.encode(new dev.expertbridge.core.ActionPickWire.Features(epoch,dev.expertbridge.api.ActionPicks.VERSION))));
+        send(new Wire.SceneButtonData(dev.expertbridge.core.SceneButtonWire.encode(new dev.expertbridge.core.SceneButtonWire.Control(new dev.expertbridge.core.ActorCollisionWire.Features(epoch,dev.expertbridge.api.SceneButtons.VERSION),0))));
+        send(new Wire.ActorCollisionData(dev.expertbridge.core.ActorCollisionWire.encode(new dev.expertbridge.core.ActorCollisionWire.Features(epoch,dev.expertbridge.api.ActorCollisions.VERSION))));
+        send(new Wire.ActorControlData(dev.expertbridge.core.ActorControlWire.encode(new dev.expertbridge.core.ActorControlWire.Features(epoch,dev.expertbridge.api.ActorControl.VERSION))));
+        send(new Wire.AvatarConstraintData(dev.expertbridge.core.AvatarConstraintWire.encode(new dev.expertbridge.core.AvatarConstraintWire.Features(epoch,dev.expertbridge.api.AvatarConstraints.VERSION))));
+        send(new Wire.AvatarContactData(dev.expertbridge.core.AvatarContactWire.encode(new dev.expertbridge.core.AvatarContactWire.Features(epoch,ClientAvatarContactInput.supported()?dev.expertbridge.api.AvatarContacts.VERSION:0))));
+        send(new Wire.FreeTouchData(dev.expertbridge.core.FreeTouchWire.encode(new dev.expertbridge.core.FreeTouchWire.Features(epoch,ClientAvatarFreeTouchInput.supported()?dev.expertbridge.api.AvatarFreeTouches.ADVERTISED_VERSION:0))));
+        ClientNoticeDisplay.announce();
+        send(new Wire.SceneMediaData(dev.expertbridge.core.SceneMediaWire.encode(new dev.expertbridge.core.SceneMediaWire.Features(epoch,dev.expertbridge.api.SceneMedia.VERSION))));
+        ClientCinematics.announce();
+        send(new Wire.CameraData(dev.expertbridge.core.CameraWire.encode(new dev.expertbridge.core.CameraWire.Features(epoch, dev.expertbridge.api.Cameras.ADVERTISED_VERSION))));
+        send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldVisuals.NATIVE_FORMAT));
+        if (Minecraft.getInstance().level != null) {
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, dev.expertbridge.api.PlayerImprint.FEATURE));
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_RETIREMENT));
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.BLOCK_MODELS));
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.BLOCK_ANIMATIONS));
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.BLOCK_DETAILS));
+            send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.BLOCK_FRAME_PALETTE));
+        }
     }
 
     private static boolean sendInventory(java.util.Collection<String> hashes) {
@@ -422,12 +451,15 @@ public final class ClientBridge {
         });
     }
 
-    private static void resyncVisuals() {
-        if (!ClientVisuals.resyncDue()) return;
-        var bundles = ClientVisuals.meshResyncInventory(cacheScope());
+    static boolean resyncVisuals(boolean reloadMeshes) {
+        if (!ClientVisuals.resyncDue()) return false;
+        var inventory = MeshCacheClient.meshResyncInventory(cacheScope(), reloadMeshes);
         if (Boolean.getBoolean("expertbridge.lab"))
-            LogUtils.getLogger().info("BRIDGE_VISUAL_RESYNC retainedBundleReferences={}", bundles.size());
-        if (sendInventory(bundles)) send(new Wire.VisualResync(epoch));
+            LogUtils.getLogger().info("BRIDGE_VISUAL_RESYNC reloadMeshes={} cachedReferences={}",
+                    reloadMeshes, inventory.size());
+        if (!sendInventory(inventory)) return false;
+        send(new Wire.VisualResync(epoch));
+        return true;
     }
 
     private static void receiveProtectedVisual(Wire.Packet packet) {
@@ -436,7 +468,7 @@ public final class ClientBridge {
         } else if (packet instanceof Wire.AnimationData animation) {
             ClientAnimations.receive(animation);
         } else if (packet instanceof Wire.VisualData visuals) {
-            if (!ClientVisuals.receive(visuals.payload())) resyncVisuals();
+            if (!ClientVisuals.receive(visuals.payload())) resyncVisuals(true);
         } else if (packet instanceof Wire.WorldData world) {
             ClientWorldVisuals.receive(world.payload());
         } else if (packet instanceof Wire.PhysicsData physics) {
@@ -444,7 +476,7 @@ public final class ClientBridge {
             catch (IllegalArgumentException invalid) { }
         } else if (packet instanceof Wire.VisualBatch batch) {
             for (byte[] frame : batch.frames()) {
-                if (!ClientVisuals.receive(frame)) { resyncVisuals(); break; }
+                if (!ClientVisuals.receive(frame)) { resyncVisuals(true); break; }
             }
         }
     }
@@ -453,21 +485,30 @@ public final class ClientBridge {
         if (choice != 0 && active()) return;
         if (choice == 0) {
             REMOTE_UI.reset();
+            RESOURCE_READINESS.clear();
+            visualReadinessBatches = false;
             ClientVisuals.reset(epoch);
             ClientAnimations.reset(epoch);
             ClientWorldVisuals.reset(epoch);
         ClientCameras.reset();
         ClientSceneMedia.reset();
+        ClientCinematics.reset();
         ClientNoticeDisplay.reset();
         ClientActorControl.reset();
         ClientActorCollisions.reset();ClientSceneButtons.reset();ClientActionPicks.reset();
         ClientAvatars.reset();
         ClientAvatarFreeTouchInput.reset();
             visualAnnounced = false;
+            visualInventoryDeadline = 0;
             visualCrypto = null;
             pendingVisualCrypto = null;
         }
         if (!PROFILES.ready() || state == ClientState.UNKNOWN) return;
+        submitConsent(choice);
+        Minecraft.getInstance().setScreen(null);
+    }
+
+    private static void submitConsent(int choice) {
         resetInput();
         allowed = choice != 0;
         if (allowed) sessionTrust.add(trustKey());
@@ -475,7 +516,6 @@ public final class ClientBridge {
         send(new Wire.Consent(epoch, allowed));
         state = allowed ? ClientState.CONSENT_PENDING : ClientState.DENIED;
         if (choice != 1) PROFILES.saveTrust(choice == 2);
-        Minecraft.getInstance().setScreen(null);
     }
 
     public static void revoke() {
@@ -506,16 +546,19 @@ public final class ClientBridge {
         ClientMultimedia.tick(minecraft);
         ClientCameras.tick();
         ClientSceneMedia.tick();
+        ClientCinematics.tick(minecraft);
         ClientActorControl.tick();
         ClientActorCollisions.tick();ClientSceneButtons.tick();
         ClientAvatars.tick();
         ClientAvatarFreeTouchInput.tick();
         REMOTE_UI.tick(now);
         retryHello(now);
+        // A cold or busy cache can publish its verified hashes after the channel is available.
+        if (visualInventoryDeadline != 0 && now >= visualInventoryDeadline && active()) advertiseVisualInventory(List.of());
         showConsent(minecraft);
         INPUT.tick(minecraft, now);
         if (sender != null && active()) {
-            var ready = RESOURCE_READINESS.poll(now);
+            var ready = RESOURCE_READINESS.poll(now, visualReadinessBatches);
             if (ready != null) sender.accept(Wire.encode(ready));
         }
     }
@@ -536,10 +579,9 @@ public final class ClientBridge {
                 && !allowed
                 && PROFILES.ready()
                 && !origin.isEmpty()
-                && revision >= 0
-                && minecraft.screen == null) {
-            if (PROFILES.trusted() || sessionTrust.contains(trustKey())) consent(1);
-            else minecraft.setScreen(new BridgeScreen(true));
+                && revision >= 0) {
+            if (PROFILES.trusted() || sessionTrust.contains(trustKey())) submitConsent(1);
+            else if (minecraft.screen == null) minecraft.setScreen(new BridgeScreen(true));
         }
     }
 
@@ -555,18 +597,32 @@ public final class ClientBridge {
     }
 
     private static void resetVisuals(long epoch) {
+        resetVisuals(epoch, false);
+    }
+
+    private static boolean retainStandaloneBlockModels() {
+        var listener = Minecraft.getInstance().getConnection();
+        return network.equals("standalone") && sessionTrust.contains(trustKey())
+                && listener != null && physicalConnection == listener.getConnection();
+    }
+
+    private static void resetVisuals(long epoch, boolean keepBlockModels) {
         ClientMultimedia.reset();
         RESOURCE_READINESS.clear();
         catalogNegotiated = false;
+        visualReadinessBatches = false;
         visualAnnounced = false;
+        visualInventoryDeadline = 0;
         visualCrypto = null;
         pendingVisualCrypto = null;
         ClientVisuals.reset(epoch);
         ClientAnimations.reset(epoch);
-        ClientWorldVisuals.reset(epoch);
+        if (keepBlockModels) ClientWorldVisuals.recover(epoch);
+        else ClientWorldVisuals.reset(epoch);
         ClientPhysics.reset();
         ClientCameras.reset();
         ClientSceneMedia.reset();
+        ClientCinematics.reset();
         ClientNoticeDisplay.reset();
         ClientActorControl.reset();
         ClientActorCollisions.reset();ClientSceneButtons.reset();ClientActionPicks.reset();
@@ -594,6 +650,10 @@ public final class ClientBridge {
 
     static boolean active() {
         return allowed && state == ClientState.ACTIVE;
+    }
+
+    static boolean visualFeaturesAdvertised() {
+        return visualCrypto != null && pendingVisualCrypto == null && visualInventoryDeadline == 0;
     }
 
     static String cacheScope() {

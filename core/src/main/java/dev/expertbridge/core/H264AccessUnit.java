@@ -5,8 +5,8 @@ import java.util.Arrays;
 
 /** Bounded, progressive 4:2:0 H.264 frames. Each packet carries its own SPS and PPS. */
 public final class H264AccessUnit {
-    public static final int MAX_WIDTH = 1280;
-    public static final int MAX_HEIGHT = 720;
+    public static final int MAX_WIDTH = 2560;
+    public static final int MAX_HEIGHT = 1440;
     private static final int PREFIX = 4;
     private static final int MAX_PARAMETER_SET = 256;
 
@@ -90,7 +90,7 @@ public final class H264AccessUnit {
             var bits = new Bits(rbsp, count * 8);
             if (bits.read(8) != 66) return null;
             bits.read(8); // constraint flags
-            if (bits.read(8) > 42 || bits.ue() > 31 || bits.ue() > 12) return null;
+            if (bits.read(8) > 51 || bits.ue() > 31 || bits.ue() > 12) return null;
             int order = bits.ue();
             if (order == 0 && bits.ue() > 12 || order == 1 || order > 2) return null;
             if (bits.ue() > 4) return null;

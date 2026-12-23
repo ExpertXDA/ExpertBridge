@@ -29,7 +29,12 @@ class ResourceBundleTest {
         var chunks=new ArrayList<VisualWire.ResourceChunk>();
         for(int i=0;i<6;i++) { now.addAndGet(1000); server.tick(); drain(sent).stream().filter(VisualWire.ResourceChunk.class::isInstance).map(VisualWire.ResourceChunk.class::cast).forEach(chunks::add); }
         assertEquals(4,chunks.size()); for(int i=0;i<chunks.size();i++) assertEquals(i,chunks.get(i).index());
-        var out=new java.io.ByteArrayOutputStream(); for(var chunk:chunks) out.writeBytes(chunk.bytes()); assertArrayEquals(payload,out.toByteArray());
+        byte[] assembled = new byte[payload.length];
+        for (var chunk : chunks) {
+            chunk.copyToArchive(assembled);
+            assertTrue(chunk.matchesArchive(assembled));
+        }
+        assertArrayEquals(payload, assembled);
     }
     @Test void inventoryIsBoundedAndWireRejectsTrailingData() {
         var hashes=List.of("a".repeat(64),"b".repeat(64)); assertEquals(hashes,MeshCacheWire.decode(MeshCacheWire.encode(hashes)));

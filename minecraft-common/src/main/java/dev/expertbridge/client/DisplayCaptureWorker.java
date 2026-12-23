@@ -11,12 +11,13 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.Socket;
 
 /** Desktop capture entry point for a separate, non-headless JVM. It does not load Minecraft. */
 public final class DisplayCaptureWorker {
     static final int MAX_DISPLAYS = 32;
-    static final int MAX_WIDTH = 1280;
-    static final int MAX_HEIGHT = 720;
+    static final int MAX_WIDTH = 2560;
+    static final int MAX_HEIGHT = 1440;
 
     private DisplayCaptureWorker() { }
 
@@ -49,13 +50,20 @@ public final class DisplayCaptureWorker {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Expected list or capture");
+        if (args.length == 0) throw new IllegalArgumentException("Expected list or capture");
         var environment = GraphicsEnvironment.getLocalGraphicsEnvironment();
         try (var input = new DataInputStream(new BufferedInputStream(System.in));
              var output = new DataOutputStream(new BufferedOutputStream(System.out))) {
             switch (args[0]) {
                 case "list" -> list(environment, output);
-                case "capture" -> capture(environment, input, output);
+                case "capture" -> {
+                    if (args.length != 2) throw new IllegalArgumentException("Expected capture port");
+                    try (var socket = new Socket("127.0.0.1", Integer.parseInt(args[1]))) {
+                        socket.setSendBufferSize(1 << 20);
+                        socket.setTcpNoDelay(true);
+                        capture(environment, input, new DataOutputStream(socket.getOutputStream()));
+                    }
+                }
                 default -> throw new IllegalArgumentException("Expected list or capture");
             }
         }
@@ -82,7 +90,10 @@ public final class DisplayCaptureWorker {
             if (width < 1 || width > MAX_WIDTH || height < 1 || height > MAX_HEIGHT)
                 throw new IOException("Invalid frame dimensions");
             if (find(environment, monitor) != device) throw new IOException("The selected display changed");
-            var image = robot.createScreenCapture(monitor.bounds());
+            var bounds = monitor.bounds();
+            var image = width > bounds.width || height > bounds.height
+                    ? robot.createMultiResolutionScreenCapture(bounds).getResolutionVariant(width, height)
+                    : robot.createScreenCapture(bounds);
             if (scaled == null || scaled.getWidth() != width || scaled.getHeight() != height)
                 scaled = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
             var graphics = scaled.createGraphics();

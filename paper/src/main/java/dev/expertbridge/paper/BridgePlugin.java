@@ -1,9 +1,19 @@
 package dev.expertbridge.paper;
 
+import com.destroystokyo.paper.event.server.ServerTickEndEvent;
+import dev.expertbridge.api.Blueprints;
+import dev.expertbridge.api.ContentRegistry;
+import dev.expertbridge.api.CustomBlocks;
+import dev.expertbridge.api.CustomItems;
+import dev.expertbridge.api.CustomMobs;
 import dev.expertbridge.api.ExpertBridgeApi;
+import dev.expertbridge.api.NetworkVisuals;
 import dev.expertbridge.api.Subscription;
 import dev.expertbridge.core.InternalWire;
 import dev.expertbridge.core.OwnerOnlyFile;
+import dev.expertbridge.core.ServerBlueprints;
+import dev.expertbridge.core.ServerContentRegistry;
+import dev.expertbridge.core.ServerNetworkVisuals;
 import dev.expertbridge.core.Wire;
 
 import org.bukkit.Bukkit;
@@ -37,18 +47,31 @@ public final class BridgePlugin extends JavaPlugin
 
     private PaperBridgeRuntime runtime;
     private PaperClientMessages messages;
+    private PaperClientRequirement clientRequirement;
     private PaperBridgeCommands commands;
     private PaperBridgeUpdates updates;
     private Subscription startupPack;
+    private ServerBlueprints blueprints;
+    private ServerNetworkVisuals networkVisuals;
+    private PaperCustomBlocks customBlocks;
+    private PaperCustomItems customItems;
+    private PaperCustomMobs customMobs;
 
     @Override
     public void onEnable() {
         prepareConfig();
-        runtime = new PaperBridgeRuntime(this, (player, state) -> messages.download(player, state));
+        runtime = new PaperBridgeRuntime(this, (player, state) -> {
+            if (!clientAdmissionPending(player)) messages.download(player, state);
+        });
         var api = runtime.api();
         messages = new PaperClientMessages(this, api.clients());
         api.clients().onSession(messages::sessionChanged);
         updates = new PaperBridgeUpdates(this, messages);
+        if (getConfig().getBoolean("client.required")) {
+            clientRequirement = new PaperClientRequirement(this, api.clients(), updates::join);
+            getServer().getPluginManager().registerEvents(clientRequirement, this);
+            getServer().getScheduler().runTaskTimer(this, clientRequirement::tick, 5, 5);
+        }
         commands = new PaperBridgeCommands(this, api.clients(), messages, runtime.animations(), api.visuals(), updates);
 
         var messenger = getServer().getMessenger();
@@ -58,15 +81,56 @@ public final class BridgePlugin extends JavaPlugin
         messenger.registerOutgoingPluginChannel(this, Wire.CHANNEL);
 
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(runtime.itemStores(), this);
         getServer()
                 .getServicesManager()
                 .register(ExpertBridgeApi.class, api, this, ServicePriority.Normal);
+        java.util.function.Predicate<String> ownerEnabled =
+                name -> java.util.Arrays.stream(getServer().getPluginManager().getPlugins())
+                        .anyMatch(consumer -> consumer.isEnabled() && consumer.getName().equalsIgnoreCase(name));
+        java.util.function.Function<java.util.UUID, String> dimension = viewer -> {
+            var player = Bukkit.getPlayer(viewer);
+            return player == null ? null : player.getWorld().getKey().toString();
+        };
+        var content = new ServerContentRegistry();
+        getServer().getServicesManager().register(ContentRegistry.class, content, this, ServicePriority.Normal);
+        blueprints = new ServerBlueprints(api.worldVisuals(), ownerEnabled, dimension, content);
+        getServer().getServicesManager().register(Blueprints.class, blueprints, this, ServicePriority.Normal);
+        getServer().getScheduler().runTaskTimer(this, blueprints::refresh, 20, 20);
+        getServer().getScheduler().runTaskTimer(this, blueprints::advanceFormations, 1, 1);
+        networkVisuals = new ServerNetworkVisuals(api.worldVisuals(), ownerEnabled, dimension, content);
+        getServer().getServicesManager().register(NetworkVisuals.class, networkVisuals, this, ServicePriority.Normal);
+        getServer().getScheduler().runTaskTimer(this, networkVisuals::refresh, 20, 20);
+        customItems = new PaperCustomItems(this, content, ownerEnabled, api.visuals());
+        getServer().getPluginManager().registerEvents(customItems, this);
+        getServer().getScheduler().runTaskTimer(this, customItems::refreshEquipment, 10, 10);
+        getServer().getServicesManager().register(CustomItems.class, customItems, this, ServicePriority.Normal);
+        getServer().getServicesManager().register(dev.expertbridge.api.CreativeCatalog.class,
+                new PaperCreativeCatalog(this), this, ServicePriority.Normal);
+        customBlocks = new PaperCustomBlocks(this, content, api.worldVisuals(), customItems);
+        getServer().getPluginManager().registerEvents(customBlocks, this);
+        getServer().getScheduler().runTaskTimer(this, customBlocks::refreshModels, 5, 5);
+        getServer().getServicesManager().register(CustomBlocks.class, customBlocks, this, ServicePriority.Normal);
+        customMobs = new PaperCustomMobs(api.visuals(), content, customItems);
+        getServer().getServicesManager().register(CustomMobs.class, customMobs, this, ServicePriority.Normal);
+        getServer().getPluginManager().registerEvents(customMobs, this);
+        getServer().getScheduler().runTaskTimer(this, customMobs::refresh, 2, 2);
         startupPack = PaperStartupPack.register(this, runtime);
         var command = Objects.requireNonNull(getCommand("expertbridge"));
         command.setExecutor(this);
         command.setTabCompleter(this);
-        getServer().getScheduler().runTaskTimer(this, runtime::tick, 1, 1);
-        for (var player : Bukkit.getOnlinePlayers()) runtime.connect(player.getUniqueId());
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            try {
+                customBlocks.flushChangedModels();
+                runtime.tick();
+            } finally {
+                customItems.flushPackOffers(runtime::finishNativePackBatch);
+            }
+        }, 1, 1);
+        for (var player : Bukkit.getOnlinePlayers()) {
+            if (clientRequirement != null) clientRequirement.join(player);
+            runtime.connect(player.getUniqueId());
+        }
         updates.start();
     }
 
@@ -85,28 +149,39 @@ public final class BridgePlugin extends JavaPlugin
     public void join(PlayerJoinEvent e) {
         var player = e.getPlayer();
         var id = player.getUniqueId();
+        if (clientRequirement != null) clientRequirement.join(player);
         if (runtime.isOwnerThread()) {
             runtime.connect(id);
-            updates.join(player);
+            if (clientRequirement == null) updates.join(player);
         }
         else getServer().getScheduler().runTask(this, () -> {
             if (Bukkit.getPlayer(id) == player) {
                 runtime.connect(id);
-                updates.join(player);
+                if (clientRequirement == null) updates.join(player);
             }
         });
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void tickEnd(ServerTickEndEvent event) {
+        if (runtime != null && customBlocks != null) runtime.prepareBlockFramesAtTickEnd(customBlocks);
     }
 
     @EventHandler
     public void quit(PlayerQuitEvent e) {
         var player = e.getPlayer();
         var id = player.getUniqueId();
+        if (clientRequirement != null) clientRequirement.quit(player);
         invalidateAnimation(player);
         if (runtime.isOwnerThread()) disconnect(id);
         else getServer().getScheduler().runTask(this, () -> {
             var current = Bukkit.getPlayer(id);
             if (current == null || current == player) disconnect(id);
         });
+    }
+
+    boolean clientAdmissionPending(Player player) {
+        return clientRequirement != null && clientRequirement.pending(player);
     }
 
     @EventHandler
@@ -148,6 +223,12 @@ public final class BridgePlugin extends JavaPlugin
         // already gone. Animation owners are deliberately server-thread confined, and there is
         // no safe scheduler path left at that point. The process is terminating anyway.
         if (e.getPlugin() == this || runtime == null || !runtime.isOwnerThread()) return;
+        if (blueprints != null) blueprints.release(e.getPlugin().getName());
+        if (networkVisuals != null) networkVisuals.release(e.getPlugin().getName());
+        if (customBlocks != null) customBlocks.release(e.getPlugin().getName());
+        if (customItems != null) customItems.release(e.getPlugin().getName());
+        if (customMobs != null) customMobs.release(e.getPlugin().getName());
+        runtime.releaseCinematics(e.getPlugin().getName());
         runtime.releaseMultimedia(e.getPlugin().getName());
         var animations = runtime.animations();
         if (animations != null) animations.release(e.getPlugin().getName());
@@ -179,8 +260,15 @@ public final class BridgePlugin extends JavaPlugin
             return;
         }
         var cleanup = new java.util.ArrayList<Runnable>();
+        if (clientRequirement != null) cleanup.add(clientRequirement::close);
         if (startupPack != null) cleanup.add(startupPack::close);
+        if (blueprints != null) cleanup.add(blueprints::close);
+        if (networkVisuals != null) cleanup.add(networkVisuals::close);
+        if (customBlocks != null) cleanup.add(customBlocks::close);
+        if (customItems != null) cleanup.add(customItems::close);
+        if (customMobs != null) cleanup.add(customMobs::close);
         if (runtime != null) {
+            cleanup.add(runtime.itemStores()::close);
             var animations = runtime.animations();
             if (animations != null) cleanup.add(animations::shutdown);
             for (var player : Bukkit.getOnlinePlayers()) {
@@ -227,6 +315,27 @@ public final class BridgePlugin extends JavaPlugin
     }
 
     private boolean runCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length == 1 && args[0].equalsIgnoreCase("recover-items")) {
+            if (!(sender instanceof Player player)) {
+                sender.sendMessage("Only players can recover their items.");
+                return true;
+            }
+            var stores = runtime.itemStores();
+            var id = player.getUniqueId();
+            if (stores.phase(id) == dev.expertbridge.api.ItemStores.Phase.SETTLED && stores.recoveryStacks(id) == 0) {
+                sender.sendMessage("Предметов для возврата нет.");
+                return true;
+            }
+            var result = stores.claimRecovery(id);
+            sender.sendMessage(switch (result) {
+                case APPLIED -> "Предмет возвращён в инвентарь.";
+                case FULL -> "Освободи место в инвентаре и повтори команду.";
+                case BUSY -> "Заверши текущую операцию с предметом.";
+                case DENIED -> "Возврат доступен в режиме выживания или приключения.";
+                default -> "Автоматический возврат недоступен. Обратись к администратору.";
+            });
+            return true;
+        }
         if (args.length > 0 && args[0].equalsIgnoreCase("voice-share")) {
             if (sender instanceof Player player) runtime.voiceSharing(player, args);
             else sender.sendMessage("Only players can grant microphone consent.");

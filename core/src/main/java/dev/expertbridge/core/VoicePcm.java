@@ -7,6 +7,17 @@ import dev.expertbridge.api.Multimedia.Frame;
 public final class VoicePcm {
     private VoicePcm() { }
 
+    static boolean hasSpeechEnergy(byte[] pcm) {
+        long energy = 0;
+        int samples = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 16) {
+            int amplitude = sample(pcm, i);
+            energy += amplitude * amplitude;
+            samples++;
+        }
+        return samples > 0 && energy > 160L * 160 * samples;
+    }
+
     public static Frame legacy(Frame frame) {
         if (frame.format() != Format.PCM_48K_MONO) return frame;
         byte[] source = frame.payload();

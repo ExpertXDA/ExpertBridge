@@ -1,0 +1,1 @@
+package net.minecraft.util;public class Mth{public static float clamp(float x,float a,float b){return Math.max(a,Math.min(b,x));}public static float wrapDegrees(float x){x%=360;if(x>=180)x-=360;if(x< -180)x+=360;return x;}}

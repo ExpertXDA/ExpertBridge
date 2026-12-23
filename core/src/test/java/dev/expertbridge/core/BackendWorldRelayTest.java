@@ -83,6 +83,30 @@ class BackendWorldRelayTest {
         assertEquals(1,f.replies.size());
     }
 
+    @Test void compactBackendFrameIsTranscodedForAClientWithoutPaletteSupport() {
+        var fixture = new Fixture();
+        fixture.world.negotiate(fixture.viewer, fixture.epoch, WorldVisuals.VERSION, WorldWire.BLOCK_MODELS);
+        var source = new Frame(UUID.randomUUID(), 1, 21, "minecraft:overworld", true, List.of(),
+                List.of(new Display(UUID.randomUUID(), new DisplayTemplate(DisplayKind.CUSTOM_BLOCK, new byte[]{1, 2, 3}),
+                        new Visuals.Vec(-1.5, 65.5, .5), 0, 0, false)), List.of(), 6000);
+        for (var fragment : WorldWire.blockFrameFragments(81, source)) {
+            assertTrue(BlockFrameCodec.encoded(fragment.bytes()));
+            fixture.relay.accept(fixture.viewer, fixture.backend, new WorldWire.Envelope(fixture.epoch, ++fixture.sequence,
+                    fixture.clock.get(), fragment));
+        }
+
+        var relayed = assertInstanceOf(Frame.class, fixture.flush(WorldWire.Kind.FRAME).value());
+        assertNotEquals(source.scope(), relayed.scope());
+        assertEquals(source.displays().getFirst().position(), relayed.displays().getFirst().position());
+        assertArrayEquals(source.displays().getFirst().template().metadata(), relayed.displays().getFirst().template().metadata());
+        for (var packet : fixture.sent) {
+            var message = WorldWire.decode(assertInstanceOf(Wire.WorldData.class, Wire.decode(packet)).payload()).message();
+            if (message instanceof WorldWire.Fragment fragment) assertFalse(BlockFrameCodec.encoded(fragment.bytes()));
+        }
+        fixture.ack(fixture.lastProxyTicket, null, "", true, "");
+        assertTrue(fixture.replies.stream().anyMatch(reply -> reply.ticket() == 81 && reply.accepted()));
+    }
+
     @Test void programHashReceiptIsMappedBackAndAttachmentsKeepTheRealEntityIdentity() {
         var f=new Fixture();
         Program source=program();

@@ -94,7 +94,9 @@ public final class ImportedHumanoidProfile {
  public PreviewHead evaluatePreviewHead(Settings settings,HairFrameInput hairFrame,HairSettingsInput hairSettings,int light,int overlay){return evaluatePreviewHead(settings,hairFrame,hairSettings,light,overlay,0);}
  public PreviewHead evaluatePreviewHead(Settings settings,HairFrameInput hairFrame,HairSettingsInput hairSettings,int light,int overlay,float partial){
   configure(settings,Map.of(),0,new BodyPhysics(),true,false);
-  ModelPart head=bones.get("head");head.x=0;head.y=0;head.z=0;head.xRot=0;head.yRot=0;head.zRot=0;head.xScale=1;head.yScale=1;head.zScale=1;
+  ModelPart head=bones.get("head");
+  head.x=head.y=head.z=0;
+  head.xRot=head.yRot=head.zRot=0;
   head.visible=true;headOuter.visible=false;
   MeshBuffer.Builder skin=new MeshBuffer.Builder(),hair=new MeshBuffer.Builder();
   NativeProfileConsumer.part(head,new PoseStack(),skin,light,overlay,-1);

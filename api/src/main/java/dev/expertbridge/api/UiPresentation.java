@@ -1,14 +1,36 @@
 package dev.expertbridge.api;
 
+import java.util.List;
 import java.util.Objects;
 
 /** Window-local palette and decorative preferences. No gameplay or global client settings. */
 public record UiPresentation(
         Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis,
-        GlassMaterial glass, UiTransition windowTransition)
+        GlassMaterial glass, UiTransition windowTransition, Appearance appearance, int scalePercent)
         implements UiDocument.Control {
+    public static final int APPEARANCE_SCHEMA = 43;
+    public static final int SCALE_SCHEMA = 46;
+
+    public UiPresentation(Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis,
+                          GlassMaterial glass, UiTransition windowTransition, Appearance appearance) {
+        this(theme, reducedMotion, sounds, volume, transitionMillis, glass, windowTransition, appearance, 100);
+    }
+
     public UiPresentation(Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis) {
         this(theme, reducedMotion, sounds, volume, transitionMillis, null, null);
+    }
+
+    public UiPresentation(Theme theme, boolean reducedMotion, boolean sounds, double volume, int transitionMillis,
+                          GlassMaterial glass, UiTransition windowTransition) {
+        this(theme, reducedMotion, sounds, volume, transitionMillis, glass, windowTransition, null);
+    }
+
+    public UiPresentation withAppearance(Appearance value) {
+        return new UiPresentation(theme, reducedMotion, sounds, volume, transitionMillis, glass, windowTransition, value, scalePercent);
+    }
+
+    public UiPresentation withScale(int percent) {
+        return new UiPresentation(theme, reducedMotion, sounds, volume, transitionMillis, glass, windowTransition, appearance, percent);
     }
 
     public boolean extended() { return glass != null || windowTransition != null; }
@@ -26,6 +48,25 @@ public record UiPresentation(
                     0xffff8585,
                     0xff8bd4b2);
     public static final UiPresentation DEFAULTS = new UiPresentation(DEFAULT, false, true, 1, 180);
+
+    /** Window-scoped native fonts and non-textured control geometry. Empty font IDs use the native default. */
+    public record Appearance(String bodyFont, String controlFont, String headingFont, String strongFont,
+                             int panelRadius, int controlRadius, int bubbleRadius, int hoverColor) {
+        public Appearance {
+            for (String id : List.of(bodyFont, controlFont, headingFont, strongFont)) {
+                if (!id.isEmpty() && (id.length() > 128 || !id.matches("[a-z0-9_.-]+:[a-z0-9_/.-]+")
+                        || id.contains("..") || id.contains("//") || id.endsWith("/") || id.contains(":/"))) {
+                    throw new IllegalArgumentException("Invalid UI font identifier");
+                }
+            }
+            if (panelRadius < 0 || panelRadius > 24 || controlRadius < 0 || controlRadius > 16
+                    || bubbleRadius < 0 || bubbleRadius > 20 || (hoverColor >>> 24) < 128) {
+                throw new IllegalArgumentException("UI appearance limits");
+            }
+        }
+
+        public List<String> fonts() { return List.of(bodyFont, controlFont, headingFont, strongFont); }
+    }
 
     public record Theme(
             int background,
@@ -82,7 +123,7 @@ public record UiPresentation(
             throw new IllegalArgumentException("Glass text contrast below 4.5:1");
         if (!Double.isFinite(volume)
                 || volume < 0
-                || volume > 1
+                || volume > 1 || scalePercent < 75 || scalePercent > 125
                 || transitionMillis < 0
                 || transitionMillis > 500)
             throw new IllegalArgumentException("Presentation limits");

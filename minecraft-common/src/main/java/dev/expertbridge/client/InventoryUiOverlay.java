@@ -193,8 +193,11 @@ public final class InventoryUiOverlay {
             var stack = hit.group.items.getOrDefault(node.key(), ItemStack.EMPTY);
             g.renderItem(stack, x + 1, y + 1);
             g.renderItemDecorations(mc.font, stack, x + 1, y + 1);
-            if (mx >= x && mx < x + 18 && my >= y && my < y + 18 && !stack.isEmpty())
-                g.setTooltipForNextFrame(mc.font, stack, mx, my);
+            if (mx >= x && mx < x + 18 && my >= y && my < y + 18) {
+                if (!stack.isEmpty()) g.setTooltipForNextFrame(mc.font, stack, mx, my);
+                else if (!node.tooltip().isBlank()) g.setTooltipForNextFrame(
+                        mc.font, net.minecraft.network.chat.Component.literal(node.tooltip()), mx, my);
+            }
         }
         g.disableScissor();
         if (layout.total > layout.viewport) {

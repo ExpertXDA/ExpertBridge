@@ -11,6 +11,7 @@ public abstract class ClientResourcePacksMixin {
     @Shadow @Final private PackType type;
     @ModifyVariable(method="createReload", at=@At("HEAD"), argsOnly=true)
     private List<PackResources> bridge$sessionResources(List<PackResources> packs) {
-        return type==PackType.CLIENT_RESOURCES ? ClientResourcePacks.append(packs) : packs;
+        return type == PackType.CLIENT_RESOURCES
+                ? ClientResourcePacks.appendForReload(packs, (ReloadableResourceManager) (Object) this) : packs;
     }
 }

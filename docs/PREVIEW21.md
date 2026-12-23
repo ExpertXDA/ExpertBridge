@@ -1,0 +1,1 @@
+Full21 mutable staging only: Bridge36preview13 + Lovs0.1.26preview21. Reviewed original-faithful prank close/refusal and packaged recommended-version token. Not built/frozen/released. ACK/cooldown safety unchanged; full native/visual matrix incomplete. Async-prank preparation notice and hair diagnostics pending review. No user/live source edits.

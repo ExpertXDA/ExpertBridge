@@ -143,8 +143,9 @@ final class BridgeMultimediaScreen extends Screen {
         if (quality != null) {
             var actual = quality.effective();
             shareQuality.setMessage(actual == quality.requested()
-                    ? ClientBridge.text("media_capture_live_quality", actual.height, actual.fps)
-                    : ClientBridge.text("media_capture_live_quality_reduced", quality.requested().height, actual.height));
+                    ? ClientBridge.text("media_capture_live_quality", actual.settings().height(), actual.settings().fps())
+                    : ClientBridge.text("media_capture_live_quality_reduced",
+                            quality.requested().settings().height(), actual.settings().height()));
         }
     }
 

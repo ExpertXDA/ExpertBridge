@@ -5,6 +5,7 @@ import dev.expertbridge.client.ClientBridge;
 import dev.expertbridge.client.ClientResourcePacks;
 import dev.expertbridge.client.ClientUpdateNotice;
 import dev.expertbridge.core.Wire;
+import dev.expertbridge.fabric.jei.FoundationRecipes;
 import dev.expertbridge.minecraft.BridgePayload;
 import dev.expertresourcepacks.api.PackCoordination;
 
@@ -17,6 +18,16 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 
 public final class FabricClient implements ClientModInitializer {
+    private static boolean supportsNativePackBatches(PackCoordination provider) {
+        try {
+            // A standalone ERP can take precedence over the bundled copy.
+            return provider.getClass().getMethod("sealVanillaBatch", java.util.Set.class)
+                    .getDeclaringClass() != PackCoordination.class;
+        } catch (NoSuchMethodException olderStandalone) {
+            return false;
+        }
+    }
+
     private record ConfiguredPackCapability() implements CustomPacketPayload {
         private static final Type<ConfiguredPackCapability> TYPE =
                 new Type<>(Identifier.parse(Wire.CONFIGURED_PACK_CHANNEL));
@@ -25,7 +36,9 @@ public final class FabricClient implements ClientModInitializer {
     }
 
     public void onInitializeClient() {
+        FabricCreativeCatalog.initialize();
         FabricLoader loader = FabricLoader.getInstance();
+        if (loader.isModLoaded("jei")) FoundationRecipes.initialize();
         ClientUpdateNotice.start("fabric", () -> loader.getModContainer("expertbridge").orElseThrow()
                 .getOrigin().getPaths().getFirst());
         BridgeKeyControls.modNames(id -> loader.getModContainer(id)
@@ -33,6 +46,7 @@ public final class FabricClient implements ClientModInitializer {
         var providers = loader.getEntrypoints(PackCoordination.ENTRYPOINT, PackCoordination.class);
         if (providers.size() != 1) throw new IllegalStateException("ExpertBridge requires one ERP coordination provider");
         PackCoordination coordinator = providers.getFirst();
+        boolean packBatches = supportsNativePackBatches(coordinator);
         ClientResourcePacks.coordinateWith(new ClientResourcePacks.Coordination() {
             private boolean progressSupported = true;
 
@@ -57,6 +71,12 @@ public final class FabricClient implements ClientModInitializer {
 
             @Override public void expectVanilla(java.util.UUID pack) {
                 coordinator.expectVanilla(pack);
+            }
+            @Override public boolean supportsNativePackBatches() {
+                return packBatches;
+            }
+            @Override public void sealVanillaBatch(java.util.Set<java.util.UUID> packs) {
+                coordinator.sealVanillaBatch(packs);
             }
 
             @Override public ClientResourcePacks.CollectionWindow open() {

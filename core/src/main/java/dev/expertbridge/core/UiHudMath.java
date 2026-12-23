@@ -6,7 +6,12 @@ import java.util.function.*;
 public final class UiHudMath {
  private UiHudMath(){}
  public static double[] evaluate(UiHudProgram p,ToDoubleFunction<UiHudProgram.Input> inputs,ToIntFunction<String> text,ToDoubleFunction<String> tracks){
-  double[] v=new double[p.scalars().size()];for(int i=0;i<v.length;i++){var s=p.scalars().get(i);double a=s.args().size()>0?v[s.args().get(0)]:0,b=s.args().size()>1?v[s.args().get(1)]:0,c=s.args().size()>2?v[s.args().get(2)]:0;
+  return evaluate(p, inputs, text, tracks, new double[p.scalars().size()]);
+ }
+ public static double[] evaluate(UiHudProgram p, ToDoubleFunction<UiHudProgram.Input> inputs,
+     ToIntFunction<String> text, ToDoubleFunction<String> tracks, double[] v) {
+  if (v.length != p.scalars().size()) throw new IllegalArgumentException("Invalid HUD value buffer length");
+  for(int i=0;i<v.length;i++){var s=p.scalars().get(i);double a=s.args().size()>0?v[s.args().get(0)]:0,b=s.args().size()>1?v[s.args().get(1)]:0,c=s.args().size()>2?v[s.args().get(2)]:0;
    double out=switch(s.op()){
     case CONSTANT->s.value();case INPUT->inputs.applyAsDouble(UiHudProgram.Input.valueOf(s.key()));case TEXT_WIDTH->text.applyAsInt(s.key());case TRACK->tracks.applyAsDouble(s.key());
     case ADD->a+b;case SUB->a-b;case MUL->a*b;case DIV->b==0?0:a/b;case MOD->b==0?0:a%b;

@@ -37,6 +37,8 @@ public final class UiSupport {
                             UiDocument.Kind.TOGGLE,
                             UiDocument.Kind.SEARCH,
                             UiDocument.Kind.GRAPH,
+                            UiDocument.Kind.MAP,
+                            UiDocument.Kind.BLOCK_SCENE,
                             UiDocument.Kind.MULTILINE,
                             UiDocument.Kind.LOCAL_DRAFT,
                             UiDocument.Kind.MEASURED_LIST,
@@ -87,8 +89,8 @@ public final class UiSupport {
                 visualReplies = 0,
                 previews = 0,
                 portraits = 0,
-                meshFaces = 0;
-        int media = 0, liveVideos = 0, inlineMedia = 0, attachments = 0, displayedItems = 0;
+                meshFaces = 0, blockScenes = 0;
+        int media = 0, liveVideos = 0, inlineMedia = 0, attachments = 0, displayedItems = 0, maps = 0;
         long mediaPixels = 0;
         var index = document.index();
         if (document.root().control() instanceof UiStyledWindow styled) {
@@ -109,16 +111,22 @@ public final class UiSupport {
             }
             for (var node : index.values()) if (node != document.root()
                     && (!node.children().isEmpty() || !Set.of(UiDocument.Kind.BUTTON, UiDocument.Kind.SLIDER,
-                        UiDocument.Kind.TEXT, UiDocument.Kind.PROGRESS, UiDocument.Kind.PREVIEW_EDITOR, UiDocument.Kind.SCROLL_LIST).contains(node.kind())))
+                        UiDocument.Kind.TEXT, UiDocument.Kind.PROGRESS, UiDocument.Kind.PREVIEW_EDITOR,
+                        UiDocument.Kind.SCROLL_LIST, UiDocument.Kind.MAP).contains(node.kind())))
                 throw new IllegalArgumentException("Styled window leaf catalog");
         }
         for (var node : index.values()) {
+            if (node.kind() == UiDocument.Kind.MAP) {
+                if (++maps > 4) throw new IllegalArgumentException("Window map budget");
+                if (node.bounds().width() < 112 || node.bounds().height() < 82)
+                    throw new IllegalArgumentException("Map requires authored bounds of at least 112 by 82");
+            }
             if (node.control() instanceof UiItemGrid grid) {
                 if ((displayedItems += grid.slots().size()) > 108) throw new IllegalArgumentException("Item grid document budget");
                 for (String item : grid.slots()) itemJson(item);
             }
             if (node.control() instanceof MeasuredList list
-                    && (inlineMedia += list.rows().stream().filter(row -> row.media() != null).count()) > 40)
+                    && (inlineMedia += list.rows().stream().mapToInt(row -> row.mediaViews().size()).sum()) > 40)
                 throw new IllegalArgumentException("Inline media document budget");
             if (node.control() instanceof MediaView view
                     && (++media > 4 || (mediaPixels += (long) view.content().width() * view.content().height()) > 8 * 1024 * 1024))
@@ -168,6 +176,8 @@ public final class UiSupport {
             }
             if (node.control() instanceof UiPlayerPortrait && ++portraits > 24)
                 throw new IllegalArgumentException("Portrait document budget");
+            if (node.control() instanceof UiBlockScene && ++blockScenes > 1)
+                throw new IllegalArgumentException("One block scene per window");
             if (node.control() instanceof UiActorScene actor) {
                 if (++previews > 4) throw new IllegalArgumentException("Actor document budget");
                 if ((meshFaces +=
@@ -207,10 +217,13 @@ public final class UiSupport {
                     && (canvasSegments +=
                                     scene.marks().stream().mapToInt(UiCanvas.Mark::segments).sum())
                             > 2048) throw new IllegalArgumentException("Canvas document budget");
-            if (node.control() instanceof UiPresentation
-                    && (!node.key().equals(document.root().key())
-                            || document.surface() != UiDocument.Surface.WINDOW))
-                throw new IllegalArgumentException("Presentation belongs to a window root");
+            if (node.control() instanceof UiPresentation style) {
+                boolean hudAppearance = document.surface() == UiDocument.Surface.HUD
+                        && style.appearance() != null && !style.extended() && !style.sounds();
+                if (!node.key().equals(document.root().key())
+                        || document.surface() != UiDocument.Surface.WINDOW && !hudAppearance)
+                    throw new IllegalArgumentException("Presentation belongs to a window or passive HUD root");
+            }
             if (node.control() instanceof UiDocument.Graph graph
                     && (graphLinks += graph.links().size()) > 256)
                 throw new IllegalArgumentException("UI graph link budget");
@@ -272,6 +285,8 @@ public final class UiSupport {
     public static boolean actionValue(UiDocument.Node node, String value) {
         if (value == null || value.length() > 4096) return false;
         return switch (node.kind()) {
+            case MAP -> node.action() != null && ((UiMap.Scene) node.control()).accepts(value);
+            case BLOCK_SCENE -> node.action() != null && ((UiBlockScene) node.control()).accepts(value);
             case SCENE_OVERLAY -> ((UiSceneOverlay)node.control()).accepts(value);
             case SCROLL_LIST -> ((UiScrollList) node.control()).accepts(value);
             case PREVIEW_EDITOR -> ((UiPreviewEditor) node.control()).accepts(value);

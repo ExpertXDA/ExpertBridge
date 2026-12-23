@@ -1,0 +1,18 @@
+{
+  "source": "compare_mod_bridge/recovery/named-yarn/pro/webhm/lovsplayer/client/ScenePetClient.java",
+  "sha256": "b1cf5f662c66b44ba8a48847f17e41a83d783a7aab4d4d80a07ed7f389075574",
+  "source_mapping": "state(): own cursorX/Y vs remote session.dragX/Y; remote session.pressure; identical SceneTouchMotion.advance on existing source frame time",
+  "adaptations": [
+    "Explicit inputEnabled=false grant, owned ready binding refs and current raw snapshot for late observation",
+    "Monotonic state updates without client authority or geometry transmission",
+    "Bounded16 disjoint pairs per viewer;4096 global",
+    "Observer presentation independent of input focus; local source remains focus gated"
+  ],
+  "tests": {
+    "client_authority": 85,
+    "real_minecraft_frames": 78,
+    "numerical_and_wire": 160010,
+    "server_tests": 12
+  },
+  "live_native_parity_verified": false
+}

@@ -63,6 +63,7 @@ final class PaperClientMessages {
                                 "client.recommended-version", plugin.getDescription().getVersion());
         if (player != null
                 && plugin.getConfig().getBoolean("client.notify-updates", true)
+                && !plugin.clientAdmissionPending(player)
                 && version.isPresent()
                 && ModVersion.older(version.get(), recommended)
                 && updateNotified.add(event.player())) {
@@ -74,7 +75,7 @@ final class PaperClientMessages {
         updateNotified.remove(player);
     }
 
-    private boolean ru(Player p) {
+    static boolean ru(Player p) {
         return p.getLocale().toLowerCase(Locale.ROOT).startsWith("ru");
     }
 
@@ -117,19 +118,37 @@ final class PaperClientMessages {
     }
 
     static URI resolveDownload(String repository, String version, Loader loader, String override) {
-        if (override != null && !override.isBlank()) {
-            try {
-                URI candidate = URI.create(override.trim());
-                if ("https".equalsIgnoreCase(candidate.getScheme()) && candidate.getHost() != null
-                        && candidate.getUserInfo() == null) return candidate;
-            } catch (IllegalArgumentException ignored) {
-                // Fall back to the official asset when a custom URL is invalid.
-            }
-        }
-        if ("ExpertXDA/ExpertBridge-3".equalsIgnoreCase(repository)) repository = GitHubBridgeReleases.REPOSITORY;
+        URI custom = httpsUrl(override);
+        if (custom != null) return custom;
+        repository = currentRepository(repository);
         if (!REPOSITORY.matcher(repository).matches() || !GitHubBridgeReleases.isStableVersion(version)) return null;
         return URI.create("https://github.com/" + repository + "/releases/download/v" + version
                 + "/expertbridge-" + version + "-" + loader.id() + ".jar");
+    }
+
+    static URI resolveRequiredDownload(String repository, String version, String override) {
+        URI custom = httpsUrl(override);
+        if (custom != null) return custom;
+        repository = currentRepository(repository);
+        if (!REPOSITORY.matcher(repository).matches()) repository = GitHubBridgeReleases.REPOSITORY;
+        String releases = "https://github.com/" + repository + "/releases";
+        return URI.create(GitHubBridgeReleases.isStableVersion(version) ? releases + "/tag/v" + version : releases);
+    }
+
+    private static String currentRepository(String repository) {
+        return "ExpertXDA/ExpertBridge-3".equalsIgnoreCase(repository) ? GitHubBridgeReleases.REPOSITORY : repository;
+    }
+
+    private static URI httpsUrl(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            URI candidate = URI.create(value.trim());
+            if ("https".equalsIgnoreCase(candidate.getScheme()) && candidate.getHost() != null
+                    && candidate.getUserInfo() == null) return candidate;
+        } catch (IllegalArgumentException ignored) {
+            // Use the official release for an invalid override.
+        }
+        return null;
     }
 
     static TextComponent downloadRow(Map<Loader, URI> links, Loader preferred, boolean russian) {

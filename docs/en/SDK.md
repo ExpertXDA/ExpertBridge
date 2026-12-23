@@ -24,4 +24,6 @@ Check the service and viewer capability before using an optional feature. Regist
 
 See [communication UI](reference/COMMUNICATION_UI.md) for standard chat controls, local drafts, measured lists, attachments and interactive notices.
 
+On Paper, obtain `CustomBlocks`, `CustomItems`, `CustomMobs`, `Blueprints` and `NetworkVisuals` through the Bukkit Services Manager. For native `ItemStack` conversion and world display templates, add the Paper JAR as a `compileOnly` dependency and use the public `PaperContent` adapter. See the [content API](reference/FOUNDATION_CONTENT_API.md), [custom items and equipment](reference/CUSTOM_ITEMS.md) and [ExpertBridgeContentDemo](../../examples/content-demo/README.md).
+
 Install the [Spring-chain example](../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) and run `bridgephysics <viewer>`. The example registers its own Wasm module. Its [WAT source](../../examples/visual-examples/src/main/resources/physics/spring-chain.wat) is included in the repository. See the [Java API reference](reference/API.md) and the [UI quickstart](reference/PLUGIN_QUICKSTART.md) for other integrations.

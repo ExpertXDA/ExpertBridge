@@ -27,7 +27,7 @@ final class VisualRibbons {
     }
 
     private final VisualReplica replica;
-    private final Map<UUID, Entity> entities;
+    private final java.util.function.Function<UUID, Entity> findEntity;
     private final Function<Attachment, VisualPose> attachments;
     private final DisplaySink sink;
     private final Map<String, RibbonDynamics> dynamics = new HashMap<>();
@@ -37,11 +37,11 @@ final class VisualRibbons {
 
     VisualRibbons(
             VisualReplica replica,
-            Map<UUID, Entity> entities,
+            java.util.function.Function<UUID, Entity> findEntity,
             Function<Attachment, VisualPose> attachments,
             DisplaySink sink) {
         this.replica = replica;
-        this.entities = entities;
+        this.findEntity = findEntity;
         this.attachments = attachments;
         this.sink = sink;
     }
@@ -74,13 +74,15 @@ final class VisualRibbons {
     void draw(
             Instance instance,
             Part part,
+            VisualFrameKeys.PartKeys keys,
             Node state,
             VisualPose root,
             boolean first,
             double distance,
             double dt,
             float partial) {
-        String prefix = instance.id() + "/" + part.key() + "/";
+        String prefix = keys.prefix();
+        String tailKey = keys.tail();
         var path = new ArrayList<Vec3>();
         path.add(root.position());
         if (state != null) {
@@ -90,7 +92,7 @@ final class VisualRibbons {
                 if (end == null) return;
                 Vec3 point = end.position();
                 if (target.target() == Target.WORLD) {
-                    String key = prefix + "path/" + targetIndex;
+                    String key = keys.path(targetIndex);
                     var previous = history.get(key);
                     if (previous != null
                             && previous.distanceTo(point) < 8
@@ -115,7 +117,7 @@ final class VisualRibbons {
             path.add(root.position().add(tail.x, tail.y, tail.z));
         }
         if (state == null || state.path().isEmpty()) {
-            Vec3 tail = path.getLast(), previous = history.get(prefix + "tail");
+            Vec3 tail = path.getLast(), previous = history.get(tailKey);
             if (previous != null && previous.distanceTo(tail) < 8) {
                 double response =
                         part.inertia() == 0
@@ -124,11 +126,11 @@ final class VisualRibbons {
                 tail = previous.lerp(tail, response);
             }
             path.set(path.size() - 1, tail);
-            history.put(prefix + "tail", tail);
-            historyUsed.add(prefix + "tail");
+            history.put(tailKey, tail);
+            historyUsed.add(tailKey);
         } else {
-            history.put(prefix + "tail", path.getLast());
-            historyUsed.add(prefix + "tail");
+            history.put(tailKey, path.getLast());
+            historyUsed.add(tailKey);
         }
         boolean free = state == null || state.path().isEmpty();
         if (free) {
@@ -238,7 +240,7 @@ final class VisualRibbons {
                             root.scale().z * model.width() * (i % 2 == 0 ? 1 : 1.06f));
             Vector3f pivot = rotation.transform(vec(model.pivot()).mul(size));
             sink.show(
-                    prefix + i,
+                    keys.segment(i),
                     model,
                     new VisualPose(
                             a.subtract(direction.scale(overlap * .5))
@@ -254,7 +256,7 @@ final class VisualRibbons {
             if (instance == null) return point;
         }
         if (instance.attachment().target() != Target.ENTITY) return point;
-        Entity entity = entities.get(instance.attachment().entity());
+        Entity entity = findEntity.apply(instance.attachment().entity());
         if (entity == null) return point;
         for (Bone bone : new Bone[] {Bone.TORSO, Bone.HEAD}) {
             var frame = NativeBones.get(entity, bone, partial);

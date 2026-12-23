@@ -1,0 +1,1 @@
+package net.minecraft.client.resources.sounds; import net.minecraft.resources.Identifier; import net.minecraft.util.valueproviders.ConstantFloat; public record Sound(Identifier id){public enum Type{FILE}public Sound(Identifier i,ConstantFloat a,ConstantFloat b,int c,Type t,boolean e,boolean f,int g){this(i);}public Identifier getPath(){return id;}}

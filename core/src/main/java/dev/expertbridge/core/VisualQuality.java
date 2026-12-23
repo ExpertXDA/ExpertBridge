@@ -24,7 +24,7 @@ public final class VisualQuality {
     }
 
     public static boolean applies(ActionId asset) {
-        return asset.value().substring(asset.value().indexOf(':') + 1).startsWith("effects/");
+        return asset.value().startsWith("effects/", asset.value().indexOf(':') + 1);
     }
 
     /** Names explicitly mark disposable decorative nodes; every other node remains essential. */

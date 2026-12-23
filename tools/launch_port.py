@@ -1,0 +1,2 @@
+from pathlib import Path
+p=Path('tools/launch-client.py');s=p.read_text(encoding='utf-8-sig').replace("p.add_argument('--baseline',action='store_true');","p.add_argument('--port',type=int,default=25606);p.add_argument('--baseline',action='store_true');");s=s.replace("'127.0.0.1:25606'","'127.0.0.1:'+str(a.port)").replace("('127.0.0.1',25606)","('127.0.0.1',a.port)");p.write_text(s,encoding='utf-8')

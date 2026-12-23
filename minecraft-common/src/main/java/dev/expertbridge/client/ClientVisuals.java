@@ -6,7 +6,9 @@ import static dev.expertbridge.client.VisualTransforms.offset;
 
 import com.mojang.math.Transformation;
 
+import dev.expertbridge.api.ActionId;
 import dev.expertbridge.api.Visuals.*;
+import dev.expertbridge.client.VisualFrameKeys.Track;
 import dev.expertbridge.core.*;
 import dev.expertbridge.mixin.DisplayAccess;
 import dev.expertbridge.mixin.ItemDisplayAccess;
@@ -41,19 +43,26 @@ public final class ClientVisuals {
     public static void cacheInventory(String scope, java.util.function.Consumer<List<String>> callback) {
         MeshCacheClient.inventory(scope, callback);
     }
-    public static List<String> meshResyncInventory(String scope) {
-        return MeshCacheClient.meshResyncInventory(scope);
-    }
-
-    private static final Map<String, ItemDisplay> displays = new HashMap<>();
-    private static final Map<UUID, Entity> entities = new HashMap<>();
-    private static final Map<String, VisualPose> poses = new HashMap<>();
-    private static final Map<String, Long> animationStarts = new HashMap<>();
-    private static final Set<String> serverTimed = new HashSet<>();
+    private static final Map<String, NativeWorldPackets.WorldItem> displays = new HashMap<>();
+    private record ModelKey(dev.expertbridge.api.ActionId action, Identifier item) {}
+    private record RenderedPose(Vec3 origin, VisualPose pose) {}
+    private static final Map<String, RenderedPose> renderedPoses = new HashMap<>();
+    private static final java.util.LinkedHashMap<String, ModelKey> modelKeys = new java.util.LinkedHashMap<>();
+    private static final Set<dev.expertbridge.api.ActionId> meshIds = new HashSet<>();
+    private static final Set<ActionId> referencedAssets = new HashSet<>();
+    private static final Set<dev.expertbridge.api.ActionId> preparingMeshIds = new HashSet<>();
+    private static long lastPreparationCheck;
+    private static net.minecraft.client.player.LocalPlayer identityPlayer;
+    private static int identityTick;
+    private static UUID offlineIdentity, playerInfoIdentity;
+    private static boolean renderedVisualFrame;
+    private static final VisualFrameKeys frameKeys = new VisualFrameKeys();
+    private static final Map<Track, Long> animationStarts = new HashMap<>();
+    private static final Set<Track> serverTimed = new HashSet<>();
     private record Blend(Transform from, Transform to, long start, int duration) {}
     private static final Map<UUID, Blend> motionBlends = new HashMap<>();
-    private static final Map<String, Blend> nodeBlends = new HashMap<>();
-    private static final Map<String, Blend> clipBlends = new HashMap<>();
+    private static final Map<Track, Blend> nodeBlends = new HashMap<>();
+    private static final Map<Track, Blend> clipBlends = new HashMap<>();
     private static long clockOffset = Long.MAX_VALUE;
     private static final Map<dev.expertbridge.api.ActionId, Long> prepared = new HashMap<>();
     private static final Map<dev.expertbridge.api.ActionId, Boolean> preparedState = new HashMap<>();
@@ -61,10 +70,13 @@ public final class ClientVisuals {
     private static final VisualRibbons ribbons =
             new VisualRibbons(
                     replica,
-                    entities,
+                    ClientVisuals::findEntity,
                     attachment -> attachment(attachment, 0),
                     ClientVisuals::show);
     private static final Map<UUID, HeldMask> renderedMasks = new HashMap<>();
+    private static final Set<UUID> renderedMobBodies = new HashSet<>();
+    private static final Identifier MISSING_ITEM_MODEL = Identifier.fromNamespaceAndPath("expertbridge", "missing/model");
+    private static long suppressedMobBodies;
     private static final Map<Integer, ClientSkinOverlayLayer.Paint> skinOverlays = new HashMap<>();
     private static ClientLevel level;
     private static int nextId = -1_000_000;
@@ -76,7 +88,22 @@ public final class ClientVisuals {
         else hiddenWorld++;
     }
 
+    public static boolean hasRenderedMobBodies() {
+        return !renderedMobBodies.isEmpty();
+    }
+
+    public static boolean replacesMobBody(UUID entity) {
+        return renderedMobBodies.contains(entity);
+    }
+
+    public static boolean suppressMobBody(UUID entity) {
+        if (!replacesMobBody(entity)) return false;
+        suppressedMobBodies++;
+        return true;
+    }
+
     public static boolean suppressLocalSpiritAvatar(Entity entity) {
+        if (replica.instances().isEmpty()) return false;
         var mc = Minecraft.getInstance();
         if (entity != mc.player || mc.options.getCameraType().isFirstPerson()) return false;
         for (var instance : replica.instances().values())
@@ -88,7 +115,8 @@ public final class ClientVisuals {
         return false;
     }
 
-    private static long previousFrame, lastResync, activeEpoch;
+    private static final long LEASE_RESYNC_RETRY_MILLIS = 5000;
+    private static long previousFrame, lastResync, lastLeaseResync, activeEpoch;
     private static long frames, cpuNanos;
     private static float partial;
     private static final long[] cpuSamples = new long[2048], frameSamples = new long[2048];
@@ -112,23 +140,41 @@ public final class ClientVisuals {
         clockOffset = Long.MAX_VALUE;
         ClientVisualCues.clear();
         lastResync = 0;
+        lastLeaseResync = 0;
+        modelKeys.clear();
+        meshIds.clear();
+        preparingMeshIds.clear();
+        lastPreparationCheck = 0;
     }
 
     private static void removeAll() {
+        clearVisualFrame();
+        NativeVisualMesh.retain(Set.of());
+        prepared.clear();
+        preparedState.clear();
+        preparingMeshIds.clear();
+        lastPreparationCheck = 0;
+    }
+
+    private static void clearVisualFrame() {
         FirstPersonArmMeshes.reset();
         for (var display : displays.values()) if (!display.isRemoved()) display.discard();
         displays.clear();
-        NativeVisualMesh.retain(new HashSet<>());
+        renderedPoses.clear();
         NativePoseHistory.clear();
-        prepared.clear();
-        preparedState.clear();
         VisualHeldPose.clear();
         renderedMasks.clear();
+        renderedMobBodies.clear();
         skinOverlays.clear();
-        poses.clear();
+        frameKeys.clear();
+        referencedAssets.clear();
+        skeletalLayers.clear();
         ribbons.clear();
         NativeBones.begin();
-        entities.clear();
+        identityPlayer = null;
+        offlineIdentity = playerInfoIdentity = null;
+        renderedVisualFrame = false;
+        previousFrame = 0;
     }
 
     public static boolean receive(byte[] bytes) {
@@ -150,15 +196,17 @@ public final class ClientVisuals {
         }
         Instance oldInstance = frame.operation() instanceof VisualWire.Put put
                 ? replica.instances().get(put.instance().id()) : null;
-        Animation incomingAnimation = frame.operation() instanceof VisualWire.Animate a ? a.animation()
-                : frame.operation() instanceof VisualWire.TimedAnimate a ? a.animation() : null;
-        String animationKey = incomingAnimation == null ? null
-                : incomingAnimation.instance() + "/" + incomingAnimation.node();
+        var animationOperation = replica.resolveTimedTrack(frame.operation());
+        Animation incomingAnimation = animationOperation instanceof VisualWire.Animate a ? a.animation()
+                : animationOperation instanceof VisualWire.TimedAnimate a ? a.animation() : null;
+        Track animationKey = incomingAnimation == null ? null
+                : new Track(incomingAnimation.instance(), incomingAnimation.node());
         Animation oldAnimation = incomingAnimation == null ? null
-                : replica.animations(incomingAnimation.instance()).get(incomingAnimation.node());
+                : replica.animation(incomingAnimation.instance(), incomingAnimation.node());
         Transform oldPose = oldAnimation == null ? null : animationPose(oldAnimation, animationKey, now);
         if (frame.operation() instanceof VisualWire.Clear) {
             removeAll();
+            lastLeaseResync = 0;
             animationStarts.clear();
             serverTimed.clear();
             motionBlends.clear();
@@ -173,6 +221,14 @@ public final class ClientVisuals {
             // still belongs to the accepted scene sequence.
             ClientResourceBundle.accept(frame.operation(), activeEpoch, ClientBridge.cacheScope());
             clockOffset = Math.min(clockOffset, now - frame.sentMillis());
+            if (frame.operation() instanceof VisualWire.Lease lease
+                    && (lastLeaseResync == 0 || now - lastLeaseResync >= LEASE_RESYNC_RETRY_MILLIS)
+                    && now - frame.sentMillis() - clockOffset < lease.timeoutMillis()
+                    && replica.hasLocallyExpiredLease(lease)
+                    && ClientBridge.resyncVisuals(false)) {
+                // Only an authoritative snapshot may restore a locally expired generation.
+                lastLeaseResync = now;
+            }
             if (frame.operation() instanceof VisualWire.Unprepare release
                     && prepared.remove(release.asset(), release.request())) preparedState.remove(release.asset());
             if (frame.operation() instanceof VisualWire.ForgetAsset release) {
@@ -193,7 +249,7 @@ public final class ClientVisuals {
                             || !sameAttachment
                             || !oldInstance.asset().equals(next.asset()))) {
                     motionBlends.remove(next.id());
-                    nodeBlends.keySet().removeIf(k -> k.startsWith(next.id() + "/"));
+                    nodeBlends.keySet().removeIf(key -> key.instance().equals(next.id()));
                 }
                 if (current == next && oldInstance != null && oldInstance.generation() == next.generation()
                         && oldInstance.asset().equals(next.asset())
@@ -201,7 +257,7 @@ public final class ClientVisuals {
                     for (var node : next.nodes()) {
                         var old = oldInstance.nodes().stream().filter(n -> n.key().equals(node.key())).findFirst().orElse(null);
                         if (old == null || old.transform().equals(node.transform())) continue;
-                        String key = next.id() + "/" + node.key();
+                        var key = new Track(next.id(), node.key());
                         var from = nodePoseTransform(key, old.transform(), now);
                         nodeBlends.put(key, new Blend(from, node.transform(), now, 100));
                     }
@@ -231,19 +287,24 @@ public final class ClientVisuals {
                     else motionBlends.remove(next.id());
                 }
             }
-            if (incomingAnimation != null && oldPose != null) {
+            if (incomingAnimation != null) {
                 var instance = replica.instances().get(incomingAnimation.instance());
-                if (instance != null)
+                // A visible mob node without a clip was already drawn at its authored pose.
+                // A newly presented mob starts at the clip's current server phase.
+                if (oldPose == null && instance != null && instance.attachment().bone() == Bone.MOB_BODY
+                        && renderedMobBodies.contains(instance.attachment().entity())
+                        && frameKeys.hasPose(instance, incomingAnimation.node()))
+                    oldPose = Transform.IDENTITY;
+                if (oldPose != null)
                     clipBlends.put(animationKey, new Blend(oldPose, Transform.IDENTITY, now, 150));
+                else clipBlends.remove(animationKey);
             }
-            if (frame.operation() instanceof VisualWire.Animate a) {
-                String key = a.animation().instance() + "/" + a.animation().node();
-                animationStarts.put(key, now);
-                serverTimed.remove(key);
-            } else if (frame.operation() instanceof VisualWire.TimedAnimate a) {
-                String key = a.animation().instance() + "/" + a.animation().node();
-                animationStarts.put(key, a.startedMillis());
-                serverTimed.add(key);
+            if (frame.operation() instanceof VisualWire.Animate) {
+                animationStarts.put(animationKey, now);
+                serverTimed.remove(animationKey);
+            } else if (animationOperation instanceof VisualWire.TimedAnimate a) {
+                animationStarts.put(animationKey, a.startedMillis());
+                serverTimed.add(animationKey);
             } else if (frame.operation() instanceof VisualWire.CueEvent event) {
                 ClientVisualCues.receive(Minecraft.getInstance().level, event.cue(), now);
             } else if (frame.operation() instanceof VisualWire.CueBatch batch) {
@@ -276,11 +337,12 @@ public final class ClientVisuals {
     private static void expireInstances(long now) {
         for (UUID id : replica.expire(now)) {
             String prefix = id + "/";
-            animationStarts.keySet().removeIf(key -> key.startsWith(prefix));
-            serverTimed.removeIf(key -> key.startsWith(prefix));
-            clipBlends.keySet().removeIf(key -> key.startsWith(prefix));
+            frameKeys.remove(id);
+            animationStarts.keySet().removeIf(key -> key.instance().equals(id));
+            serverTimed.removeIf(key -> key.instance().equals(id));
+            clipBlends.keySet().removeIf(key -> key.instance().equals(id));
             motionBlends.remove(id);
-            nodeBlends.keySet().removeIf(key -> key.startsWith(prefix));
+            nodeBlends.keySet().removeIf(key -> key.instance().equals(id));
             ribbons.removePrefix(prefix);
         }
     }
@@ -291,6 +353,11 @@ public final class ClientVisuals {
         d.put("cpuNanos", cpuNanos);
         d.put("displays", (long) displays.size());
         d.put("instances", (long) replica.instances().size());
+        d.put("mobBodies", (long) renderedMobBodies.size());
+        d.put("suppressedMobBodies", suppressedMobBodies);
+        d.put("mobTracks", replica.instances().values().stream()
+                .filter(instance -> instance.attachment().bone() == Bone.MOB_BODY)
+                .mapToLong(instance -> replica.animations(instance.id()).size()).sum());
         d.put("masks", (long) renderedMasks.size());
         d.put("hiddenFirst", hiddenFirst);
         d.put("hiddenWorld", hiddenWorld);
@@ -323,19 +390,11 @@ public final class ClientVisuals {
 
     public static Map<String, List<Double>> poseSnapshots() {
         var result = new LinkedHashMap<String, List<Double>>();
-        for (var entry : poses.entrySet()) {
-            var p = entry.getValue();
-            result.put(
-                    entry.getKey(),
-                    List.of(
-                            p.position().x,
-                            p.position().y,
-                            p.position().z,
-                            (double) p.rotation().x,
-                            (double) p.rotation().y,
-                            (double) p.rotation().z,
-                            (double) p.rotation().w));
-        }
+        frameKeys.forEachPose((track, pose) ->
+                result.put(track.instance() + "/" + track.part(),
+                        List.of(pose.position().x, pose.position().y, pose.position().z,
+                                (double) pose.rotation().x, (double) pose.rotation().y,
+                                (double) pose.rotation().z, (double) pose.rotation().w)));
         return Map.copyOf(result);
     }
 
@@ -346,92 +405,69 @@ public final class ClientVisuals {
             removeAll();
             level = mc.level;
         }
-        if (level == null
-                || mc.player == null
-                || ClientBridge.state != dev.expertbridge.api.ClientState.ACTIVE) {
-            removeAll();
+        if (level == null || mc.player == null || !ClientBridge.active()) {
+            if (renderedVisualFrame || !prepared.isEmpty() || !preparingMeshIds.isEmpty()) removeAll();
             return;
         }
+        // Catalog warming and audio/visual cues can outlive the last presented instance.
+        NativeVisualMesh.publishPreparedMeshes();
+        NativeVisualMesh.warmCatalogs();
         long now = started / 1_000_000;
         expireInstances(now);
         if (replica.lastReceived() == 0 || now - replica.lastReceived() > 5000) {
-            removeAll();
+            if (renderedVisualFrame || !prepared.isEmpty() || !preparingMeshIds.isEmpty()) removeAll();
             return;
         }
         ClientVisualCues.tick(level, now);
         ClientAudioBank.tick(activeEpoch);
+        if (replica.instances().isEmpty() && replica.preparations().isEmpty()) {
+            if (renderedVisualFrame || !prepared.isEmpty() || !preparingMeshIds.isEmpty()) removeAll();
+            return;
+        }
+        if (replica.instances().isEmpty()) {
+            if (renderedVisualFrame) clearVisualFrame();
+            if (now - lastPreparationCheck < 50) return;
+            meshIds.clear();
+            prepareAssets(now);
+            NativeVisualMesh.retain(meshIds);
+            return;
+        }
+        renderedVisualFrame = true;
         partial = alpha;
         long frameNanos = previousFrame == 0 ? 0 : started - previousFrame;
         double dt = previousFrame == 0 ? .016 : Math.clamp((started - previousFrame) / 1e9, 0, .1);
         previousFrame = started;
-        entities.clear();
-        for (Entity entity : level.entitiesForRendering())
-            if (!(entity instanceof ItemDisplay) && !entity.isRemoved())
-                entities.put(entity.getUUID(), entity);
-        // The local avatar must not depend on a renderer's enumeration. Proxies
-        // may also expose a different server profile UUID in player-info packets.
-        entities.put(mc.player.getUUID(), mc.player);
-        // Offline-mode backends use the canonical name-based UUID even when a
-        // proxy/skin layer exposes an online profile in both the avatar and tab list.
-        // This is a visual alias only; it never changes the player's actual identity.
-        entities.put(
-                UUID.nameUUIDFromBytes(
-                        ("OfflinePlayer:" + mc.player.getGameProfile().name())
-                                .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                mc.player);
-        if (mc.getConnection() != null) {
-            var self =
-                    mc.getConnection().getPlayerInfoIgnoreCase(mc.player.getGameProfile().name());
-            if (self != null) entities.put(self.getProfile().id(), mc.player);
-        }
 
-        poses.clear();
+        frameKeys.beginFrame(replica.instances().keySet());
         skeletalLayers.clear();
         FirstPersonArmMeshes.beginFrame();
         renderedMasks.clear();
+        renderedMobBodies.clear();
         skinOverlays.clear();
         used.clear();
         ribbons.beginFrame();
         NativeBones.begin();
-        NativeVisualMesh.uploadOne();
-        NativeVisualMesh.warmCatalogs();
-        var meshIds = new HashSet<dev.expertbridge.api.ActionId>();
+        meshIds.clear();
+        referencedAssets.clear();
         for (var instance : replica.instances().values()) {
+            if (!referencedAssets.add(instance.asset())) continue;
             var asset = replica.assets().get(instance.asset());
             if (asset != null)
                 for (var part : asset.parts())
                     for (var model : part.models())
                         if (model.item().length() <= 128)
-                            meshIds.add(new dev.expertbridge.api.ActionId(model.item()));
+                            meshIds.add(modelKey(model.item()).action());
         }
-        // Resource preparation is independent of visible instances. A ready acknowledgement
-        // is emitted only after validated data has been decoded and a native texture registered.
-        for (var preparation : replica.preparations().values()) {
-            var asset = replica.assets().get(preparation.asset());
-            if (asset == null) continue;
-            boolean ready = true;
-            for (var part : asset.parts()) for (var model : part.models()) {
-                if (model.item().length() > 128) continue;
-                var id = new dev.expertbridge.api.ActionId(model.item());
-                var mesh = replica.meshes().get(id);
-                if (mesh == null) continue;
-                meshIds.add(id);
-                if (NativeVisualMesh.resolve(mesh, model.group()) == null) ready = false;
-            }
-            if (!Objects.equals(prepared.get(preparation.asset()), preparation.request())
-                    || !Objects.equals(preparedState.get(preparation.asset()), ready)) {
-                ClientBridge.send(new Wire.VisualAssetReady(activeEpoch, preparation.asset(),
-                        preparation.hash(), preparation.request(), ready));
-                prepared.put(preparation.asset(), preparation.request());
-                preparedState.put(preparation.asset(), ready);
-            }
-        }
+        prepareAssets(now);
         NativeVisualMesh.retain(meshIds);
         NativePoseHistory.begin();
         int secondaryNodes = 0;
         record ArmCandidate(String key, HumanoidArm arm, VisualPose socket, VisualPose pose, Model model,
                             NativeVisualMesh.Draw draw, VisualWire.SurfaceMotion surface, Material material, Tint tint) {}
+        record MobRibbon(Part part, Node state, VisualPose pose) {}
         var armCandidates=new ArrayList<ArmCandidate>();
+        ArrayList<String> mobParts = null;
+        ArrayList<MobRibbon> mobRibbons = null;
         for (var instance : replica.instances().values()) {
             boolean first =
                     VisualVisibility.filterOwner(
@@ -439,12 +475,18 @@ public final class ClientVisuals {
                             mc.options.getCameraType().isFirstPerson(),
                             mc.gameRenderer.getMainCamera().isDetached());
             boolean glidingMagicRig = VisualVisibility.playerMagicRig(instance.asset())
-                    && entities.get(instance.attachment().entity()) instanceof LivingEntity wearer
+                    && findEntity(instance.attachment().entity()) instanceof LivingEntity wearer
                     && wearer.isFallFlying();
             // Skip both world displays and first-person arm meshes before either is submitted.
             if (VisualVisibility.hiddenDuringGlide(glidingMagicRig, first, Bone.ROOT)) continue;
             var held = replica.masks().get(instance.id());
             if (held != null && !holdingReplacement(instance, held)) continue;
+            boolean mobBody = instance.attachment().bone() == Bone.MOB_BODY;
+            var mobEntity = mobBody ? findEntity(instance.attachment().entity()) : null;
+            if (mobBody && (!(mobEntity instanceof LivingEntity) || mobEntity instanceof Avatar
+                    || mobEntity.isRemoved() || mobEntity.isInvisibleTo(mc.player))) continue;
+            int mobOutline = mobBody && mc.shouldEntityAppearGlowing(mobEntity)
+                    ? mobEntity.getTeamColor() | 0xFF000000 : 0;
             VisualPose root = instancePose(instance, 0);
             if (root == null) continue;
             double distance =
@@ -453,17 +495,18 @@ public final class ClientVisuals {
             if (!quality && distance > 64) continue;
             Asset asset = replica.assets().get(instance.asset());
             if (asset == null) continue;
+            var instanceKeys = frameKeys.instance(instance);
             if (quality) {
                 // Essential bones form one silhouette. Per-bone distance rejection can leave
                 // a large spirit's nearby head visible after removing its farther legs.
                 double radius=0;
                 for (var part:asset.parts()) {
                     if (VisualQuality.secondary(part.key()) || part.kind()!=Kind.MODEL) continue;
-                    VisualPose partPose=nodePose(instance,part.key(),0);
+                    var state = findNode(instance, part.key());
+                    VisualPose partPose = nodePose(instance, part, state, 0);
                     if(partPose==null)continue;
-                    var state=instance.nodes().stream().filter(node->node.key().equals(part.key())).findFirst().orElse(null);
                     var model=part.models().get(state==null?0:state.model());
-                    var mesh=model.item().length()>128?null:replica.meshes().get(new dev.expertbridge.api.ActionId(model.item()));
+                    var mesh=model.item().length()>128?null:replica.meshes().get(modelKey(model.item()).action());
                     if(mesh!=null)for(var geometry:mesh.parts())if(geometry.key().equals(model.group())) {
                         radius=Math.max(radius,root.position().distanceTo(partPose.position())+NativeVisualMesh.radius(geometry,partPose));
                         break;
@@ -474,36 +517,45 @@ public final class ClientVisuals {
                 }
             }
             int usedBefore = used.size();
+            if (mobBody) {
+                if (mobParts == null) mobParts = new ArrayList<>();
+                else mobParts.clear();
+                if (mobRibbons != null) mobRibbons.clear();
+            }
+            boolean completeBody = true;
             for (var part : asset.parts()) {
                 if (VisualVisibility.hiddenDuringGlide(glidingMagicRig, false, part.bone())) continue;
                 if (quality && VisualQuality.secondary(part.key()) && !VisualQuality.visible(ArcaneVfxSettings.profile(), part.key(), distance,
                         secondaryNodes, ArcaneVfxSettings.detail())) { qualityCulled++; continue; }
-                var state =
-                        instance.nodes().stream()
-                                .filter(n -> n.key().equals(part.key()))
-                                .findFirst()
-                                .orElse(null);
+                var state = findNode(instance, part.key());
                 if (!animatedVisibility(instance, part.key(), state == null || state.visible()))
                     continue;
                 if (!VisualVisibility.visible(part.view(), part.kind(), first)) continue;
                 if (NativePoseHistory.marker(part.key())) {
                     if (instance.attachment().target()==Target.ENTITY && distance<=40)
-                        NativePoseHistory.update(entities.get(instance.attachment().entity()),part.key(),partial,first,()->nextId--);
+                        NativePoseHistory.update(findEntity(instance.attachment().entity()),part.key(),partial,first,()->nextId--);
                     continue;
                 }
-                VisualPose pose = nodePose(instance, part.key(), 0);
-                if (pose == null) continue;
+                VisualPose pose = nodePose(instance, part, state, 0);
+                if (pose == null) {
+                    if (mobBody && part.kind() == Kind.MODEL) completeBody = false;
+                    continue;
+                }
                 if (part.kind() == Kind.MODEL) {
                     int model = state == null ? 0 : state.model();
                     var material = replica.material(instance.id(), part.key());
                     if (quality && material != null) material = new Material(instance.id(), part.key(),
                             material.lighting(), (float)(material.brightness() * ArcaneVfxSettings.brightness()));
                     var selected = part.models().get(model);
+                    if (mobBody && !replacementModelAvailable(selected, pose)) {
+                        completeBody = false;
+                        continue;
+                    }
                     var surface = replica.surface(instance.id(), part.key());
                     var tint = replica.tint(instance.id(), part.key());
                     if (dev.expertbridge.api.Visuals.SKIN_OVERLAY_GROUP.equals(selected.group())) {
                         if (instance.attachment().target() == Target.ENTITY && part.models().size() == 2) {
-                            var actor = entities.get(instance.attachment().entity());
+                            var actor = findEntity(instance.attachment().entity());
                             var wide = overlayAtlas(part.models().getFirst());
                             var slim = overlayAtlas(part.models().getLast());
                             if (actor instanceof Avatar && wide != null && slim != null) {
@@ -515,11 +567,11 @@ public final class ClientVisuals {
                         }
                         continue;
                     }
-                    String key=instance.id() + "/" + part.key() + "/0";
+                    String key = instanceKeys.part(part.key()).first();
                     if (first && held==null && instance.attachment().target() == Target.ENTITY) {
                         var arm = FirstPersonArmMeshes.socket(part.key(), part.bone());
                         if (arm!=null && selected.item().length() <= 128) {
-                            var assetMesh = replica.meshes().get(new dev.expertbridge.api.ActionId(selected.item()));
+                            var assetMesh = replica.meshes().get(modelKey(selected.item()).action());
                             var resolved = assetMesh == null ? null : NativeVisualMesh.resolve(assetMesh, selected.group());
                             if (resolved != null) {
                                 var parent = instance.attachment();
@@ -531,46 +583,65 @@ public final class ClientVisuals {
                             }
                         }
                     }
-                    show(key, selected, pose, surface, material, tint, instance.id(), part.key());
-                } else ribbons.draw(instance, part, state, pose, first, distance, dt, partial);
+                    show(key, selected, pose, surface, material, tint, instance.id(), part.key(), mobOutline, mobBody);
+                    if (mobBody) {
+                        if (used.contains(key)) mobParts.add(key);
+                        else completeBody = false;
+                    }
+                } else if (mobBody) {
+                    if (mobRibbons == null) mobRibbons = new ArrayList<>();
+                    mobRibbons.add(new MobRibbon(part, state, pose));
+                } else {
+                    ribbons.draw(instance, part, instanceKeys.part(part.key()), state, pose, first, distance, dt, partial);
+                }
                 if (quality && VisualQuality.secondary(part.key())) secondaryNodes++;
             }
             if (held != null && used.size() > usedBefore) {
                 renderedMasks.put(instance.attachment().entity(), held);
                 var cue = replica.heldPoses().get(instance.id());
-                var entity = entities.get(instance.attachment().entity());
+                var entity = findEntity(instance.attachment().entity());
                 if (cue != null && entity != null)
                     VisualHeldPose.update(entity.getUUID(), cue, now);
             }
+            if (mobBody) {
+                if (!completeBody) mobParts.forEach(used::remove);
+                else if (!mobParts.isEmpty()) {
+                    renderedMobBodies.add(mobEntity.getUUID());
+                    // Keep the entire custom rig atomic when the native body is used as fallback.
+                    if (mobRibbons != null)
+                        for (var ribbon : mobRibbons)
+                            ribbons.draw(instance, ribbon.part(), instanceKeys.part(ribbon.part().key()),
+                                    ribbon.state(), ribbon.pose(), first, distance, dt, partial);
+                }
+            }
         }
-        var heldEntities = new HashSet<UUID>();
+        Set<UUID> heldEntities = renderedMasks.isEmpty() ? Set.of() : new HashSet<>();
         for (var id : renderedMasks.keySet()) {
-            var entity = entities.get(id);
+            var entity = findEntity(id);
             if (entity != null) heldEntities.add(entity.getUUID());
         }
         VisualHeldPose.retain(heldEntities);
         // Decide after this frame's held replacements, including the independently floating book.
         for (var c : armCandidates) {
             if (FirstPersonArmMeshes.available(c.arm()) && FirstPersonArmMeshes.queue(c.arm(),c.socket(),c.pose(),c.draw())) continue;
-            show(c.key(), c.model(), c.pose(), c.surface(), c.material(), c.tint(), c.draw().instance(), c.draw().node());
+            show(c.key(), c.model(), c.pose(), c.surface(), c.material(), c.tint(),
+                    c.draw().instance(), c.draw().node(), 0, false);
         }
-        for (var key : List.copyOf(displays.keySet()))
-            if (!used.contains(key)) {
-                displays.remove(key).discard();
-                ribbons.removeHistory(key);
-            }
+        for (var iterator = displays.entrySet().iterator(); iterator.hasNext(); ) {
+            var display = iterator.next();
+            if (used.contains(display.getKey())) continue;
+            display.getValue().discard();
+            ribbons.removeHistory(display.getKey());
+            renderedPoses.remove(display.getKey());
+            iterator.remove();
+        }
         ribbons.finishFrame();
         NativePoseHistory.end();
-        animationStarts
-                .keySet()
-                .removeIf(
-                        key ->
-                                !replica.instances()
-                                        .containsKey(UUID.fromString(key.substring(0, 36))));
+        animationStarts.keySet().removeIf(key -> !replica.instances().containsKey(key.instance()));
         serverTimed.retainAll(animationStarts.keySet());
         clipBlends.keySet().retainAll(animationStarts.keySet());
         motionBlends.keySet().retainAll(replica.instances().keySet());
-        nodeBlends.keySet().removeIf(key -> !replica.instances().containsKey(UUID.fromString(key.substring(0, 36))));
+        nodeBlends.keySet().removeIf(key -> !replica.instances().containsKey(key.instance()));
         long elapsed = System.nanoTime() - started;
         cpuNanos += elapsed;
         frames++;
@@ -580,6 +651,48 @@ public final class ClientVisuals {
         sampleCount = Math.min(sampleCount + 1, cpuSamples.length);
     }
 
+    private static ModelKey modelKey(String item) {
+        var known = modelKeys.get(item);
+        if (known != null) return known;
+        if (modelKeys.size() == 4096) modelKeys.pollFirstEntry();
+        var key = new ModelKey(item.length() <= 128 ? new dev.expertbridge.api.ActionId(item) : null,
+                Identifier.parse(item));
+        modelKeys.put(item, key);
+        return key;
+    }
+
+    private static void prepareAssets(long now) {
+        if (now - lastPreparationCheck < 50) {
+            meshIds.addAll(preparingMeshIds);
+            return;
+        }
+        lastPreparationCheck = now;
+        preparingMeshIds.clear();
+        // Resource preparation is independent of visible instances. A ready acknowledgement
+        // is emitted only after validated data has been decoded and a native texture registered.
+        for (var preparation : replica.preparations().values()) {
+            var asset = replica.assets().get(preparation.asset());
+            if (asset == null) continue;
+            boolean ready = true;
+            for (var part : asset.parts()) for (var model : part.models()) {
+                if (model.item().length() > 128) continue;
+                var id = modelKey(model.item()).action();
+                var mesh = replica.meshes().get(id);
+                if (mesh == null) continue;
+                preparingMeshIds.add(id);
+                if (NativeVisualMesh.resolve(mesh, model.group()) == null) ready = false;
+            }
+            if (!Objects.equals(prepared.get(preparation.asset()), preparation.request())
+                    || !Objects.equals(preparedState.get(preparation.asset()), ready)) {
+                ClientBridge.send(new Wire.VisualAssetReady(activeEpoch, preparation.asset(),
+                        preparation.hash(), preparation.request(), ready));
+                prepared.put(preparation.asset(), preparation.request());
+                preparedState.put(preparation.asset(), ready);
+            }
+        }
+        meshIds.addAll(preparingMeshIds);
+    }
+
     static ClientSkinOverlayLayer.Paint skinOverlay(int entityId) {
         return skinOverlays.get(entityId);
     }
@@ -587,7 +700,7 @@ public final class ClientVisuals {
     private static Identifier overlayAtlas(Model model) {
         if (!dev.expertbridge.api.Visuals.SKIN_OVERLAY_GROUP.equals(model.group()) || model.item().length() > 128)
             return null;
-        var mesh = replica.meshes().get(new dev.expertbridge.api.ActionId(model.item()));
+        var mesh = replica.meshes().get(modelKey(model.item()).action());
         var draw = mesh == null ? null : NativeVisualMesh.resolve(mesh, model.group());
         return draw == null ? null : draw.texture();
     }
@@ -599,7 +712,7 @@ public final class ClientVisuals {
                 var local = Minecraft.getInstance().player;
                 return viewer.equals(a.entity())
                         || (local != null
-                                && entities.get(a.entity()) == local
+                                && findEntity(a.entity()) == local
                                 && viewer.equals(local.getUUID()));
             }
             if (a.target() != Target.NODE) return false;
@@ -611,8 +724,8 @@ public final class ClientVisuals {
 
     private static VisualPose instancePose(Instance instance, int depth) {
         if (depth > 512) return null;
-        String key = instance.id() + "/@";
-        var cached = poses.get(key);
+        var keys = frameKeys.instance(instance);
+        var cached = keys.rootPose;
         if (cached != null) return cached;
         var root = attachment(instance.attachment(), depth + 1);
         var mask = replica.masks().get(instance.id());
@@ -658,7 +771,7 @@ public final class ClientVisuals {
         var transform = presented ? new Transform(Vec.ZERO, Rotation.IDENTITY, instance.transform().scale())
                 : motionPose(instance, System.nanoTime() / 1_000_000);
         var result = ClientPhysics.presentation(instance, compose(root, transform));
-        poses.put(key, result);
+        keys.rootPose = result;
         return result;
     }
 
@@ -666,14 +779,32 @@ public final class ClientVisuals {
 
     private static VisualPose nodePose(Instance instance, String name, int depth) {
         if (depth > 512) return null;
-        String key = instance.id() + "/" + name;
-        var cached = poses.get(key);
+        var cached = frameKeys.instance(instance).cachedPose(name);
         if (cached != null) return cached;
         var asset = replica.assets().get(instance.asset());
         if (asset == null) return null;
-        var part =
-                asset.parts().stream().filter(n -> n.key().equals(name)).findFirst().orElse(null);
-        if (part == null) return null;
+        var parts = asset.parts();
+        for (int i = 0; i < parts.size(); i++) {
+            var part = parts.get(i);
+            if (part.key().equals(name)) return nodePose(instance, part, findNode(instance, name), depth);
+        }
+        return null;
+    }
+
+    private static Node findNode(Instance instance, String name) {
+        var nodes = instance.nodes();
+        for (int i = 0; i < nodes.size(); i++) {
+            var node = nodes.get(i);
+            if (node.key().equals(name)) return node;
+        }
+        return null;
+    }
+
+    private static VisualPose nodePose(Instance instance, Part part, Node state, int depth) {
+        String name = part.key();
+        var keys = frameKeys.instance(instance).part(name);
+        var cached = keys.pose;
+        if (cached != null) return cached;
         VisualPose root =
                 part.parent().isEmpty()
                         ? instancePose(instance, depth + 1)
@@ -695,19 +826,23 @@ public final class ClientVisuals {
         }
         if (root == null) return null;
         VisualPose value = compose(root, part.transform());
-        var state =
-                instance.nodes().stream()
-                        .filter(n -> n.key().equals(name))
-                        .findFirst()
-                        .orElse(null);
-        if (state != null) value = compose(value, nodePoseTransform(key, state.transform(), System.nanoTime() / 1_000_000));
-        var animation = replica.animations(instance.id()).get(name);
+        Track track = null;
+        if (state != null) {
+            var transform = state.transform();
+            if (!nodeBlends.isEmpty()) {
+                track = keys.track();
+                transform = nodePoseTransform(track, transform, System.nanoTime() / 1_000_000);
+            }
+            value = compose(value, transform);
+        }
+        var animation = replica.animation(instance.id(), name);
         if (animation != null) {
-            var transform = animationPose(animation, key, System.nanoTime() / 1_000_000);
+            if (track == null) track = keys.track();
+            var transform = animationPose(animation, track, System.nanoTime() / 1_000_000);
             value = compose(value, transform);
         }
         value = animatedNode(instance, name, value);
-        poses.put(key, value);
+        keys.pose = value;
         return value;
     }
 
@@ -719,7 +854,7 @@ public final class ClientVisuals {
         return VisualTransforms.interpolate(blend.from(), blend.to(), t);
     }
 
-    private static Transform nodePoseTransform(String key, Transform target, long now) {
+    private static Transform nodePoseTransform(Track key, Transform target, long now) {
         var blend = nodeBlends.get(key);
         if (blend == null) return target;
         float t = Math.clamp((now - blend.start()) / (float) blend.duration(), 0f, 1f);
@@ -727,9 +862,10 @@ public final class ClientVisuals {
         return VisualTransforms.interpolate(blend.from(), blend.to(), t);
     }
 
-    private static Transform animationPose(Animation animation, String key, long now) {
+    private static Transform animationPose(Animation animation, Track key, long now) {
         long clock = serverTimed.contains(key) ? now - clockOffset : now;
-        var target = animate(animation, Math.max(0, clock - animationStarts.getOrDefault(key, clock)));
+        Long started = animationStarts.get(key);
+        var target = animate(animation, started == null ? 0 : Math.max(0, clock - started));
         var blend = clipBlends.get(key);
         if (blend == null) return target;
         float t = Math.clamp((now - blend.start()) / (float) blend.duration(), 0f, 1f);
@@ -739,8 +875,13 @@ public final class ClientVisuals {
     }
 
     private static List<ClientAnimations.Sample> animationLayers(Instance instance) {
-        return skeletalLayers.computeIfAbsent(
-                instance.id(), id -> ClientAnimations.model(id, instance.generation()));
+        var id = instance.id();
+        var layers = skeletalLayers.get(id);
+        if (layers == null) {
+            layers = ClientAnimations.model(id, instance.generation());
+            skeletalLayers.put(id, layers);
+        }
+        return layers;
     }
 
     private static dev.expertbridge.api.Animations.Transform animatedTransform(
@@ -784,39 +925,61 @@ public final class ClientVisuals {
     }
 
     static VisualPose programAttachment(Attachment a) {
-        var mc=Minecraft.getInstance();
-        if(mc.level==null||mc.player==null)return null;
-        level=mc.level;partial=1;
-        entities.clear();
-        for(Entity entity:level.entitiesForRendering())if(!entity.isRemoved())entities.put(entity.getUUID(),entity);
-        entities.put(mc.player.getUUID(),mc.player);
-        entities.put(UUID.nameUUIDFromBytes(("OfflinePlayer:"+mc.player.getGameProfile().name())
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8)),mc.player);
-        if(mc.getConnection()!=null) {
-            var self=mc.getConnection().getPlayerInfoIgnoreCase(mc.player.getGameProfile().name());
-            if(self!=null)entities.put(self.getProfile().id(),mc.player);
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return null;
+        level = mc.level;
+        partial = 1;
+        return attachment(a, 0, true);
+    }
+
+    private static Entity findEntity(UUID id) {
+        return findEntity(id, false);
+    }
+
+    private static Entity findEntity(UUID id, boolean allowItemDisplay) {
+        if (id == null || level == null) return null;
+        var entity = level.getEntity(id);
+        if (entity != null) return entity.isRemoved() || !allowItemDisplay && entity instanceof ItemDisplay ? null : entity;
+        var mc = Minecraft.getInstance();
+        var player = mc.player;
+        if (player == null) return null;
+        if (player.getUUID().equals(id)) return player;
+        if (identityPlayer != player) {
+            identityPlayer = player;
+            identityTick = Integer.MIN_VALUE;
+            offlineIdentity = UUID.nameUUIDFromBytes(("OfflinePlayer:" + player.getGameProfile().name())
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            playerInfoIdentity = null;
         }
-        return attachment(a,0);
+        if (offlineIdentity.equals(id)) return player;
+        if (identityTick != player.tickCount) {
+            var connection = mc.getConnection();
+            var info = connection == null ? null : connection.getPlayerInfoIgnoreCase(player.getGameProfile().name());
+            playerInfoIdentity = info == null ? null : info.getProfile().id();
+            identityTick = player.tickCount;
+        }
+        return id.equals(playerInfoIdentity) ? player : null;
     }
 
     private static VisualPose attachment(Attachment a, int depth) {
-        if (level == null
-                || !level.dimension().identifier().toString().equals(a.dimension())
-                || depth > 512) return null;
+        return attachment(a, depth, false);
+    }
+
+    private static VisualPose attachment(Attachment a, int depth, boolean allowItemDisplay) {
+        if (level == null || !level.dimension().identifier().toString().equals(a.dimension()) || depth > 512)
+            return null;
         if (a.target() == Target.WORLD)
-            return new VisualPose(
-                    new Vec3(a.offset().x(), a.offset().y(), a.offset().z()),
-                    new Quaternionf(),
-                    new Vector3f(1));
+            return new VisualPose(new Vec3(a.offset().x(), a.offset().y(), a.offset().z()),
+                    new Quaternionf(), new Vector3f(1));
         if (a.target() == Target.NODE) {
             var parent = replica.instances().get(a.parent());
             if (parent == null) return null;
             var pose = nodePose(parent, a.node(), depth + 1);
             return pose == null ? null : offset(pose, a.offset());
         }
-        Entity entity = entities.get(a.entity());
+        Entity entity = findEntity(a.entity(), allowItemDisplay);
         if (entity == null) return null;
-        if (a.bone() == Bone.BODY_ROOT)
+        if (a.bone() == Bone.BODY_ROOT || a.bone() == Bone.MOB_BODY)
             return offset(NativeBodyRoot.resolve(entity, partial), a.offset());
         var nativeBone = NativeBones.get(entity, a.bone(), partial);
         if (nativeBone != null)
@@ -902,7 +1065,7 @@ public final class ClientVisuals {
     }
 
     private static boolean holdingReplacement(Instance instance, HeldMask mask) {
-        var entity = entities.get(instance.attachment().entity());
+        var entity = findEntity(instance.attachment().entity());
         return entity instanceof LivingEntity living
                 && (itemMatches(living.getMainHandItem(), mask)
                         || itemMatches(living.getOffhandItem(), mask));
@@ -914,13 +1077,27 @@ public final class ClientVisuals {
                 || level != Minecraft.getInstance().level
                 || System.nanoTime() / 1_000_000 - replica.lastReceived() > 5000) return false;
         for (var entry : renderedMasks.entrySet())
-            if (entities.get(entry.getKey()) == entity && itemMatches(stack, entry.getValue()))
+            if (findEntity(entry.getKey()) == entity && itemMatches(stack, entry.getValue()))
                 return true;
         return false;
     }
 
+    private static boolean replacementModelAvailable(Model model, VisualPose pose) {
+        var center = BlockPos.containing(pose.position());
+        if (level.getChunkSource().getChunk(center.getX() >> 4, center.getZ() >> 4, ChunkStatus.FULL, false) == null)
+            return false;
+        if (model.item().length() <= 128
+                && replica.meshes().containsKey(modelKey(model.item()).action())) return true;
+        return itemModelAvailable(modelKey(model.item()).item());
+    }
+
+    static boolean itemModelAvailable(Identifier id) {
+        var models = Minecraft.getInstance().getModelManager();
+        return models.getItemModel(id) != models.getItemModel(MISSING_ITEM_MODEL);
+    }
+
     private static void show(String key, Model model, VisualPose pose) {
-        show(key, model, pose, null, null, null, null, null);
+        show(key, model, pose, null, null, null, null, null, 0, false);
     }
 
     private static NativeVisualMesh.Draw timedDraw(NativeVisualMesh.Draw mesh, VisualWire.SurfaceMotion surface,
@@ -932,32 +1109,34 @@ public final class ClientVisuals {
     }
 
     private static void show(String key, Model model, VisualPose pose, VisualWire.SurfaceMotion surface,
-                             Material material, Tint tint, UUID instance, String node) {
+                             Material material, Tint tint, UUID instance, String node, int mobOutline, boolean mobBody) {
         if (displays.size() >= VisualBudgets.V9_PARTS && !displays.containsKey(key)) return;
-        var resource =
-                model.item().length() > 128
-                        ? null
-                        : replica.meshes().get(new dev.expertbridge.api.ActionId(model.item()));
-        var mesh = resource == null ? null : NativeVisualMesh.resolve(resource, model.group());
+        var keyForModel = modelKey(model.item());
+        var resource = model.item().length() > 128 ? null : replica.meshes().get(keyForModel.action());
+        var mesh = resource == null ? null : NativeVisualMesh.resolve(resource, model.group(),
+                pose.position().distanceToSqr(Minecraft.getInstance().gameRenderer.getMainCamera().position()));
         if (resource != null && mesh == null) return;
-        var center=BlockPos.containing(pose.position());
+        boolean largeEffect = mesh != null && VisualQuality.applies(resource.id());
+        boolean reanchor = false;
         // ClientLevel.hasChunk is deliberately unconditional in 1.21.11; query the cache itself.
-        boolean reanchor=mesh!=null && VisualQuality.applies(resource.id())
-                && level.getChunkSource().getChunk(center.getX()>>4,center.getZ()>>4,ChunkStatus.FULL,false)==null;
+        if (largeEffect) {
+            var center = BlockPos.containing(pose.position());
+            reanchor = level.getChunkSource().getChunk(center.getX() >> 4, center.getZ() >> 4, ChunkStatus.FULL, false) == null;
+        }
         var origin=reanchor ? Minecraft.getInstance().player.position() : pose.position();
-        var translation=new Vector3f((float)(pose.position().x-origin.x),(float)(pose.position().y-origin.y),(float)(pose.position().z-origin.z));
         used.add(key);
         var display = displays.get(key);
         if (display != null
                 && ((display instanceof NativeVisualMesh.MeshDisplay) != (mesh != null))) {
             display.discard();
             displays.remove(key);
+            renderedPoses.remove(key);
             display = null;
         }
         if (display == null || display.isRemoved()) {
             display =
                     mesh == null
-                            ? new ItemDisplay(EntityType.ITEM_DISPLAY, level)
+                            ? new NativeWorldPackets.WorldItem(level)
                             : new NativeVisualMesh.MeshDisplay(level);
             display.setId(nextId--);
             display.setUUID(UUID.randomUUID());
@@ -972,30 +1151,51 @@ public final class ClientVisuals {
             display.setOldPosAndRot();
             level.addEntity(display);
             displays.put(key, display);
+            renderedPoses.remove(key);
         }
+        display.mobOutline = mobOutline;
+        var previous = renderedPoses.get(key);
+        boolean originChanged = previous == null || !previous.origin().equals(origin);
+        boolean moved = originChanged || !previous.pose().equals(pose);
         if (display instanceof NativeVisualMesh.MeshDisplay custom) {
-            custom.reanchored=reanchor;
+            custom.reanchored = reanchor;
+            boolean changedPart = custom.draw == null || custom.draw.part() != mesh.part();
+            boolean geometryBounds = mobBody || largeEffect;
             custom.draw = timedDraw(mesh, surface, material, tint, instance, node);
-            NativeVisualMesh.bounds(custom, pose, VisualQuality.applies(resource.id()));
+            if (moved || changedPart || geometryBounds != (custom.visualBounds != null))
+                NativeVisualMesh.bounds(custom, pose, geometryBounds);
         }
-        Identifier item = Identifier.parse(model.item());
-        if (!item.equals(
-                ((ItemDisplayAccess) display).bridge$item().get(DataComponents.ITEM_MODEL))) {
+        Identifier item = keyForModel.item();
+        var itemAccess = (ItemDisplayAccess) display;
+        boolean changedItem = !item.equals(itemAccess.bridge$item().get(DataComponents.ITEM_MODEL));
+        if (changedItem) {
             var stack = new ItemStack(Items.PAPER);
             stack.set(DataComponents.ITEM_MODEL, item);
-            ((ItemDisplayAccess) display).bridge$item(stack);
+            itemAccess.bridge$item(stack);
+            itemAccess.bridge$refreshItem(false, 1);
         }
-        display.setPos(origin);
-        display.setOldPosAndRot();
-        ((DisplayAccess) display)
-                .bridge$transform(
-                        new Transformation(
-                                translation, pose.rotation(), pose.scale(), new Quaternionf()));
-        // Synched data normally refreshes this cache only at 20 Hz. These local
-        // displays are animated per frame, before vanilla extracts entity states.
-        var access = (DisplayAccess) display;
-        access.bridge$renderState(access.bridge$fresh());
-        access.bridge$dirty(false);
-        ((ItemDisplayAccess) display).bridge$refreshItem(false, 1);
+        if (!moved && !changedItem) return;
+        if (moved) {
+            if (originChanged) {
+                display.setPos(origin);
+                display.setOldPosAndRot();
+            }
+            float x = (float) (pose.position().x - origin.x);
+            float y = (float) (pose.position().y - origin.y);
+            float z = (float) (pose.position().z - origin.z);
+            if (previous == null || localTransformChanged(previous, pose, x, y, z))
+                display.localTransform(new Transformation(new Vector3f(x, y, z), pose.rotation(), pose.scale(), new Quaternionf()));
+            renderedPoses.put(key, new RenderedPose(origin, pose));
+        }
+        display.showLocalTransform();
+    }
+
+    private static boolean localTransformChanged(RenderedPose previous, VisualPose pose, float x, float y, float z) {
+        var before = previous.pose();
+        var origin = previous.origin();
+        return !before.rotation().equals(pose.rotation()) || !before.scale().equals(pose.scale())
+                || x != (float) (before.position().x - origin.x)
+                || y != (float) (before.position().y - origin.y)
+                || z != (float) (before.position().z - origin.z);
     }
 }

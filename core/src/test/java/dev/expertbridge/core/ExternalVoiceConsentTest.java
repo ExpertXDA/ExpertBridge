@@ -182,6 +182,44 @@ class ExternalVoiceConsentTest {
         }
     }
 
+    @Test void speakingFollowsAudibleRoomMembershipAndExpires() {
+        var time = new java.util.concurrent.atomic.AtomicLong();
+        var speaker = UUID.randomUUID();
+        var listener = UUID.randomUUID();
+        var stranger = UUID.randomUUID();
+        var send = new Endpoint(Provider.PLASMO_VOICE);
+        var receive = new Endpoint(Provider.SIMPLE_VOICE_CHAT);
+        try (var router = new MultimediaRouter(unused -> { }, failure -> fail(failure), time::get)) {
+            var room = router.owner("VoiceDemo").open(new Policy(Format.PCM_16K_MONO, Routing.DIRECT, Category.SPEECH, 0, 1));
+            room.trackSpeaking(true);
+            router.connect(speaker, Medium.AUDIO, send);
+            router.connect(listener, Medium.AUDIO, receive);
+            room.access(speaker, Access.BOTH);
+            room.access(listener, Access.BOTH);
+            assertTrue(router.publishPlayer(speaker, send, room.id(), frame(1), false));
+            assertTrue(room.activeSpeakers(listener).isEmpty());
+
+            time.set(100_000_000L);
+            byte[] wave = new byte[Format.PCM_16K_MONO.limit()];
+            for (int i = 1; i < wave.length; i += 2) wave[i] = 4;
+            assertTrue(router.publishExternalVoice(speaker, send, room.id(), new Frame(Format.PCM_16K_MONO, 2, wave), 0));
+            assertEquals(Set.of(speaker), room.activeSpeakers(listener));
+            assertTrue(room.activeSpeakers(stranger).isEmpty());
+
+            room.access(listener, Access.BOTH, Set.of(speaker));
+            assertTrue(room.activeSpeakers(listener).isEmpty());
+            assertEquals(Set.of(speaker), room.activeSpeakers(speaker));
+            room.access(listener, Access.BOTH, Set.of());
+            assertEquals(Set.of(speaker), room.activeSpeakers(listener));
+            time.set(800_000_000L);
+            assertTrue(room.activeSpeakers(listener).isEmpty());
+
+            assertTrue(router.publishExternalVoice(speaker, send, room.id(), new Frame(Format.PCM_16K_MONO, 3, wave), 0));
+            room.access(speaker, new Access(false, true));
+            assertTrue(room.activeSpeakers(listener).isEmpty());
+        }
+    }
+
     @Test void restrictedVideoKindsAreDeniedBeforeDistribution() {
         var publisher = UUID.randomUUID();
         var viewer = UUID.randomUUID();

@@ -157,7 +157,15 @@ public final class UiPages {
                 pending.remove(event.session());
                 return;
             }
-            if (!running.containsKey(event.session())) start(ticket);
+            var flight = running.get(event.session());
+            if (flight != null) {
+                if (flight.ticket.request().page().generation() == page.generation()
+                        || active.size() >= limits.maximumConcurrentRequests()) return;
+                // A new data set can start while an obsolete provider still occupies its slot.
+                running.remove(event.session(), flight);
+                flight.deadline.complete(null);
+            }
+            start(ticket);
         }
 
         private void start(Ticket ticket) {

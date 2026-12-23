@@ -1,0 +1,11 @@
+from pathlib import Path
+p=Path('minecraft-common/src/main/java/dev/expertbridge/client/ClientBridge.java');s=p.read_text(encoding='utf-8')
+s=s.replace('public static ActionId capturing;', 'public static ActionId capturing;private static final Map<ActionId,List<Integer>> localBindings=new HashMap<>();private static final Map<ActionId,Boolean> localHidden=new HashMap<>();')
+s=s.replace('input.reset();actions.clear();state=ClientState.UNKNOWN;', 'input.reset();actions.clear();localBindings.clear();localHidden.clear();state=ClientState.UNKNOWN;')
+s=s.replace('input.reset();epoch=p.epoch();', 'input.reset();localBindings.clear();localHidden.clear();epoch=p.epoch();')
+s=s.replace('return profiles==null?a.recommendedKeys():profiles.binding(origin,network,server,a);','return localBindings.getOrDefault(a.id(),profiles==null?a.recommendedKeys():profiles.binding(origin,network,server,a));')
+s=s.replace('return profiles!=null&&profiles.hidden(origin,network,server,a);','return localHidden.getOrDefault(a.id(),profiles!=null&&profiles.hidden(origin,network,server,a));')
+s=s.replace('var p=profiles;String o=origin,n=network,s=server;save(()->p.bind(o,n,s,a,keys));','var p=profiles;String o=origin,n=network,s=server;localBindings.put(a.id(),List.copyOf(keys));rebind();save(()->p.bind(o,n,s,a,keys));')
+s=s.replace('boolean h=!hidden(a);save(()->p.hide(o,n,s,a,h));','boolean h=!hidden(a);localHidden.put(a.id(),h);rebind();save(()->p.hide(o,n,s,a,h));')
+s=s.replace('var p=profiles;String o=origin,n=network,s=server;save(()->p.reset(o,n,s,a));','var p=profiles;String o=origin,n=network,s=server;localBindings.put(a.id(),a.recommendedKeys());rebind();save(()->p.reset(o,n,s,a));')
+p.write_text(s,encoding='utf-8')

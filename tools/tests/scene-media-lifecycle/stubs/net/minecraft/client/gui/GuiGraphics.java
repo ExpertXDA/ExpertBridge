@@ -1,0 +1,1 @@
+package net.minecraft.client.gui;import net.minecraft.client.Minecraft;public class GuiGraphics{public int guiWidth(){return 640;}public int guiHeight(){return 480;}public void fill(int a,int b,int c,int d,int e){}public void drawString(Minecraft.Font f,String s,int a,int b,int c,boolean d){}}

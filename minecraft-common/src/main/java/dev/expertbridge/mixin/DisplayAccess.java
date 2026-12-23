@@ -3,6 +3,7 @@ package dev.expertbridge.mixin;
 import com.mojang.math.Transformation;
 
 import net.minecraft.world.entity.Display;
+import net.minecraft.util.Brightness;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -41,6 +42,11 @@ public interface DisplayAccess {
 
     @Invoker("setTransformationInterpolationDelay")
     void bridge$delay(int ticks);
+
+    @Invoker("setViewRange") void bridge$viewRange(float range);
+    @Invoker("setWidth") void bridge$width(float width);
+    @Invoker("setHeight") void bridge$height(float height);
+    @Invoker("setBrightnessOverride") void bridge$brightness(Brightness brightness);
 
     @Invoker("createFreshRenderState")
     Display.RenderState bridge$fresh();

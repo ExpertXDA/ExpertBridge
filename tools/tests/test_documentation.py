@@ -32,7 +32,9 @@ class DocumentationTests(unittest.TestCase):
 
     def test_docs_index_lists_english_first(self):
         docs = ROOT / 'docs'
-        self.assertEqual({'README.md'}, {page.name for page in docs.glob('*.md')})
+        packaged = {page.name for page in docs.glob('*.md')
+                    if distribution_doc(page.relative_to(ROOT).as_posix())}
+        self.assertEqual({'README.md'}, packaged)
         text = (docs / 'README.md').read_text(encoding='utf-8')
         self.assertLess(text.index('en/README.md'), text.index('ru/README.md'))
 

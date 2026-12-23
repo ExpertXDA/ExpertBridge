@@ -1,0 +1,1 @@
+package dev.expertbridge.client;import java.util.UUID;import dev.expertbridge.api.ActorControl;public class ClientAnimations{public record MediaSample(double ticks,boolean paused,double distanceSquared){}public static MediaSample sample=new MediaSample(0,false,0);public static MediaSample mediaSample(UUID actor,ActorControl.Reference ref){return sample;}}

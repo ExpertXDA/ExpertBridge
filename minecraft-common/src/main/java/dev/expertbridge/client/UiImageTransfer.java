@@ -29,7 +29,9 @@ final class UiImageTransfer {
 
     record Frame(int[] pixels, int millis) {}
     record Image(int width, int height, List<Frame> frames, long durationMillis) {}
-    record Selection(byte[] bytes, MediaView.Format format, BufferedImage preview) {}
+    record Selection(byte[] bytes, MediaView.Format format, BufferedImage preview, String fileName) {
+        Selection(byte[] bytes, MediaView.Format format, BufferedImage preview) { this(bytes, format, preview, ""); }
+    }
 
     private UiImageTransfer() {}
 
@@ -39,11 +41,20 @@ final class UiImageTransfer {
     }
 
     static void save(MediaView view, java.nio.file.Path target) throws Exception {
-        byte[] verified = fetch(view, System.nanoTime() + TimeUnit.SECONDS.toNanos(12));
+        save(view, target, progress -> {});
+    }
+
+    static void save(MediaView view, java.nio.file.Path target, java.util.function.IntConsumer progress) throws Exception {
+        byte[] verified = fetch(view, System.nanoTime() + TimeUnit.SECONDS.toNanos(12), progress);
         java.nio.file.Files.write(target, verified, java.nio.file.StandardOpenOption.CREATE_NEW);
+        progress.accept(100);
     }
 
     static byte[] fetch(MediaView view, long deadline) throws Exception {
+        return fetch(view, deadline, progress -> {});
+    }
+
+    private static byte[] fetch(MediaView view, long deadline, java.util.function.IntConsumer progress) throws Exception {
         var ref = view.content();
         validateLive(ref, deadline);
         var connection = (HttpsURLConnection) view.origin().resolve(ref.path()).toURL().openConnection(Proxy.NO_PROXY);
@@ -67,6 +78,7 @@ final class UiImageTransfer {
                     int count = input.read(bytes, offset, Math.min(16384, bytes.length - offset));
                     if (count < 0) throw new IOException("Truncated media");
                     offset += count;
+                    progress.accept(Math.min(99, (int) (offset * 100L / bytes.length)));
                 }
                 if (input.read() != -1) throw new IOException("Media body exceeds its lease");
             }
@@ -114,9 +126,15 @@ final class UiImageTransfer {
                 return count;
             }
         });
-        var request = java.net.http.HttpRequest.newBuilder(input.origin().resolve(input.path()))
+        var builderRequest = java.net.http.HttpRequest.newBuilder(input.origin().resolve(input.path()))
                 .timeout(java.time.Duration.ofSeconds(15)).header("Authorization", "Bearer " + input.bearer())
-                .header("Content-Type", selection.format().mime()).header("Accept", "text/plain")
+                .header("Content-Type", selection.format().mime()).header("Accept", "text/plain");
+        if (selection.format() == MediaView.Format.FILE) {
+            String name = java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(selection.fileName().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            builderRequest.header(MediaView.FILE_NAME_HEADER, name);
+        }
+        var request = builderRequest
                 .POST(java.net.http.HttpRequest.BodyPublishers.fromPublisher(source, bytes.length)).build();
         var transfer = client.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.ofInputStream());
         try {

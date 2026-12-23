@@ -6,6 +6,11 @@ protocol:
   max: 1
   handshake-timeout-ms: 5000
 client:
+  # On Paper/Leaf 1.21.11, restrict play to clients with ExpertBridge 5.0.0 or newer.
+  # Other clients see a download dialog and disconnect 30 seconds after it opens.
+  required: false
+  # Optional HTTPS download page for the dialog. Empty uses the matching GitHub release.
+  required-download-url: ''
   minimum-version: '2.0.0'
   # Recommend the matching Bridge client for the capabilities of this server build.
   recommended-version: '@bridgeRecommendedVersion@'

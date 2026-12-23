@@ -72,6 +72,9 @@ public interface ExpertBridgeApi extends BridgeInput, BridgeClients {
     default boolean hasSceneMedia(){return false;}
     default SceneMedia sceneMedia(){throw new UnsupportedOperationException("Scene media unavailable");}
 
+    default boolean hasCinematics() { return false; }
+    default Cinematics cinematics() { throw new UnsupportedOperationException("Cinematics unavailable"); }
+
     default boolean hasCameras() { return false; }
     default Cameras cameras() { throw new UnsupportedOperationException("Camera service unavailable"); }
 

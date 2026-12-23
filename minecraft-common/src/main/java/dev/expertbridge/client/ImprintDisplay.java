@@ -29,10 +29,10 @@ final class ImprintDisplay extends Display.ItemDisplay {
     @Override public boolean affectedByCulling(){return true;}
     @Override public AABB getBoundingBoxForCulling(){return getBoundingBox().inflate(4);}
     void install(NativeWorldPackets.Template value) {
-        if(Arrays.equals(last,value.imprintBytes()))return;
+        if(Arrays.equals(last,value.description()))return;
         var next=value.imprint();
         if(clip==null||!clip.skin().equals(next.skin()))appearance=skinLookup(next.skin());
-        previous=clip;previousStart=start;start=level().getGameTime();clip=next;last=value.imprintBytes();
+        previous=clip;previousStart=start;start=level().getGameTime();clip=next;last=value.description();
     }
     PlayerSkin skin(){return appearance.get();}
     private static Supplier<PlayerSkin> skinLookup(PlayerImprint.Skin skin) {

@@ -1,0 +1,2 @@
+package dev.expertbridge.core;
+public class BudgetStarvation {public static void main(String[] args)throws Exception {var f=new BudgetChecks.Fixture();for(int i=0;i<8;i++){var p=f.peer();f.offer(p,i+1,100,false);}f.ready();f.duringCurrent=()->f.ns.incrementAndGet();for(int tick=0;tick<10;tick++)f.pump(64,32700,5);System.out.println("after 10 pumps: sends="+f.success+", retained="+f.box.retainedJobs()+", callback-nanos="+f.ns.get());if(f.success!=8)throw new AssertionError("whole pre-scan repeatedly consumes budget, no peer dispatch progresses");}}

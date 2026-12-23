@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -48,6 +49,8 @@ final class ServerResourceProfiles implements ResourceProfiles {
         final Set<ActionId> pinned = new HashSet<>();
         final Set<ActionId> readyEntries = new HashSet<>();
         final Map<ActionId, Long> transferred = new HashMap<>();
+        final ItemState[] states;
+        Status snapshot;
 
         Work(Key key, ResourceProfilePlan profile, Session session, long started) {
             this.key = key;
@@ -55,6 +58,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
             this.session = session;
             this.started = started;
             this.progressedAt = started;
+            this.states = new ItemState[profile.evaluation().size()];
         }
     }
 
@@ -169,6 +173,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
                 throw new IllegalStateException("Cannot replace a pending vanilla pack with the same UUID");
             if (previous == null && offers.size() >= 32) throw new IllegalStateException("Provider pack limit");
             offers.put(pack.uuid(), new PackState(session, pack, ItemState.WAITING));
+            if (session.active()) nativePackOffered.accept(viewer, pack.uuid());
         }
 
         @Override public void packResult(UUID viewer, OrdinaryPack pack, boolean applied) {
@@ -250,6 +255,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
     private final Supplier<ServerPhysics> physics;
     private final LongSupplier now;
     private final Consumer<RuntimeException> errors;
+    private BiConsumer<UUID, UUID> nativePackOffered = (viewer, pack) -> {};
     private final Map<String, Registration> providers = new LinkedHashMap<>();
     private final Map<Key, Work> work = new LinkedHashMap<>();
     private final ArrayDeque<Work> pending = new ArrayDeque<>();
@@ -268,6 +274,11 @@ final class ServerResourceProfiles implements ResourceProfiles {
         this.physics = physics;
         this.now = now;
         this.errors = errors;
+    }
+
+    void nativePackOffers(BiConsumer<UUID, UUID> listener) {
+        thread();
+        nativePackOffered = Objects.requireNonNull(listener);
     }
 
     @Override public Provider provider(String namespace) {
@@ -329,23 +340,23 @@ final class ServerResourceProfiles implements ResourceProfiles {
                 continue;
             }
             try {
-                var state = inspect(current);
-                if (state.stage() == Stage.PREPARING) request(current);
-                if (state.stage() == Stage.READY && !current.announced) {
+                var stage = evaluate(current);
+                if (stage == Stage.PREPARING) request(current);
+                if (stage == Stage.READY && !current.announced) {
                     for (Entry entry : current.profile.preparation()) {
                         if (entry.artifact() instanceof VisualAsset asset) pin(current, asset);
                     }
                     retainCurrentBundles(current);
                     current.announced = true;
-                    var event = new CatalogReady(current.key.viewer(), state.profile(), state.revision(),
-                            state.ownerGeneration(), state.epoch(), state.backend());
+                    var event = new CatalogReady(current.key.viewer(), current.key.profile(), current.profile.profile().revision(),
+                            current.key.owner().generation, current.session.epoch(), current.session.backend());
                     for (var listener : List.copyOf(listeners)) {
                         if (work.get(current.key) != current) break;
                         try { listener.accept(event); }
                         catch (RuntimeException error) { errors.accept(error); }
                     }
-                } else if (state.stage() != Stage.READY) current.announced = false;
-                if (state.stage() == Stage.FALLBACK) releasePins(current);
+                } else if (stage != Stage.READY) current.announced = false;
+                if (stage == Stage.FALLBACK) releasePins(current);
             } finally {
                 if (work.get(current.key) == current && !current.expired) pending.addLast(current);
             }
@@ -391,7 +402,7 @@ final class ServerResourceProfiles implements ResourceProfiles {
             var request = profile == null ? null : work.get(new Key(owner, current.key.viewer(), id));
             Stage stage = profile == null ? Stage.COLLECTING : Stage.PREPARING;
             if (request != null && request.session.sameConnection(current.session)) {
-                stage = fresh ? inspect(request).stage() : request.stage;
+                stage = fresh ? evaluate(request) : request.stage;
                 if (stage == Stage.READY && !request.announced) stage = Stage.PREPARING;
             }
             identities.put(id, new Identity(revision, ownerGeneration));
@@ -464,14 +475,27 @@ final class ServerResourceProfiles implements ResourceProfiles {
     }
 
     private Status inspect(Work work) {
-        var states = new LinkedHashMap<ActionId, ItemState>();
+        var stage = evaluate(work);
+        if (work.snapshot == null) {
+            var evaluation = work.profile.evaluation();
+            var entries = HashMap.<ActionId, ItemState>newHashMap(evaluation.size());
+            for (int i = 0; i < evaluation.size(); i++) entries.put(evaluation.get(i).entry().id(), work.states[i]);
+            work.snapshot = statusOf(work.key.owner(), work.key.profile(), work.profile, work.session, stage, entries);
+        }
+        return work.snapshot;
+    }
+
+    private Stage evaluate(Work work) {
         long at = now.getAsLong();
         if (!work.wasReady && (at - work.started >= watchdogMillis || at - work.progressedAt >= idleMillis))
             work.expired = true;
         boolean ready = true, rejected = false, progressed = false;
-        for (Entry entry : work.profile.order()) {
+        var evaluation = work.profile.evaluation();
+        for (int i = 0; i < evaluation.size(); i++) {
+            var step = evaluation.get(i);
+            var entry = step.entry();
             ItemState state = raw(work, entry);
-            boolean required = work.profile.required().contains(entry.id());
+            boolean required = step.required();
             if (required && !work.expired) {
                 if (state == ItemState.READY) progressed |= work.readyEntries.add(entry.id());
                 if (entry.artifact() instanceof Bundle bundle) {
@@ -482,12 +506,15 @@ final class ServerResourceProfiles implements ResourceProfiles {
                     }
                 }
             }
-            for (ActionId dependency : entry.dependencies()) {
-                ItemState preceding = states.get(dependency);
+            for (int dependency : step.dependencies()) {
+                ItemState preceding = work.states[dependency];
                 if (preceding == ItemState.REJECTED) state = ItemState.REJECTED;
                 else if (preceding != ItemState.READY && state == ItemState.READY) state = ItemState.WAITING;
             }
-            states.put(entry.id(), state);
+            if (work.states[i] != state) {
+                work.states[i] = state;
+                work.snapshot = null;
+            }
             if (required) {
                 ready &= state == ItemState.READY;
                 rejected |= state == ItemState.REJECTED;
@@ -498,8 +525,10 @@ final class ServerResourceProfiles implements ResourceProfiles {
             if (progressed) work.progressedAt = at;
             work.wasReady = ready;
         }
-        work.stage = work.expired || rejected ? Stage.FALLBACK : ready ? Stage.READY : Stage.PREPARING;
-        return statusOf(work.key.owner(), work.key.profile(), work.profile, work.session, work.stage, states);
+        var stage = work.expired || rejected ? Stage.FALLBACK : ready ? Stage.READY : Stage.PREPARING;
+        if (work.stage != stage) work.snapshot = null;
+        work.stage = stage;
+        return stage;
     }
 
     private ItemState raw(Work work, Entry entry) {

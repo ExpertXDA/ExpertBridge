@@ -19,8 +19,10 @@ public final class WorldMath {
 
     private static double evaluateWithLimit(Expr expression,List<Double> parameters,double seconds,int index,long seed,double limit) {
         double[] stack = STACK.get();
-        int size = 0, instruction = 0;
-        for (Term term : expression.terms()) {
+        int size = 0;
+        var terms = expression.terms();
+        for (int instruction = 0; instruction < terms.size(); instruction++) {
+            Term term = terms.get(instruction);
             double value;
             switch (term.op()) {
                 case CONSTANT -> value = term.value();
@@ -63,7 +65,6 @@ public final class WorldMath {
                 }
             }
             stack[size++] = Double.isFinite(value) ? Math.clamp(value, -limit, limit) : 0;
-            instruction++;
         }
         return stack[0];
     }

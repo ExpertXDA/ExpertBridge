@@ -26,4 +26,52 @@ class UiPagesTest {
  @Test void providerLimitsHaveValidatedBounds(){assertEquals(64,UiPages.Limits.DEFAULT.maximumConcurrentRequests());assertEquals(5000,UiPages.Limits.DEFAULT.timeoutMillis());assertThrows(IllegalArgumentException.class,()->new UiPages.Limits(0,5000));assertThrows(IllegalArgumentException.class,()->new UiPages.Limits(257,5000));assertThrows(IllegalArgumentException.class,()->new UiPages.Limits(1,99));assertThrows(IllegalArgumentException.class,()->new UiPages.Limits(1,60001));assertDoesNotThrow(()->new UiPages.Limits(256,60000));}
  @Test void accessCallbackClosingWindowPreventsStartingProvider(){var calls=new java.util.concurrent.atomic.AtomicInteger();access=r->{if(calls.incrementAndGet()==2)owner.close(player,session);return true;};try(var binding=setup()){request(4);assertTrue(work.isEmpty());assertTrue(owner.document(player,session).isEmpty());}}
  @Test void accessCallbackDisablingParentCannotPublishAnEarlierEnabledTree(){var calls=new java.util.concurrent.atomic.AtomicInteger();access=r->{if(calls.incrementAndGet()==3)disableParent();return true;};try(var binding=setup()){request(4);work.getFirst().complete(rows(4));finish();var current=owner.document(player,session).orElseThrow();assertFalse(current.enabled("records"));assertEquals(0,((UiDocument.VirtualPage)current.index().get("records").control()).start());assertTrue(errors.isEmpty());}}
+
+ @Test
+ void aNewGenerationCanLoadBeforeTheOldProviderSettles() {
+     try (var binding = setup()) {
+         request(4);
+         requestNewGeneration();
+         assertEquals(2, work.size(), "The obsolete provider must not block a new data set when capacity is available");
+
+         work.get(1).complete(rows(8));
+         finish();
+         assertEquals(8, page().start());
+         assertEquals(1, page().generation());
+
+         work.getFirst().complete(rows(4));
+         finish();
+         assertEquals(8, page().start());
+         assertEquals("row-8", owner.document(player, session).orElseThrow().root().children().getFirst().key());
+         assertTrue(errors.isEmpty());
+     }
+ }
+
+ @Test
+ void aSupersededGenerationStillHoldsItsProviderCapacity() {
+     limits = new UiPages.Limits(1, 5000);
+     try (var binding = setup()) {
+         request(4);
+         requestNewGeneration();
+         assertEquals(1, work.size());
+         work.getFirst().complete(rows(4));
+         finish();
+         assertEquals(2, work.size());
+         assertEquals(0, page().start());
+         work.get(1).complete(rows(8));
+         finish();
+         assertEquals(8, page().start());
+         assertTrue(errors.isEmpty());
+     }
+ }
+
+ private void requestNewGeneration() {
+     var document = owner.document(player, session).orElseThrow();
+     var list = UiNodes.node("records", UiDocument.Kind.LIST).size(110, 40)
+             .page(20, 0, 4, 18, 1).action(new ActionId("demo:page"))
+             .add(rows(0).toArray(UiDocument.Node[]::new)).build();
+     assertTrue(owner.update(player, session, UiTrees.replace(document, "records", list)));
+     service.receive(player, new Wire.UiReady(1, session, 2));
+     service.receive(player, new Wire.UiAction(1, session, 2, sequence++, "records", new Uis.PageRequest(1, 8).value()));
+ }
 }

@@ -19,6 +19,42 @@ class UiDocumentTest {
         var button = new UiDocument.Node("button", UiDocument.Kind.BUTTON, bounds, "Run", new ActionId("other:run"), true, List.of());
         assertThrows(IllegalArgumentException.class, () -> document(List.of(button)));
     }
+
+    @Test void shortcutTargetsMustExistAndChordsMustBeUnique() {
+        var button = new UiDocument.Node("run", UiDocument.Kind.BUTTON, bounds, "Run", new ActionId("test:run"), true, List.of());
+        var doc = document(List.of(button, text("label")));
+        var lower = new UiShortcut("run", 'r', UiShortcut.Modifier.CONTROL);
+        var upper = new UiShortcut("run", 'R', UiShortcut.Modifier.CONTROL);
+        assertEquals(upper, lower);
+        assertThrows(IllegalArgumentException.class, () -> doc.withShortcuts(List.of(lower, upper)));
+        assertThrows(IllegalArgumentException.class, () -> doc.withShortcuts(List.of(new UiShortcut("missing", 'D', UiShortcut.Modifier.ALT))));
+        assertThrows(IllegalArgumentException.class, () -> doc.withShortcuts(List.of(new UiShortcut("label", 'D', UiShortcut.Modifier.ALT))));
+        assertThrows(IllegalArgumentException.class, () -> new UiShortcut("run", '\u00e9', UiShortcut.Modifier.CONTROL));
+    }
+
+    @Test void shortcutsRoundTripAndOlderSchemasKeepTheButton() {
+        var button = new UiDocument.Node("run", UiDocument.Kind.BUTTON, bounds, "Run", new ActionId("test:run"), true, List.of());
+        var doc = document(List.of(button)).withShortcuts(List.of(
+                new UiShortcut("run", '2', UiShortcut.Modifier.CONTROL, true),
+                new UiShortcut("run", 'M', UiShortcut.Modifier.ALT)));
+        var snapshot = new UiWire.Snapshot(UUID.randomUUID(), 1, 2, doc);
+        byte[] current = UiWire.encode(snapshot);
+        assertEquals(current.length, UiWire.encodedSize(snapshot));
+        assertEquals(snapshot, UiWire.decode(current));
+        var old = UiWire.decode(UiWire.encode(snapshot, UiHudPlacement.SCHEMA));
+        assertEquals(doc.root(), old.document().root());
+        assertTrue(old.document().shortcuts().isEmpty());
+        assertEquals(doc.minimumSchema(), old.document().minimumSchema());
+    }
+
+    @Test void replacingASubtreeKeepsOnlyShortcutsWithRemainingButtons() {
+        var button = new UiDocument.Node("run", UiDocument.Kind.BUTTON, bounds, "Run", new ActionId("test:run"), true, List.of());
+        var shortcut = new UiShortcut("run", 'R', UiShortcut.Modifier.CONTROL);
+        var doc = document(List.of(button, text("label"))).withShortcuts(List.of(shortcut));
+        var updated = UiTrees.replace(doc, "label", text("label"));
+        assertEquals(List.of(shortcut), updated.shortcuts());
+        assertTrue(UiTrees.replace(updated, "run", text("run")).shortcuts().isEmpty());
+    }
     @Test void immutableDataAndFiniteGeometry() {
         var nodes = new ArrayList<UiDocument.Node>(); nodes.add(text("one"));
         var doc = document(nodes); nodes.clear(); assertEquals(2, doc.index().size());

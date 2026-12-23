@@ -66,6 +66,7 @@ final class RemoteGraphNode extends BridgeButton {
         if (!down) return;
         down = false;
         double dx = event.x() - pointerX, dy = event.y() - pointerY;
+        if (movable) setPosition(originalX, originalY);
         if (Math.hypot(dx, dy) > 3) {
             if (movable) {
                 int x = (int) Math.clamp(Math.round(worldX + dx / zoom), -4096, 4096),

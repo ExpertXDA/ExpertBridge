@@ -7,6 +7,7 @@
 | Выбор платформы и проверенной комбинации | [Совместимость](COMPATIBILITY.md) |
 | Границы модулей и владельцы состояния | [Архитектура](ARCHITECTURE.md) |
 | Java API и рабочий пример | [Java SDK](API.md), [Spring-chain](../../../examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java) |
+| Блоки, предметы, мобы и визуальные сцены | [Публичный API контента](FOUNDATION_CONTENT_API.md), [кастомные предметы и броня](CUSTOM_ITEMS.md) |
 | Готовность ресурсов до запуска эффекта | [ResourceProfiles](RESOURCE_PROFILES.md), [подготовка пакета](RESOURCE_PREPARATION.md), [каталог моделей](AUTHORED_MESH_CATALOG.md), [GUI-ресурсы](GUI_RESOURCE_BUNDLES.md) |
 | Переносимый модуль движения | [Physics ABI v1](PHYSICS_ABI_V1.md) |
 | Анимации, камера и аватары | [Animations](ANIMATION_API.md), [Камера](CAMERA_API.md), [управление актёром](ACTOR_CONTROL_API.md), [Avatar Contacts](AVATAR_CONTACTS_API.md) |

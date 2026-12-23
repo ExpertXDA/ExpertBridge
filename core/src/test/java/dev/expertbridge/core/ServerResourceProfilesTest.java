@@ -50,10 +50,15 @@ class ServerResourceProfilesTest {
         assertTrue(events.isEmpty());
 
         visuals.catalogReady(viewer, new Wire.ResourceCatalog(13, "test", archive.hash(), 1));
-        assertEquals(ItemState.WAITING, owner.status(viewer, PROFILE).entries().get(BUNDLE));
+        var waiting = owner.status(viewer, PROFILE);
+        assertEquals(ItemState.WAITING, waiting.entries().get(BUNDLE));
         owner.packResult(viewer, pack, true);
         profiles.tick();
         profiles.tick();
+        var ready = owner.status(viewer, PROFILE);
+        assertEquals(Stage.READY, ready.stage());
+        assertEquals(ItemState.READY, ready.entries().get(BUNDLE));
+        assertEquals(ItemState.WAITING, waiting.entries().get(BUNDLE));
         assertEquals(List.of(new CatalogReady(viewer, PROFILE, 1, owner.generation(), 13, "lobby")), events);
     }
 

@@ -1,0 +1,1 @@
+package dev.expertbridge.client;import java.util.*;public class ClientAvatarRuntime{public static long generation=1;public static long frameGeneration(){return generation;}public static Object frame(UUID id){return new Object();}public static Map<String,Double> channels(UUID id){return Map.of();}}

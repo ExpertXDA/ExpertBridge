@@ -3,6 +3,7 @@ package dev.expertbridge.client;
 import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.Wire;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.SequencedMap;
 
@@ -31,20 +32,41 @@ final class ClientResourceReadiness {
         return true;
     }
 
-    Wire.Packet poll(long now) {
+    Wire.Packet poll(long now, boolean batchSupported) {
         if (now < nextSend) return null;
+        var packet = take(now);
+        if (packet == null) return null;
+        nextSend = now + SEND_INTERVAL_MS;
+        if (!batchSupported || !(packet instanceof Wire.VisualAssetReady first)
+                || !nextVisual(now, first.epoch())) return packet;
+
+        var entries = new ArrayList<Wire.VisualAssetReady>(Wire.VisualReadyBatch.MAX_ENTRIES);
+        entries.add(first);
+        do {
+            entries.add((Wire.VisualAssetReady) take(now));
+        } while (entries.size() < Wire.VisualReadyBatch.MAX_ENTRIES && nextVisual(now, first.epoch()));
+        return new Wire.VisualReadyBatch(first.epoch(), entries);
+    }
+
+    private boolean nextVisual(long now, long epoch) {
+        var first = pending.firstEntry();
+        if (first != null) return first.getValue() instanceof Wire.VisualAssetReady ready && ready.epoch() == epoch;
+        var retry = retries.firstEntry();
+        return retry != null && now >= retry.getValue().due()
+                && retry.getValue().packet() instanceof Wire.VisualAssetReady ready && ready.epoch() == epoch;
+    }
+
+    private Wire.Packet take(long now) {
         var first = pending.pollFirstEntry();
         if (first != null) {
             var packet = first.getValue();
             retries.put(first.getKey(), new Retry(packet, now + RETRY_INTERVAL_MS));
             if (retries.size() > CAPACITY) retries.pollFirstEntry();
-            nextSend = now + SEND_INTERVAL_MS;
             return packet;
         }
         var retry = retries.firstEntry();
         if (retry == null || now < retry.getValue().due()) return null;
         retries.pollFirstEntry();
-        nextSend = now + SEND_INTERVAL_MS;
         return retry.getValue().packet();
     }
 

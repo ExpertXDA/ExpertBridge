@@ -16,4 +16,10 @@ public interface EditBoxAccessor {
 
     @Accessor("displayPos")
     void bridge$display(int position);
+
+    @Accessor("textX")
+    void bridge$textX(int position);
+
+    @Accessor("textY")
+    void bridge$textY(int position);
 }

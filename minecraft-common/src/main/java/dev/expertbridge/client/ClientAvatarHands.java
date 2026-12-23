@@ -15,7 +15,7 @@ public final class ClientAvatarHands {
  public static void equipment(EquipmentLayerRenderer value){equipment=value;}
  @SuppressWarnings({"rawtypes","unchecked"})
  public static boolean submit(AbstractClientPlayer actor,float partial,InteractionHand hand,PoseStack poses,SubmitNodeCollector collector){
-  if(equipment==null)return false;
+  if(equipment==null||!ClientAvatars.hasBindings())return false;
   var minecraft=Minecraft.getInstance();EntityRenderer renderer=minecraft.getEntityRenderDispatcher().getRenderer(actor);
   if(!(renderer.createRenderState(actor,partial) instanceof AvatarRenderState state))return false;
   var profile=ClientAvatars.profile(state);var frame=ClientAvatarRuntime.frame(state);

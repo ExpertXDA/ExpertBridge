@@ -1,0 +1,13 @@
+name: ExpertBridgeContentDemo
+version: ${bridgeVersion}
+main: dev.expertbridge.contentdemo.ContentDemo
+api-version: '1.21.11'
+depend: [ExpertBridge]
+commands:
+  bridgecontentdemo:
+    description: Open the portable ExpertBridge content demonstrations
+    usage: /bridgecontentdemo <station|slots|hud|map|scene|world|pack|kit|charge|relay|flow|blueprint|salute|cast|close>
+    permission: expertbridge.content-demo
+permissions:
+  expertbridge.content-demo:
+    default: op

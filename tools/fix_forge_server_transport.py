@@ -1,0 +1,8 @@
+from pathlib import Path
+p=Path('evidence/native-forge-server.log')
+s=p.read_text(encoding='utf-8',errors='replace').splitlines()
+for line in s:
+ if any(x in line for x in ['Caused by:','Unknown custom','NATIVE_PROBE','Exception:']):print(line[:400])
+p=Path('minecraft-common/src/main/java/dev/expertbridge/minecraft/NativeServer.java');s=p.read_text(encoding='utf-8').replace('private static BridgeServer bridge;', 'private static java.util.function.BiConsumer<ServerPlayer,byte[]> mainTransport=(p,b)->p.connection.send(new ClientboundCustomPayloadPacket(new BridgePayload(b)));private static java.util.function.BiConsumer<ServerPlayer,byte[]> internalTransport=(p,b)->p.connection.send(new ClientboundCustomPayloadPacket(new InternalPayload(b)));\n public static void transport(java.util.function.BiConsumer<ServerPlayer,byte[]> main,java.util.function.BiConsumer<ServerPlayer,byte[]> internal){mainTransport=main;internalTransport=internal;}\n private static BridgeServer bridge;')
+s=s.replace('p.connection.send(new ClientboundCustomPayloadPacket(new InternalPayload(bytes)))','internalTransport.accept(p,bytes)').replace('player.connection.send(new ClientboundCustomPayloadPacket(new BridgePayload(bytes)))','mainTransport.accept(player,bytes)');p.write_text(s,encoding='utf-8')
+p=Path('forge/src/main/java/dev/expertbridge/forge/ForgeBridge.java');s=p.read_text(encoding='utf-8').replace('public ForgeBridge(){','public ForgeBridge(){NativeServer.transport((p,b)->CHANNEL.send(new BridgePayload(b),p.connection.getConnection()),(p,b)->CHANNEL.send(new InternalPayload(b),p.connection.getConnection()));');p.write_text(s,encoding='utf-8')

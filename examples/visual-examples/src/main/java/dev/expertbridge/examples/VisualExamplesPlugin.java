@@ -16,6 +16,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
     private Visuals visuals;
     private SpringExample springs;
     private MultimediaExample multimedia;
+    private AuthoredMobExample authoredMobs;
     private final Map<UUID, Set<UUID>> instances = new HashMap<>();
 
     @Override
@@ -24,6 +25,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
         visuals = bridge.visuals();
         MobAttachmentExample.register(visuals);
         WorldAnchorExample.register(visuals);
+        authoredMobs = new AuthoredMobExample(this, visuals);
         Objects.requireNonNull(getCommand("bridgevisual")).setExecutor(this);
         Bukkit.getPluginManager().registerEvents(this, this);
         if (bridge.hasPhysics()) springs = new SpringExample(this, bridge);
@@ -48,6 +50,16 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
             }
             if (!visuals.supported(viewer.getUniqueId()))
                 throw new IllegalStateException("Client has not consented to visual protocol v1");
+            if (args[0].equals("authored") && args.length == 3) {
+                authoredMobs.bind(viewer, UUID.fromString(args[2]));
+                sender.sendMessage("Authored mob bound");
+                return true;
+            }
+            if (args[0].equals("authored-play") && args.length == 3) {
+                authoredMobs.play(viewer.getUniqueId(), args[2]);
+                sender.sendMessage("Playing authored clip " + args[2]);
+                return true;
+            }
             if (instances.getOrDefault(viewer.getUniqueId(), Set.of()).size() >= 16)
                 throw new IllegalStateException("Clear previous examples first");
             String dimension = viewer.getWorld().getKey().toString();
@@ -80,6 +92,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
     }
 
     private void clear(UUID viewer) {
+        if (authoredMobs != null) authoredMobs.clear(viewer);
         for (UUID id : instances.getOrDefault(viewer, Set.of())) visuals.remove(viewer, id);
         instances.remove(viewer);
     }
@@ -91,6 +104,7 @@ public final class VisualExamplesPlugin extends JavaPlugin implements CommandExe
 
     @Override
     public void onDisable() {
+        if (authoredMobs != null) authoredMobs.close();
         if (springs != null) springs.close();
         if (multimedia != null) multimedia.close();
         if (visuals == null) return;

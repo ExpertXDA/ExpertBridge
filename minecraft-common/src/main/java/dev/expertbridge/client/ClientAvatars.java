@@ -39,8 +39,15 @@ public final class ClientAvatars {
   if(entity==client.player){name=client.player.getGameProfile().name();var connection=client.getConnection();var info=connection==null?null:connection.getPlayerInfoIgnoreCase(name);if(info!=null)profile=info.getProfile().id();}
   return new ActorIdentity(entity.getUUID(),name,profile);
  }
- public static void extract(LivingEntity entity,LivingEntityRenderState state){actors.put(state,identity(entity));}
+ public static void extract(LivingEntity entity, LivingEntityRenderState state) {
+  if (bindings.isEmpty()) {
+   if (!actors.isEmpty()) actors.clear();
+   return;
+  }
+  actors.put(state, identity(entity));
+ }
  public static boolean isLocalActor(LivingEntityRenderState state){ActorIdentity actor=actors.get(state);return actor!=null&&actor.localName()!=null;}
+ static boolean hasBindings() { return !bindings.isEmpty(); }
  public static Avatars.Profile profile(String hash){Asset a=assets.get(hash);return a==null?null:a.profile;}
  public static Avatars.Profile profile(LivingEntityRenderState state){var preview=ClientNativeAppearance.previewProfile(state);if(preview!=null)return preview;var binding=binding(state);Asset a=binding==null?null:assets.get(binding.profileHash());return a==null?null:ClientAvatarFreeTouchRender.effective(binding.token(),a.profile);}
  public static Avatars.Profile profile(UUID actor){Live selected=select(id->matchesActor(actor,id));Asset a=selected==null?null:assets.get(selected.binding.profileHash());return a==null?null:ClientAvatarFreeTouchRender.effective(selected.binding.token(),a.profile);}

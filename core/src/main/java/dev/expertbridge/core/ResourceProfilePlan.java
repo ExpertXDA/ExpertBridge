@@ -12,11 +12,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
 
 /** Validated publication data. Viewer preparation and leases belong to the coordinator. */
-record ResourceProfilePlan(Profile profile, List<Entry> order, Set<ActionId> required, List<Entry> preparation,
+record ResourceProfilePlan(Profile profile, List<Step> evaluation, List<Entry> preparation,
                            List<Bundle> declaredBundles, List<Bundle> requiredBundles) {
+    record Step(Entry entry, int[] dependencies, boolean required) {}
+
     private static final long MAX_ESTIMATED_CPU = 256L << 20;
     private static final long MAX_ESTIMATED_GPU = 256L << 20;
 
@@ -61,7 +62,16 @@ record ResourceProfilePlan(Profile profile, List<Entry> order, Set<ActionId> req
                 .filter(entry -> required.contains(entry.id())
                         && !(entry.artifact() instanceof OrdinaryPack || entry.artifact() instanceof AudioBank))
                 .toList();
-        return new ResourceProfilePlan(profile, List.copyOf(order), Set.copyOf(required), preparation,
+        // Each dependency comes before its consumer, so viewer state can be evaluated in a single array.
+        var indices = new HashMap<ActionId, Integer>();
+        var evaluation = new ArrayList<Step>(order.size());
+        for (Entry entry : order) {
+            var dependencies = new int[entry.dependencies().size()];
+            for (int i = 0; i < dependencies.length; i++) dependencies[i] = indices.get(entry.dependencies().get(i));
+            indices.put(entry.id(), evaluation.size());
+            evaluation.add(new Step(entry, dependencies, required.contains(entry.id())));
+        }
+        return new ResourceProfilePlan(profile, List.copyOf(evaluation), preparation,
                 bundles(order), bundles(preparation));
     }
 

@@ -101,7 +101,8 @@ final class BridgeVideoSourceScreen extends Screen {
     }
 
     private Component qualityLabel() {
-        return ClientBridge.text("media_capture_quality", quality.height, quality.fps);
+        var settings = quality.settings();
+        return ClientBridge.text("media_capture_quality", settings.height(), settings.fps());
     }
 
     private void previewSource() {

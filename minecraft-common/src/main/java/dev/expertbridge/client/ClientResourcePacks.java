@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import dev.expertbridge.mixin.TextureManagerAccess;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -7,13 +8,17 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.SimpleTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.*;
 import net.minecraft.server.packs.metadata.MetadataSectionType;
 import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.server.packs.resources.IoSupplier;
+import net.minecraft.server.packs.resources.ResourceManager;
 
 /** Bounded session-only GUI resources received through the encrypted bundle channel. */
 public final class ClientResourcePacks {
@@ -26,6 +31,8 @@ public final class ClientResourcePacks {
         CompletableFuture<Void> stage(StagedChange change);
         CollectionWindow open();
         void expectVanilla(UUID pack);
+        default boolean supportsNativePackBatches() { return false; }
+        default void sealVanillaBatch(Set<UUID> packs) {}
         default void showProgress(String id, String stage, long completed, long total) {}
         default void hideProgress(String id) {}
     }
@@ -40,7 +47,7 @@ public final class ClientResourcePacks {
     private static CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private static long generation;
     private static long releaseRevision, refreshedRevision;
-    private static boolean releaseRefreshQueued;
+    private static boolean releaseRefreshQueued, nativeDisconnectUnmounted;
     private static int queued;
     private static Coordination coordinator;
     private static CollectionWindow initialEnrollment;
@@ -55,6 +62,12 @@ public final class ClientResourcePacks {
     }
     static void expectVanilla(UUID pack) {
         if (coordinator != null) coordinator.expectVanilla(pack);
+    }
+    static boolean supportsNativePackBatches() {
+        return coordinator != null && coordinator.supportsNativePackBatches();
+    }
+    static void sealVanillaBatch(List<UUID> packs) {
+        if (supportsNativePackBatches()) coordinator.sealVanillaBatch(Set.copyOf(packs));
     }
     static void openInitialEnrollment() {
         if (coordinator == null || initialEnrollment != null) return;
@@ -123,11 +136,25 @@ public final class ClientResourcePacks {
 
     static CompletableFuture<Void> install(String namespace, String hash, Map<Identifier,byte[]> assets,
                                            BooleanSupplier active) {
+        if (assets.isEmpty() && !packs.containsKey(namespace)) {
+            // Mesh and audio bundles do not change the native resource stack.
+            finishPlan(namespace, hash);
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!assets.isEmpty()) {
+            var nativePacks = Minecraft.getInstance().getResourceManager().listPacks()
+                    .filter(pack -> !(pack instanceof MemoryPack)).toList();
+            String conflict = isolationConflict(nativePacks, namespace, assets.keySet());
+            if (conflict != null) {
+                finishPlan(namespace, hash);
+                ClientBridge.recordError(conflict + " (" + namespace + ")");
+                return CompletableFuture.failedFuture(new IllegalArgumentException(conflict));
+            }
+        }
         if (coordinator != null) {
             try { return stageInstall(namespace, hash, assets, active); }
             finally { finishPlan(namespace, hash); }
         }
-        if(assets.isEmpty() && !packs.containsKey(namespace)) return CompletableFuture.completedFuture(null);
         if(queued>=2) return CompletableFuture.failedFuture(new IllegalStateException("GUI reload queue full"));
         queued++;
         long token=generation;
@@ -152,6 +179,8 @@ public final class ClientResourcePacks {
                 if(token==generation && active.getAsBoolean()) {
                     if (failure == null) {
                         reloads.applied();
+                        if (!assets.isEmpty() && !sameAssets(packs.get(namespace), assets))
+                            return CompletableFuture.<Void>failedFuture(new IllegalStateException("GUI resources were not mounted"));
                         if (!assets.isEmpty()) ready.add(namespace);
                     }
                     else { putPack(namespace, hash, Map.of()); ready.remove(namespace); }
@@ -209,7 +238,9 @@ public final class ClientResourcePacks {
         return coordinator.stage(change).thenRun(() -> {
             if (session != generation || !active.getAsBoolean()) return;
             if (change.published) reloads.applied();
-            if (!assets.isEmpty() && sameAssets(packs.get(namespace), assets)) ready.add(namespace);
+            if (!assets.isEmpty() && !sameAssets(packs.get(namespace), assets))
+                throw new IllegalStateException("GUI resources were not mounted");
+            if (!assets.isEmpty()) ready.add(namespace);
         });
     }
 
@@ -302,7 +333,14 @@ public final class ClientResourcePacks {
         return total;
     }
     private static long fontCount(Map<Identifier,byte[]> assets) { return assets.keySet().stream().filter(id->id.getPath().endsWith(".ttf")).count(); }
-    static void clear() {
+    public static void beforeNativeDisconnect() {
+        if (!packs.isEmpty() || refreshedRevision < releaseRevision) {
+            clearSession();
+            nativeDisconnectUnmounted = true;
+        }
+    }
+
+    private static boolean clearSession() {
         sealInitialEnrollment();
         if (coordinator != null)
             for (String namespace : visibleLoading.keySet()) coordinator.hideProgress("expertbridge:" + namespace);
@@ -314,6 +352,18 @@ public final class ClientResourcePacks {
         releaseRefreshQueued = false;
         refreshedRevision = releaseRevision = 0;
         packs.clear(); mounted.clear(); ready.clear();
+        return changed;
+    }
+
+    static void clear() {
+        boolean changed = clearSession();
+        if (nativeDisconnectUnmounted) {
+            nativeDisconnectUnmounted = false;
+            // A native server-pack reload may have already dropped the same session assets.
+            try (var current = Minecraft.getInstance().getResourceManager().listPacks()) {
+                changed |= current.anyMatch(MemoryPack.class::isInstance);
+            }
+        }
         if (!changed) return;
         if (coordinator != null) {
             coordinator.stage(new StagedChange() {
@@ -325,26 +375,78 @@ public final class ClientResourcePacks {
         }
     }
     public static List<PackResources> append(List<PackResources> original) {
-        if(packs.isEmpty())return original;
-        List<PackResources> out=new ArrayList<>(original);
-        packs.forEach((namespace,assets)->{
-            requireIsolatedNamespace(original, namespace, assets.keySet());
-            out.add(new MemoryPack(namespace,assets));
-        });
+        if (packs.isEmpty()) return original;
+        List<PackResources> out = new ArrayList<>(original);
+        for (var entries = packs.entrySet().iterator(); entries.hasNext();) {
+            var entry = entries.next();
+            String namespace = entry.getKey();
+            String conflict = isolationConflict(original, namespace, entry.getValue().keySet());
+            if (conflict == null) {
+                out.add(new MemoryPack(namespace, entry.getValue()));
+                continue;
+            }
+            entries.remove();
+            String hash = mounted.remove(namespace);
+            if (ready.remove(namespace)) ClientResourceBundle.guiPackRevoked(namespace, hash);
+            ClientBridge.recordError(conflict + " (" + namespace + ")");
+        }
         return out;
     }
-    static void requireIsolatedNamespace(List<PackResources> original, String namespace,
-                                         Collection<Identifier> assets) {
+
+    public static List<PackResources> appendForReload(List<PackResources> original, ResourceManager previous) {
+        var next = append(original);
+        var client = Minecraft.getInstance();
+        if (client == null || client.getResourceManager() != previous) return next;
+        var manager = client.getTextureManager();
+        if (manager == null) return next;
+        var registered = ((TextureManagerAccess) manager).bridge$registeredTextures();
+        // Inspect the existing bindings without lazily loading textures or touching custom texture objects.
+        var textures = registered.entrySet().stream()
+                .filter(entry -> entry.getValue().getClass() == SimpleTexture.class
+                        && ((SimpleTexture) entry.getValue()).resourceId().equals(entry.getKey()))
+                .map(Map.Entry::getKey);
+        retireMissingTextures(previous, next, textures, manager::release);
+        return next;
+    }
+
+    static void retireMissingTextures(ResourceManager previous, List<PackResources> next,
+                                      Stream<Identifier> textures, Consumer<Identifier> release) {
+        Set<PackResources> retired = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<String> namespaces = new HashSet<>();
+        try (var oldPacks = previous.listPacks()) {
+            oldPacks.filter(pack -> pack.location().source() == PackSource.SERVER)
+                    .filter(pack -> next.stream().noneMatch(replacement -> retainsPack(pack, replacement)))
+                    .forEach(pack -> {
+                        retired.add(pack);
+                        namespaces.addAll(pack.getNamespaces(PackType.CLIENT_RESOURCES));
+                    });
+        }
+        if (retired.isEmpty()) return;
+        // Collect first. Releasing a binding mutates TextureManager's registration map.
+        textures.filter(id -> namespaces.contains(id.getNamespace()))
+                .filter(id -> previous.getResource(id).filter(resource -> retired.contains(resource.source())).isPresent())
+                .filter(id -> next.stream().noneMatch(pack -> pack.getResource(PackType.CLIENT_RESOURCES, id) != null))
+                .toList().forEach(release);
+    }
+
+    private static boolean retainsPack(PackResources old, PackResources next) {
+        if (old instanceof MemoryPack previous)
+            return next instanceof MemoryPack replacement && previous.namespace().equals(replacement.namespace())
+                    && previous.assets() == replacement.assets();
+        return next.location().source() == PackSource.SERVER && old.packId().equals(next.packId());
+    }
+    static String isolationConflict(List<PackResources> original, String namespace, Collection<Identifier> assets) {
         for (PackResources pack : original) {
             if (pack.getNamespaces(PackType.CLIENT_RESOURCES).contains(namespace)) {
-                throw new IllegalArgumentException("GUI namespace already owned by client resources");
+                return "GUI namespace already owned by client resources";
             }
             for (Identifier asset : assets) {
                 if (pack.getResource(PackType.CLIENT_RESOURCES, asset) != null) {
-                    throw new IllegalArgumentException("GUI asset already owned by client resources");
+                    return "GUI asset already owned by client resources";
                 }
             }
         }
+        return null;
     }
     private record MemoryPack(String namespace,Map<Identifier,byte[]> assets) implements PackResources {
         public IoSupplier<InputStream> getRootResource(String... path) { return null; }

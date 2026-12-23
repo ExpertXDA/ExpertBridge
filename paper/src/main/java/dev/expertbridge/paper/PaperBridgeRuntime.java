@@ -25,6 +25,7 @@ final class PaperBridgeRuntime {
     private final BridgeServer standalone;
     private final RemoteApi remote;
     private final PaperMultimedia multimedia;
+    private final PaperItemStores itemStores;
     private ServerAnimations animations;
     private boolean outboundClosed;
 
@@ -40,6 +41,7 @@ final class PaperBridgeRuntime {
             throw new IllegalArgumentException("This build implements only protocol 1");
         }
         String serverId = config.getString("identity.server-id", "survival");
+        itemStores = new PaperItemStores(plugin, serverId);
         if (config.getBoolean("proxy.enabled", false)) {
             standalone = null;
             multimedia = null;
@@ -49,16 +51,21 @@ final class PaperBridgeRuntime {
                             config.getString("proxy.shared-secret", ""),
                             (id, bytes) -> send(id, InternalWire.CHANNEL, bytes),
                             this::listenerFailed);
+            remote.installItemStores(itemStores);
             plugin.getLogger().info("Outbound transport mode: LEGACY (Paper proxy relay; async preparation and protected dispatch are not configured here)");
             return;
         }
 
         remote = null;
+        String minimum = config.getString("client.minimum-version", ModVersion.DEFAULT_CLIENT_MINIMUM);
+        if (config.getBoolean("client.required") && !PaperClientRequirement.meetsMinimum(minimum)) {
+            minimum = PaperClientRequirement.MINIMUM_VERSION;
+        }
         standalone =
                 new BridgeServer(
                         config.getString("identity.network-id", "standalone"),
                         serverId,
-                        config.getString("client.minimum-version", ModVersion.DEFAULT_CLIENT_MINIMUM),
+                        minimum,
                         config.getInt("limits.max-actions-per-player", 128),
                         config.getInt("limits.max-input-events-per-second", 40),
                         config.getLong("protocol.handshake-timeout-ms", 5000),
@@ -76,7 +83,12 @@ final class PaperBridgeRuntime {
                         },
                         PaperBridgeRuntime::now,
                         this::listenerFailed, config.getBoolean("transport.async-preparation", true));
+        standalone.installItemStores(itemStores);
         standalone.warningOnce(config.getBoolean("client.warning-once-per-network-session", true));
+        standalone.cinematicDimensions(id -> {
+            var player = Bukkit.getPlayer(id);
+            return player == null ? null : player.getWorld().getKey().toString();
+        });
         standalone.manifestBudget(config.getInt("limits.max-manifest-bytes", 65536));
         standalone.resourceProfileTimeouts(config.getLong("resources.startup-idle-ms", 60_000),
                 config.getLong("resources.startup-watchdog-ms", 180_000));
@@ -110,12 +122,18 @@ final class PaperBridgeRuntime {
         return standalone != null ? standalone : remote;
     }
 
+    PaperItemStores itemStores() { return itemStores; }
+
     boolean hasLocalEnrollment() {
         return standalone != null;
     }
 
     void initialEnrollmentOpened(java.util.function.Consumer<UUID> listener) {
         standalone.initialEnrollmentOpened(listener);
+    }
+
+    void finishNativePackBatch(UUID player) {
+        api().visuals().finishVanillaPackBatch(player);
     }
 
     ServerAnimations animations() {
@@ -150,7 +168,14 @@ final class PaperBridgeRuntime {
         if (multimedia != null) multimedia.tick();
     }
 
+    void prepareBlockFramesAtTickEnd(PaperCustomBlocks blocks) {
+        if (standalone != null && isOwnerThread()
+                && standalone.outboundRuntimeMode() == BridgeServer.OutboundRuntimeMode.ASYNC_PREPARATION_AND_PROTECTED_DISPATCH
+                && blocks.flushChangedModels()) standalone.preparePendingBlockFrames();
+    }
+
     void releaseMultimedia(String consumer) { if (multimedia != null) multimedia.release(consumer); }
+    void releaseCinematics(String consumer) { if (standalone != null) standalone.releaseCinematics(consumer); }
     void closeMultimedia() { if (multimedia != null) multimedia.close(); }
     String multimediaStatus() { return multimedia == null ? "Multimedia unavailable" : multimedia.status(); }
 

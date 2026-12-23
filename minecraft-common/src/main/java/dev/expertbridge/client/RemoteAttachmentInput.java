@@ -3,6 +3,7 @@ package dev.expertbridge.client;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.expertbridge.api.AttachmentInput;
 import dev.expertbridge.api.MediaView;
+import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -65,14 +66,30 @@ final class RemoteAttachmentInput extends AbstractWidget {
         boolean expired() { return lease.expiresAtMillis() <= System.currentTimeMillis(); }
 
         void pick(Callable<byte[]> userInput) {
+            AttachmentInput input = lease;
+            pickSelection(() -> {
+                byte[] data = userInput.call();
+                return data == null ? null : UiImageTransfer.inspect(data, input);
+            });
+        }
+
+        void pickFile(Callable<Path> userInput) {
+            int limit = lease.maximumBytes();
+            pickSelection(() -> {
+                Path path = userInput.call();
+                if (path == null) return null;
+                byte[] data = read(path, limit);
+                if (data.length == 0) throw new IOException("Empty attachment");
+                return new UiImageTransfer.Selection(data, MediaView.Format.FILE, null,
+                        FileAttachmentLabel.safeName(path.getFileName().toString()));
+            });
+        }
+
+        private void pickSelection(Callable<UiImageTransfer.Selection> selection) {
             if (expired() || choosing != null || uploading != null || receipt != null) return;
             clear();
-            AttachmentInput input = lease;
             try {
-                choosing = WORKERS.submit(() -> {
-                    byte[] data = userInput.call();
-                    return data == null ? null : UiImageTransfer.inspect(data, input);
-                });
+                choosing = WORKERS.submit(selection);
             } catch (RejectedExecutionException full) { failed = true; }
         }
 
@@ -196,6 +213,9 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
     private final State state;
     private final Font font;
+    private UiPresentation presentation = UiPresentation.DEFAULTS;
+
+    void style(UiPresentation style) { presentation = style; }
     private final Predicate<String> receipt;
 
     RemoteAttachmentInput(Font font, int x, int y, int width, int height, String title,
@@ -212,6 +232,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
     void drop(Path chosen) {
         if (voice()) return;
+        if (file()) { state.pickFile(() -> chosen); return; }
         int limit = state.lease.maximumBytes();
         state.pick(() -> read(chosen, limit));
     }
@@ -225,18 +246,26 @@ final class RemoteAttachmentInput extends AbstractWidget {
     }
 
     private boolean voice() { return state.lease.formats().contains(MediaView.Format.WAV); }
+    private boolean file() { return state.lease.formats().contains(MediaView.Format.FILE); }
 
     private void choose() {
         if (voice()) {
             state.recordOrStop();
             return;
         }
-        int limit = state.lease.maximumBytes();
-        state.pick(() -> {
+        Callable<Path> chooser = () -> {
             String path = org.lwjgl.util.tinyfd.TinyFileDialogs.tinyfd_openFileDialog(
-                    ClientBridge.text("ui_attachment_choose").getString(), "", null, "", false);
-            return path == null ? null : read(Path.of(path), limit);
-        });
+                    ClientBridge.text(file() ? "ui_file_choose" : "ui_attachment_choose").getString(), "", null, "", false);
+            return path == null ? null : Path.of(path);
+        };
+        if (file()) state.pickFile(chooser);
+        else {
+            int limit = state.lease.maximumBytes();
+            state.pick(() -> {
+                Path path = chooser.call();
+                return path == null ? null : read(path, limit);
+            });
+        }
     }
 
     private static byte[] read(Path path, int limit) throws IOException {
@@ -270,7 +299,14 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
         if (!active || event.button() != 0 || !isMouseOver(event.x(), event.y())) return false;
-        if (state.selection == null) choose();
+        if (state.recording != null) {
+            if (event.y() >= getY() + height - 19) {
+                double part = (event.x() - getX()) / width;
+                if (part < 1 / 3d) state.recording.togglePause();
+                else if (part < 2 / 3d) state.recording.finish();
+                else state.clear();
+            }
+        } else if (state.selection == null) choose();
         else if (event.y() >= getY() + height - 19) {
             if (event.x() >= getX() + width / 2) state.clear();
             else state.beginUpload();
@@ -282,6 +318,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
     @Override public boolean keyPressed(KeyEvent event) {
         if (!active || !isFocused()) return false;
         if (event.key() == GLFW_KEY_V && event.modifiers() == GLFW_MOD_CONTROL) { paste(); return true; }
+        if (event.key() == GLFW_KEY_SPACE && state.recording != null) { state.recording.togglePause(); return true; }
         if (event.key() == GLFW_KEY_SPACE && state.selection != null) {
             if (voice()) state.previewVoice();
             else previewImage();
@@ -301,11 +338,18 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
     @Override protected void renderWidget(GuiGraphics graphics, int mx, int my, float delta) {
         int x = getX(), y = getY();
-        graphics.fill(x, y, x + width, y + height, 0xee151821);
+        var theme = presentation.theme();
+        int radius = presentation.appearance() == null ? 0 : presentation.appearance().controlRadius();
+        RemoteUiAppearance.rounded(graphics, x, y, width, height, radius, theme.background());
+        if (state.recording != null) {
+            renderRecording(graphics, x, y, theme, radius);
+            return;
+        }
         if (state.selection == null) {
             String key = state.expired() ? "ui_media_expired" : state.failed ? (voice() ? "ui_voice_capture_failed" : "ui_attachment_failed")
                     : state.recording != null ? "ui_voice_stop"
-                    : state.choosing != null ? (voice() ? "ui_voice_loading" : "ui_media_loading") : voice() ? "ui_voice_record" : "ui_attachment_choose";
+                    : state.choosing != null ? (voice() ? "ui_voice_loading" : "ui_media_loading")
+                    : voice() ? "ui_voice_record" : file() ? "ui_file_choose" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();
             if (voice() && width >= 46 && height >= 28) {
                 int center = x + width / 2;
@@ -321,16 +365,22 @@ final class RemoteAttachmentInput extends AbstractWidget {
             graphics.blit(RenderPipelines.GUI_TEXTURED, state.textureId, x + (width - w) / 2, y + 2, 0, 0, w, h,
                     state.previewWidth, state.previewHeight, state.previewWidth, state.previewHeight);
         }
+        if (file()) {
+            ComposerIcon.FILE.draw(graphics, x + 7, y + 5, theme.interactive());
+            String name = font.plainSubstrByWidth(state.selection.fileName(), Math.max(1, width - 34));
+            graphics.drawString(font, name, x + 27, y + 4, theme.text(), false);
+            graphics.drawString(font, FileAttachmentLabel.size(state.selection.bytes().length), x + 27, y + 15, theme.muted(), false);
+        }
         if (voice() && state.voicePreview != null) {
             var note = state.voicePreview;
             double seconds = note.samples().length / (double) note.rate();
             String action = state.listening != null ? "ui_voice_preview_stop"
                     : state.playbackFailed ? "ui_voice_playback_failed" : "ui_voice_preview_play";
             String time = String.format(java.util.Locale.ROOT, "%.1f s", seconds);
-            graphics.fill(x + 5, y + 3, x + width - 5, y + height - 23, 0xff22394e);
-            graphics.drawString(font, time, x + width - 37, y + 8, 0xffcbdff5, false);
+            RemoteUiAppearance.rounded(graphics, x + 5, y + 3, width - 10, height - 26, radius, theme.elevated());
+            graphics.drawString(font, time, x + width - 37, y + 8, theme.muted(), false);
             graphics.drawString(font, font.plainSubstrByWidth(ClientBridge.text(action).getString(), width - 52),
-                    x + 12, y + 8, 0xffeeeeff, false);
+                    x + 12, y + 8, theme.text(), false);
             if (height >= 54) {
                 int middle = y + (height - 10) / 2;
                 float progress = state.listening == null ? 0 : (float) state.playhead / note.samples().length;
@@ -338,16 +388,42 @@ final class RemoteAttachmentInput extends AbstractWidget {
                     int barX = x + 12 + i * (width - 24) / note.waveform().length;
                     int bar = 1 + Math.round(note.waveform()[i] * Math.min(7, (height - 44) / 2f));
                     graphics.fill(barX, middle - bar, barX + 2, middle + bar,
-                            (float) i / note.waveform().length < progress ? 0xff62dcc9 : 0xff7593a9);
+                            (float) i / note.waveform().length < progress ? theme.interactive() : theme.muted());
                 }
             }
         }
         String upload = state.uploading != null ? state.progress.get() + "%"
                 : state.failed ? ClientBridge.text("ui_attachment_retry").getString()
                 : ClientBridge.text(voice() ? "ui_voice_send" : "ui_attachment_upload").getString();
-        graphics.fill(x, y + height - 19, x + width, y + height, 0xff292f3e);
-        graphics.drawCenteredString(font, font.plainSubstrByWidth(upload, width / 2 - 4), x + width / 4, y + height - 14, 0xffeeeeff);
-        graphics.drawCenteredString(font, ClientBridge.text("ui_attachment_cancel"), x + 3 * width / 4, y + height - 14, 0xffeeeeff);
+        drawControl(graphics, upload, x, y + height - 19, width / 2, radius, theme);
+        drawControl(graphics, ClientBridge.text("ui_attachment_cancel").getString(), x + width / 2, y + height - 19,
+                width - width / 2, radius, theme);
+    }
+
+    private void renderRecording(GuiGraphics graphics, int x, int y, UiPresentation.Theme theme, int radius) {
+        var capture = state.recording;
+        String elapsed = String.format(java.util.Locale.ROOT, "%.1f s", capture.millis() / 1000d);
+        boolean paused = capture.paused();
+        graphics.fill(x + 7, y + 7, x + 12, y + 12, paused ? theme.muted() : theme.error());
+        graphics.drawString(font, elapsed, x + 17, y + 6, theme.text(), false);
+        if (height >= 39) {
+            int start = x + 58, span = width - 66;
+            int center = y + (height - 20) / 2;
+            for (int i = 0; i < capture.bars() && span > capture.bars() * 2; i++) {
+                int px = start + i * span / capture.bars();
+                int amplitude = 1 + capture.bar(i) * Math.max(2, (height - 27) / 2) / 100;
+                graphics.fill(px, center - amplitude, px + 2, center + amplitude, paused ? theme.muted() : theme.error());
+            }
+        }
+        int step = width / 3, footer = y + height - 19;
+        drawControl(graphics, ClientBridge.text(paused ? "ui_voice_resume" : "ui_voice_pause").getString(), x, footer, step, radius, theme);
+        drawControl(graphics, ClientBridge.text("ui_voice_finish").getString(), x + step, footer, step, radius, theme);
+        drawControl(graphics, ClientBridge.text("ui_attachment_cancel").getString(), x + step * 2, footer, width - step * 2, radius, theme);
+    }
+
+    private void drawControl(GuiGraphics graphics, String label, int x, int y, int width, int radius, UiPresentation.Theme theme) {
+        RemoteUiAppearance.rounded(graphics, x + 1, y + 1, width - 2, 17, radius, theme.elevated());
+        RemoteUiAppearance.centered(graphics, font, label, x, y + 5, width, theme.text());
     }
 
     @Override protected void updateWidgetNarration(NarrationElementOutput output) {

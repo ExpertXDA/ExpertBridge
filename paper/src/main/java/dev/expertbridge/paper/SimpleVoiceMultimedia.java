@@ -4,6 +4,7 @@ import de.maxhenkel.voicechat.api.BukkitVoicechatService;
 import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.VoicechatPlugin;
 import de.maxhenkel.voicechat.api.VoicechatServerApi;
+import de.maxhenkel.voicechat.api.audiochannel.StaticAudioChannel;
 import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
@@ -24,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin {
     private final MultimediaRouter router;
     private final Map<UUID, SimpleLink> links = new ConcurrentHashMap<>();
+    private final boolean packetFactory;
     private volatile VoicechatServerApi api;
     private volatile boolean closed;
 
@@ -35,7 +37,19 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
         return integration;
     }
 
-    private SimpleVoiceMultimedia(MultimediaRouter router) { this.router = router; }
+    private SimpleVoiceMultimedia(MultimediaRouter router) {
+        this.router = router;
+        packetFactory = hasPacketFactory();
+    }
+
+    private static boolean hasPacketFactory() {
+        try {
+            VoicechatServerApi.class.getMethod("createPacket");
+            return true;
+        } catch (NoSuchMethodException olderApi) {
+            return false;
+        }
+    }
     @Override public String getPluginId() { return "expertbridge"; }
     @Override public Provider provider() { return Provider.SIMPLE_VOICE_CHAT; }
 
@@ -96,9 +110,16 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
         links.values().forEach(Link::close);
     }
 
+    private record SimpleStream(PlaybackStream<UUID, OpusEncoder> playback, StaticAudioChannel legacyChannel) {
+        void close() {
+            playback.encoder.close();
+            if (legacyChannel != null) legacyChannel.clearTargets();
+        }
+    }
+
     private final class SimpleLink extends Link {
         private final VoicechatServerApi service;
-        private final LinkedHashMap<StreamKey, PlaybackStream<UUID, OpusEncoder>> encoders = new LinkedHashMap<>(16, .75f, true);
+        private final LinkedHashMap<StreamKey, SimpleStream> encoders = new LinkedHashMap<>(16, .75f, true);
         private OpusDecoder decoder;
 
         SimpleLink(UUID id, VoicechatServerApi service) {
@@ -120,19 +141,33 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             var key = new StreamKey(delivery);
             var stream = encoders.get(key);
             if (stream == null) {
-                if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().encoder.close();
-                stream = new PlaybackStream<>(UUID.randomUUID(), service.createEncoder());
+                if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().close();
+                UUID channelId = UUID.randomUUID();
+                StaticAudioChannel legacyChannel = null;
+                if (!packetFactory) {
+                    legacyChannel = service.createStaticAudioChannel(channelId);
+                    if (legacyChannel == null) return;
+                    legacyChannel.setBypassGroupIsolation(true);
+                    legacyChannel.addTarget(receiver);
+                }
+                stream = new SimpleStream(new PlaybackStream<>(channelId, service.createEncoder()), legacyChannel);
                 encoders.put(key, stream);
             }
-            byte[] encoded = stream.encoder.encode(samples);
-            var packet = service.createPacket().staticSoundPacketBuilder().channelId(stream.channel)
-                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(stream.nextSequence()).build();
-            if (router.canDeliver(id, this, delivery)) service.sendStaticSoundPacketTo(receiver, packet);
+            var playback = stream.playback();
+            byte[] encoded = playback.encoder.encode(samples);
+            if (!router.canDeliver(id, this, delivery)) return;
+            if (stream.legacyChannel() != null) {
+                stream.legacyChannel().send(encoded);
+                return;
+            }
+            var packet = service.createPacket().staticSoundPacketBuilder().channelId(playback.channel)
+                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(playback.nextSequence()).build();
+            service.sendStaticSoundPacketTo(receiver, packet);
         }
 
         @Override void release() {
             if (decoder != null) decoder.close();
-            encoders.values().forEach(value -> value.encoder.close());
+            encoders.values().forEach(SimpleStream::close);
         }
         @Override void detach() { links.remove(id, this); }
     }

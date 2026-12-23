@@ -4,6 +4,7 @@ import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.core.UiDropdownState;
 
 import net.minecraft.client.gui.Font;
+import dev.expertbridge.api.UiPresentation;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.*;
@@ -15,6 +16,9 @@ import java.util.function.*;
  */
 final class RemoteDropdown extends BridgeButton {
     private final Font font;
+    private UiPresentation appearance;
+
+    void appearance(UiPresentation style) { appearance = style.appearance() == null ? null : style; }
     private final UiDropdownState state;
     private final Runnable opening;
     private final Consumer<String> submit;
@@ -199,6 +203,13 @@ final class RemoteDropdown extends BridgeButton {
     @Override
     protected void renderContents(GuiGraphics graphics, int x, int y, float partial) {
         super.renderContents(graphics, x, y, partial);
+        if (appearance != null) {
+            int arrowX = getX() + getWidth() - 9, arrowY = getY() + getHeight() / 2;
+            int ink = active ? appearance.theme().interactive() : appearance.theme().muted();
+            RemoteCanvas.line(graphics, arrowX - 2, arrowY - 1, arrowX, arrowY + 1, 1, ink);
+            RemoteCanvas.line(graphics, arrowX, arrowY + 1, arrowX + 2, arrowY - 1, 1, ink);
+            return;
+        }
         graphics.drawString(
                 font,
                 "▾",
@@ -210,13 +221,14 @@ final class RemoteDropdown extends BridgeButton {
     void renderPopup(GuiGraphics graphics, int mx, int my) {
         var popup = popup();
         if (popup == null) return;
+        var theme = appearance == null ? UiPresentation.DEFAULT : appearance.theme();
         graphics.enableScissor(left, top, right, bottom);
         graphics.fill(
                 popup.x(),
                 popup.y(),
                 popup.x() + popup.width(),
                 popup.y() + popup.height(),
-                0xff79dfff);
+                theme.interactive());
         int hover = popup.index(mx, my);
         for (int row = 0; row < popup.rows(); row++) {
             int index = popup.first() + row;
@@ -229,14 +241,14 @@ final class RemoteDropdown extends BridgeButton {
                     y,
                     popup.x() + popup.width() - 1,
                     y + 18,
-                    highlighted ? 0xff292637 : 0xff1b1a25);
-            if (selected) graphics.fill(popup.x() + 2, y + 2, popup.x() + 4, y + 16, 0xff79dfff);
+                    highlighted ? theme.elevated() : theme.panel());
+            if (selected) graphics.fill(popup.x() + 2, y + 2, popup.x() + 4, y + 16, theme.interactive());
             String label = option.label();
             int max = Math.max(1, popup.width() - 18);
             boolean truncated = font.width(label) > max;
             if (truncated) label = font.plainSubstrByWidth(label, Math.max(1, max - 10)) + "…";
             graphics.drawString(
-                    font, label, popup.x() + 7, y + 5, option.enabled() ? 0xffeeeeff : 0xff767480);
+                    font, label, popup.x() + 7, y + 5, option.enabled() ? theme.text() : theme.muted(), appearance == null);
             if (hover == index && truncated)
                 graphics.setTooltipForNextFrame(
                         font.split(

@@ -3,6 +3,20 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class MeshTexturePoolTest {
+    @Test void lookupRetainsOnlyTheCurrentTextureWithTheSameSize() {
+        var pool = new MeshTexturePool<String>(1, 4);
+        var disposed = new ArrayList<String>();
+        assertNull(pool.acquireExisting("shared", 4));
+        var first = pool.acquire("shared", 4, () -> "texture");
+        assertThrows(IllegalArgumentException.class, () -> pool.acquireExisting("shared", 8));
+        var reused = pool.acquireExisting("shared", 4);
+        assertSame(first, reused);
+        pool.release(first, disposed::add);
+        assertTrue(disposed.isEmpty());
+        pool.release(reused, disposed::add);
+        assertEquals(List.of("texture"), disposed);
+        assertNull(pool.acquireExisting("shared", 4));
+    }
     @Test void equalTexturesDecodeOnceAndSurviveUntilLastAssetReleases() {
         var pool=new MeshTexturePool<String>(2,8);var disposed=new ArrayList<String>();
         var first=pool.acquire("a",4,()->"texture");

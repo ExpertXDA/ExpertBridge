@@ -4,6 +4,7 @@ import com.mojang.math.Transformation;
 import dev.expertbridge.api.WorldVisuals.*;
 import dev.expertbridge.core.WorldMath;
 import dev.expertbridge.mixin.DisplayAccess;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
@@ -18,7 +19,7 @@ final class WorldProgramRuntime {
     record Compiled(Program program,List<ClientboundLevelParticlesPacket> particles,
                     List<NativeWorldPackets.Template> displays,int displayCost,int work) {}
     record Draw(UUID id,int emitter,int point,NativeWorldPackets.Template template,Vec3 position,
-                Quaternionf rotation,Transformation transform) {}
+                Transformation transform) {}
     record Emission(int index,ClientboundLevelParticlesPacket packet) {}
     record Expansion(List<Draw> displays,List<Emission> particles,Set<Integer> sampled) {}
 
@@ -38,10 +39,12 @@ final class WorldProgramRuntime {
     }
 
     static Expansion expand(Compiled compiled,State state,double seconds,long sourceTick,
-                            VisualPose anchor,Map<Integer,Long> lastSamples) {
+                            VisualPose anchor,Map<Integer,Long> lastSamples,UUID[] displayIds) {
         var draws=new ArrayList<Draw>();var particles=new ArrayList<Emission>();var sampled=new HashSet<Integer>();
-        int emitterIndex=0,particleIndex=0,physicalParticles=0;
+        int emitterIndex=0,displayOffset=0,particleIndex=0,physicalParticles=0;
         for(var emitter:compiled.program().emitters()) {
+            int firstDisplay = displayOffset;
+            if (!(emitter instanceof ParticleEmitter)) displayOffset += emitter.points();
             int cadence=emitter instanceof ParticleEmitter p?p.everyTicks():emitter instanceof DisplayEmitter d?d.everyTicks():((LineEmitter)emitter).everyTicks();
             Long last=lastSamples.get(emitterIndex);
             if(last!=null && sourceTick-last<cadence){emitterIndex++;continue;}
@@ -78,11 +81,17 @@ final class WorldProgramRuntime {
                     }
                     if(Math.max(Math.max(Math.abs(scale.x),Math.abs(scale.y)),Math.abs(scale.z))>1024)
                         throw new IllegalArgumentException("Expanded scale bound");
-                    var id=UUID.nameUUIDFromBytes((state.instance()+"/"+emitterIndex+"/"+point).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    int slot = firstDisplay + point;
+                    UUID id = displayIds[slot];
+                    if (id == null) {
+                        id = UUID.nameUUIDFromBytes(
+                                (state.instance() + "/" + emitterIndex + "/" + point).getBytes(StandardCharsets.UTF_8));
+                        displayIds[slot] = id;
+                    }
                     translation.mul(anchor.scale());anchor.rotation().transform(translation);
                     left=new Quaternionf(anchor.rotation()).mul(left);scale.mul(anchor.scale());
                     draws.add(new Draw(id,emitterIndex,point,compiled.displays().get(palette),world(anchor,position),
-                            new Quaternionf(anchor.rotation()),new Transformation(translation,left,scale,right)));
+                            new Transformation(translation,left,scale,right)));
                 }
             }
             emitterIndex++;
@@ -117,8 +126,8 @@ final class WorldProgramRuntime {
         }
     }
     private static Vec3 world(VisualPose anchor,Vector3f p) {
-        var transformed=new Quaternionf(anchor.rotation()).transform(new Vector3f(p).mul(anchor.scale()));
-        return anchor.position().add(transformed.x,transformed.y,transformed.z);
+        anchor.rotation().transform(p.mul(anchor.scale()));
+        return anchor.position().add(p.x,p.y,p.z);
     }
     private static int palette(double value,int size) {
         int index=(int)Math.floor(value);if(index<0||index>=size)throw new IllegalArgumentException("Program palette index");return index;

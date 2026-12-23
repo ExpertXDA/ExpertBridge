@@ -36,6 +36,7 @@ import javax.net.ssl.SSLSocket;
 /** One listener and one independent queue per connection in a single medium. */
 public final class MultimediaRelay implements Closeable {
     private static final long TICKET_LIFETIME = Duration.ofSeconds(15).toNanos();
+    private static final long TICKET_REOFFER = Duration.ofMillis(1500).toNanos();
     private static final long SOURCE_WINDOW = Duration.ofSeconds(5).toNanos();
     private static final int CLIENT_LIMIT = 128;
     private static final int HANDSHAKE_LIMIT = 16;
@@ -43,7 +44,7 @@ public final class MultimediaRelay implements Closeable {
     private static final int SOURCE_ATTEMPT_LIMIT = 16;
     private static final int HANDSHAKE_DEADLINE_MILLIS = 5_000;
     private static final long HANDSHAKE_DEADLINE = Duration.ofMillis(HANDSHAKE_DEADLINE_MILLIS).toNanos();
-    private record Permit(UUID player, String source, long expires) { }
+    private record Permit(UUID player, long epoch, String source, long expires, long offeredAt) { }
     private record Grant(Access access, Format format, boolean resetReceive, int videoInputs, int continuousInputs) { }
     private record VideoSource(UUID channel, UUID source) { }
 
@@ -95,11 +96,31 @@ public final class MultimediaRelay implements Closeable {
         if (source == null) return null;
         long now = System.nanoTime();
         tickets.entrySet().removeIf(entry -> now - entry.getValue().expires() >= 0);
-        if (closed || links.size() >= CLIENT_LIMIT || links.containsKey(player) || tickets.size() >= CLIENT_LIMIT
-                || tickets.values().stream().anyMatch(permit -> permit.player().equals(player))) return null;
+        if (closed || links.size() >= CLIENT_LIMIT || links.containsKey(player)) return null;
+        String origin = source(source);
+        var iterator = tickets.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            var permit = entry.getValue();
+            if (!permit.player().equals(player)) continue;
+            if (permit.epoch() != epoch || !permit.source().equals(origin)) {
+                iterator.remove();
+                break;
+            }
+            // A connection can fail before the client presents its ticket. Reoffer the same
+            // one-use ticket so a retry neither extends expiry nor adds another valid ticket.
+            if (now - permit.offeredAt() < TICKET_REOFFER) return null;
+            entry.setValue(new Permit(player, epoch, origin, permit.expires(), now));
+            return endpoint(epoch, publicPort, Base64.getDecoder().decode(entry.getKey()));
+        }
+        if (tickets.size() >= CLIENT_LIMIT) return null;
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
-        tickets.put(token(bytes), new Permit(player, source(source), now + TICKET_LIFETIME));
+        tickets.put(token(bytes), new Permit(player, epoch, origin, now + TICKET_LIFETIME, now));
+        return endpoint(epoch, publicPort, bytes);
+    }
+
+    private MultimediaControl.Endpoint endpoint(long epoch, int publicPort, byte[] bytes) {
         return new MultimediaControl.Endpoint(epoch, medium, publicPort == 0 ? listener.getLocalPort() : publicPort,
                 fingerprint, bytes);
     }

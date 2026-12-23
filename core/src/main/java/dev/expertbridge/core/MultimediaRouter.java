@@ -108,7 +108,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             boolean audio = frame.format().medium() == Medium.AUDIO;
             int size = frame.size();
             long budget = audio ? frame.format() == Format.PCM_48K_MONO ? 120_000 : 40_000 : 3_000_000;
-            if (frames >= (audio ? 60 : 16) || bytes + size > budget) return false;
+            // Allow small timing bursts around the 60 FPS sender cadence.
+            if (frames >= (audio ? 60 : 72) || bytes + size > budget) return false;
             frames++;
             bytes += size;
             sequence = frame.sequence();
@@ -420,24 +421,31 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
     private boolean publishPlayer(UUID player, Endpoint endpoint, UUID channelId, Frame frame,
                                   boolean shareWithPlugin, long consent, VideoInput input) {
+        var medium = frame.format().medium();
+        boolean h264 = frame.format() == Format.H264_IDR;
+        long videoRevision = 0;
+        if (h264) {
+            synchronized (this) {
+                var channel = channels.get(channelId);
+                var state = players.get(player);
+                if (!canPublishPlayer(player, endpoint, channel, state, frame.format(), input)
+                        || !state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong()))
+                    return false;
+                videoRevision = channel.revision;
+            }
+            // An IDR can contain a large slice. Scan it without holding the lock used by voice delivery.
+            if (!H264AccessUnit.valid(frame.payload())) return false;
+        }
         List<Consumer<Publication>> listeners;
         Publication publication;
         synchronized (this) {
             var channel = channels.get(channelId);
             var state = players.get(player);
-            var medium = frame.format().medium();
-            if (channel == null || state == null || channel.policy.format().medium() != medium
-                    || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
-                    || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
-            if (medium == Medium.VIDEO && !channel.permitsVideoInput(player, input)) return false;
-            if (frame.format() == Format.H264_IDR && (input == null || !channel.h264Available(player))) return false;
-            if (frame.format() == Format.PCM_48K_MONO
-                    && (!endpoint.supportsPcm48() || channel.policy.category() != Category.SPEECH)) return false;
-            if (endpoint.provider() != Provider.NATIVE && !channelId.equals(selectedAudioChannel(player, endpoint)))
-                return false;
-            if (!state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
-            if (frame.format() == Format.H264_IDR && !H264AccessUnit.valid(frame.payload())) return false;
+            if (!canPublishPlayer(player, endpoint, channel, state, frame.format(), input)) return false;
+            if (h264 ? channel.revision != videoRevision
+                    : !state.inbound.computeIfAbsent(medium, ignored -> new Rate()).take(frame, now.getAsLong())) return false;
             if (medium == Medium.AUDIO) audioIngress.merge(endpoint.provider(), 1L, Long::sum);
+            if (channel.speechActivity != null) channel.noteSpeech(player, frame);
             publication = new Publication(player, player, frame);
             channel.deliver(publication, positions.get(player));
             if (channel.compatibilityGroup == CompatibilityGroup.OPEN) {
@@ -467,6 +475,19 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         }
         if (listeners != null) observe(listeners, legacyAudio(publication));
         return true;
+    }
+
+    private boolean canPublishPlayer(UUID player, Endpoint endpoint, LiveChannel channel, PlayerState state,
+                                     Format format, VideoInput input) {
+        var medium = format.medium();
+        if (channel == null || state == null || channel.policy.format().medium() != medium
+                || state.endpoints.get(medium) != endpoint || !channel.members.getOrDefault(player, Access.NONE).publish()
+                || medium == Medium.AUDIO && state.muted || !channel.acceptsPosition(positions.get(player))) return false;
+        if (medium == Medium.VIDEO && !channel.permitsVideoInput(player, input)) return false;
+        if (format == Format.H264_IDR && (input == null || !channel.h264Available(player))) return false;
+        if (format == Format.PCM_48K_MONO
+                && (!endpoint.supportsPcm48() || channel.policy.category() != Category.SPEECH)) return false;
+        return endpoint.provider() == Provider.NATIVE || channel.id.equals(selectedAudioChannel(player, endpoint));
     }
 
     private static Publication legacyAudio(Publication publication) {
@@ -586,6 +607,12 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         static final Audience DEFAULT = new Audience(Set.of(), 0);
     }
 
+    private static final class SpeechPulse {
+        long sampled;
+        long audible;
+        boolean heard;
+    }
+
     private final class LiveChannel implements Channel {
         private Multimedia.VoiceMenu voiceMenu;
 
@@ -608,6 +635,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
         final Map<UUID, LiveSource> sources = new HashMap<>();
         final Map<UUID, LiveScreen> screens = new LinkedHashMap<>();
         final List<Consumer<Publication>> listeners = new ArrayList<>();
+        Map<UUID, SpeechPulse> speechActivity;
         Set<String> speechDelegates = Set.of();
         Set<String> speechProcessors = Set.of();
         long revision;
@@ -617,6 +645,59 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
 
         @Override public UUID id() { return id; }
         @Override public Policy policy() { return policy; }
+
+        @Override public void trackSpeaking(boolean enabled) {
+            synchronized (MultimediaRouter.this) {
+                ensureOpen();
+                if (!enabled) speechActivity = null;
+                else if (speechActivity == null && policy.format().medium() == Medium.AUDIO
+                        && policy.routing() == Routing.DIRECT && policy.category() == Category.SPEECH
+                        && compatibilityGroup == null) speechActivity = new HashMap<>();
+            }
+        }
+
+        void noteSpeech(UUID player, Frame frame) {
+            long time = now.getAsLong();
+            var pulse = speechActivity.get(player);
+            if (pulse == null) {
+                pulse = new SpeechPulse();
+                speechActivity.put(player, pulse);
+            } else if (time - pulse.sampled < 80_000_000L) return;
+            pulse.sampled = time;
+            if (VoicePcm.hasSpeechEnergy(frame.payload())) {
+                pulse.audible = time;
+                pulse.heard = true;
+            }
+        }
+
+        @Override public Access effectiveAudioAccess(UUID player) {
+            synchronized (MultimediaRouter.this) {
+                var access = members.get(player);
+                var state = players.get(player);
+                if (policy.format().medium() != Medium.AUDIO || access == null || state == null
+                        || !state.endpoints.containsKey(Medium.AUDIO)) return null;
+                return new Access(access.publish() && !state.muted, access.receive() && !state.deafened);
+            }
+        }
+
+        @Override public Set<UUID> activeSpeakers(UUID viewer) {
+            synchronized (MultimediaRouter.this) {
+                if (speechActivity == null || !members.containsKey(viewer)) return Set.of();
+                long time = now.getAsLong();
+                var viewerState = players.get(viewer);
+                boolean canHear = viewerState != null && !viewerState.deafened && members.get(viewer).receive();
+                var excluded = audiences.getOrDefault(viewer, Audience.DEFAULT).excluded();
+                var result = new HashSet<UUID>();
+                speechActivity.forEach((source, pulse) -> {
+                    if (!pulse.heard || time - pulse.audible >= 650_000_000L) return;
+                    var sourceState = players.get(source);
+                    if (sourceState == null || sourceState.muted || !sourceState.endpoints.containsKey(Medium.AUDIO)) return;
+                    if (viewer.equals(source) || canHear && !excluded.contains(source) && !viewerState.ignored.contains(source)
+                            && voiceAudienceAllows(source, viewer)) result.add(source);
+                });
+                return Set.copyOf(result);
+            }
+        }
 
         @Override public void access(UUID player, Access access) {
             synchronized (MultimediaRouter.this) {
@@ -679,6 +760,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             var newInputs = access.publish() ? allowed : Set.<VideoInput>of();
             if (previous.equals(access) && oldInputs.equals(newInputs)) return;
             if (!access.receive()) audiences.remove(player);
+            if (!access.publish() && speechActivity != null) speechActivity.remove(player);
             if (access.equals(Access.NONE)) members.remove(player);
             else {
                 if (members.size() >= MAX_MEMBERS && !members.containsKey(player))
@@ -822,6 +904,7 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                 screens.clear();
                 sources.clear();
                 listeners.clear();
+                speechActivity = null;
                 owner.owned.remove(this);
                 changeDemand(policy.format().medium(), -1);
             }

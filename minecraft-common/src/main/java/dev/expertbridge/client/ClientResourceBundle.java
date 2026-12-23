@@ -21,15 +21,13 @@ final class ClientResourceBundle {
     private static final long MAX_REFERENCED_BYTES_PER_SESSION = MAX_REFERENCED_INSTALLS * 8L * 1024 * 1024;
     private static final long ASSEMBLY_IDLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
     private static final class Pending {
-        final String hash, scope; final byte[] data; final int count; int next;
+        final String hash, scope; final byte[] data; final int count, chunkBytes; int next;
         long lastProgress;
-        Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); }
+        Pending(VisualWire.ResourceChunk c, String scope) { hash=c.sha256(); this.scope=scope; data=new byte[c.totalBytes()]; count=c.count(); chunkBytes=c.chunkBytes(); }
         boolean duplicateFirst(VisualWire.ResourceChunk c, String incomingScope) {
             if (next < 1 || !scope.equals(incomingScope) || !hash.equals(c.sha256())
-                    || data.length != c.totalBytes() || count != c.count()) return false;
-            byte[] bytes = c.bytes();
-            for (int i = 0; i < bytes.length; i++) if (data[i] != bytes[i]) return false;
-            return true;
+                    || data.length != c.totalBytes() || count != c.count() || chunkBytes != c.chunkBytes()) return false;
+            return c.matchesArchive(data);
         }
     }
     private static final Map<String, Pending> pending = new HashMap<>();
@@ -48,7 +46,7 @@ final class ClientResourceBundle {
     private static final SequencedMap<String, Installed> installed = new LinkedHashMap<>();
     private static final Set<Attempt> installing = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Map<String, Map<ActionId, Visuals.PreparedMeshAsset>> residentDefinitions = new HashMap<>();
-    // A cache reference holds an existing entry until the single unpack worker clones it.
+    // A cache reference keeps the immutable archive alive until the single unpack worker reads it.
     // Downloaded archives hold fresh buffers and keep their previous admission limit.
     private static final Semaphore referencedInstalls = new Semaphore(MAX_REFERENCED_INSTALLS);
     private static final Semaphore downloadedInstalls = new Semaphore(MAX_DOWNLOADED_INSTALLS);
@@ -115,14 +113,13 @@ final class ClientResourceBundle {
                     if (pending.size() >= MAX_PENDING_ASSEMBLIES) return false;
                     p = new Pending(c, scope); pending.put(c.namespace(), p);
                 }
-                if (!p.scope.equals(scope) || !p.hash.equals(c.sha256()) || p.data.length != c.totalBytes() || p.count != c.count() || p.next != c.index()) return false;
-                byte[] bytes = c.bytes();
-                int offset = c.index() * 16384;
-                System.arraycopy(bytes, 0, p.data, offset, bytes.length);
+                if (!p.scope.equals(scope) || !p.hash.equals(c.sha256()) || p.data.length != c.totalBytes()
+                        || p.count != c.count() || p.chunkBytes != c.chunkBytes() || p.next != c.index()) return false;
+                c.copyToArchive(p.data);
                 p.lastProgress = now;
                 if (c.index() == 0)
-                    ClientResourcePacks.startLoading(c.namespace(), c.sha256(), "download", bytes.length, p.data.length);
-                else ClientResourcePacks.showLoading(c.namespace(), c.sha256(), "download", offset + bytes.length, p.data.length);
+                    ClientResourcePacks.startLoading(c.namespace(), c.sha256(), "download", c.payloadBytes(), p.data.length);
+                else ClientResourcePacks.showLoading(c.namespace(), c.sha256(), "download", c.offset() + c.payloadBytes(), p.data.length);
                 ClientResourcePacks.progress(c.namespace(), c.sha256());
                 if (++p.next == p.count) {
                     pending.remove(c.namespace());
@@ -153,6 +150,12 @@ final class ClientResourceBundle {
         ClientResourcePacks.finishPlan(namespace, hash);
         ClientResourcePacks.finishLoading(namespace, hash);
     }
+
+    static void guiPackRevoked(String namespace, String hash) {
+        release(namespace, hash);
+        ClientBridge.resourceReady(namespace, hash, false);
+        ClientBridge.refreshResourceInventory();
+    }
     private static boolean acknowledgeInstalled(String namespace, String hash, long epoch, boolean send) {
         var current = installed.get(namespace);
         if (current == null || !current.hash().equals(hash)) return false;
@@ -167,14 +170,17 @@ final class ClientResourceBundle {
     }
 
     private static boolean install(String namespace, String hash, byte[] data, long epoch, String scope) {
-        return submitInstall(scope, namespace, hash, 0,
-                attempt -> unpack(namespace, hash, data, epoch, attempt, scope));
+        return submitInstall(scope, namespace, hash, 0, attempt -> {
+            var archive = MeshCacheClient.BytesHandle.verifyDownload(hash, data);
+            if (archive == null) failed(attempt);
+            else unpack(namespace, hash, archive, epoch, attempt, scope);
+        });
     }
     private static boolean installCached(String namespace, String hash, MeshCacheClient.BytesHandle handle,
                                          long epoch, String scope) {
         ClientResourcePacks.progress(namespace, hash);
         return submitInstall(scope, namespace, hash, handle.size(),
-                attempt -> unpack(namespace, hash, handle.copyForWorker(), epoch, attempt, scope));
+                attempt -> unpack(namespace, hash, handle, epoch, attempt, scope));
     }
     private static boolean submitInstall(String scope, String namespace, String hash, int referenceBytes,
                                          java.util.function.Consumer<Attempt> task) {
@@ -228,19 +234,18 @@ final class ClientResourceBundle {
     private static synchronized void resetReferenceBudget() {
         referencedBytes = 0;
     }
-    private static void unpack(String namespace, String hash, byte[] data, long epoch, Attempt attempt, String scope) {
-        if (!VisualMeshAssembly.sha256(data).equals(hash) || data.length < 4
-                || data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4) { failed(attempt); return; }
+    private static void unpack(String namespace, String hash, MeshCacheClient.BytesHandle archive,
+                               long epoch, Attempt attempt, String scope) {
         var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
         var archiveMeshHashes = new HashMap<String, String>();
         var definitions = new LinkedHashMap<String, byte[]>();
         byte[][] manifest = {null};
-        boolean[] audioManifest = {false};
+        var audioEntries = new HashMap<String, byte[]>();
         var guiEntries = new LinkedHashMap<String, byte[]>();
         var mediaEntries = new LinkedHashMap<String, byte[]>();
         try {
-            if (!readArchiveEntries(data, attempt::active, (path, encoded) -> {
-                if (path.equals("audio/manifest.json")) audioManifest[0] = true;
+            if (!readArchiveEntries(archive.openStream(), attempt::active, (path, encoded) -> {
+                if (path.startsWith("audio/")) audioEntries.put(path.substring("audio/".length()), encoded);
                 if (path.startsWith("assets/")) guiEntries.put(path, encoded);
                 if (path.startsWith("media/")) mediaEntries.put(path, encoded);
                 if (path.equals("manifest.tsv")) manifest[0] = encoded;
@@ -266,10 +271,13 @@ final class ClientResourceBundle {
         final Map<String, PcmAudio> mediaPrepared;
         try { mediaPrepared = ClientPcmBank.prepare(namespace, mediaEntries); }
         catch(RuntimeException invalid) { failed(attempt); return; }
-        var audioPrepared = ClientAudioBank.prepare(namespace, data);
-        if (audioManifest[0] && audioPrepared == null) { failed(attempt); return; }
-        MeshCacheClient.putBytes(scope, data);
+        boolean hasAudio = audioEntries.containsKey("manifest.json");
+        var audioPrepared = hasAudio ? ClientAudioBank.prepare(namespace, audioEntries) : null;
+        if (hasAudio && audioPrepared == null) { failed(attempt); return; }
+        if (inactive(attempt::active)) return;
+        MeshCacheClient.putArchive(scope, archive);
         for (var mesh : preparedMeshes) {
+            if (inactive(attempt::active)) return;
             MeshCacheClient.put(scope, mesh);
             var scoped = new dev.expertbridge.api.VisualMesh.Asset(VisualMeshAssembly.scopedMesh(mesh), mesh.parts(), mesh.texture());
             MeshCacheClient.put(scope, scoped);
@@ -303,21 +311,19 @@ final class ClientResourceBundle {
                         ClientResourcePacks.finishLoading(namespace, hash);
                     });
                 } else {
-                    attempt.cancelled = true;
-                    attempts.remove(namespace, attempt);
-                    ClientResourcePacks.finishLoading(namespace, hash);
+                    release(namespace, hash);
                 }
             }, net.minecraft.client.Minecraft.getInstance());
         });
     }
 
-    static boolean readArchiveEntries(byte[] data, BooleanSupplier active,
+    static boolean readArchiveEntries(InputStream archive, BooleanSupplier active,
                                       BiConsumer<String, byte[]> files) throws IOException {
         int entries = 0;
         int total = 0;
         var names = new HashSet<String>();
         byte[] buffer = new byte[8192];
-        try (var zip = new ZipInputStream(new ByteArrayInputStream(data))) {
+        try (var zip = new ZipInputStream(archive)) {
             while (true) {
                 if (inactive(active)) return false;
                 var entry = zip.getNextEntry();

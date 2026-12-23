@@ -5,6 +5,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class UiWireTest {
     @Test
+    void blockSceneRoundTripsAndOnlyVisibleKnownCellsCanOpenArticles() {
+        var scene = new UiBlockScene("forge", UiBlockScene.View.NORTH_UP, new UiBlockScene.Footprint(0,1,0,0), List.of(
+                new UiBlockScene.Cell(0, -1, 0, .75f, "example:frame", "Рама", true),
+                new UiBlockScene.Cell(1, -1, 0, 1, "example:glass", "Стекло", false)));
+        var node = UiNodes.node("scene", UiDocument.Kind.BLOCK_SCENE).size(140, 128)
+                .blockScene(scene).action(new ActionId("demo:open")).build();
+        var template = new ActionId("demo:forge");
+        var document = new UiDocument(template, UiBlockScene.SCHEMA, node);
+        var snapshot = new UiWire.Snapshot(UUID.randomUUID(), 42, 1, document);
+        assertEquals(snapshot, UiWire.decode(UiWire.encode(snapshot)));
+        assertEquals(UiBlockScene.SCHEMA, document.minimumSchema());
+        assertThrows(IllegalArgumentException.class, () -> UiWire.encode(snapshot, UiBlockScene.SCHEMA - 1));
+        assertTrue(UiSupport.actionValue(node, "0,-1,0"));
+        assertFalse(UiSupport.actionValue(node, "1,-1,0"));
+        assertFalse(UiSupport.actionValue(node, "0,0,0"));
+        assertFalse(UiSupport.components(UiDocument.Surface.WINDOW, 48).contains(UiDocument.Kind.BLOCK_SCENE));
+    }
+
+    @Test
     void voiceParticipantIsWindowOnlyAndCannotSendAnAction() {
         var control = new UiVoiceParticipant(UUID.randomUUID(), UUID.randomUUID());
         var node = UiNodes.node("voice", UiDocument.Kind.VOICE_PARTICIPANT).size(66, 14)

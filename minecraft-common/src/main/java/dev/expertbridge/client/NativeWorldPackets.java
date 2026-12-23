@@ -1,5 +1,6 @@
 package dev.expertbridge.client;
 
+import com.mojang.math.Transformation;
 import dev.expertbridge.api.WorldVisuals;
 import dev.expertbridge.api.PlayerImprint;
 import dev.expertbridge.mixin.DisplayAccess;
@@ -22,6 +23,47 @@ import net.minecraft.world.phys.Vec3;
 
 /** Native allowlist: particle events and the three noninteractive vanilla display renderers only. */
 final class NativeWorldPackets {
+    static class WorldItem extends Display.ItemDisplay {
+        int mobOutline;
+        private LocalTransform localTransform;
+        private Display.RenderState localRenderState;
+
+        WorldItem(ClientLevel level) {
+            super(EntityType.ITEM_DISPLAY, level);
+        }
+
+        void localTransform(Transformation transform) {
+            if (localTransform == null) {
+                localTransform = new LocalTransform();
+                var base = ((DisplayAccess) (Display) this).bridge$fresh();
+                localRenderState = new Display.RenderState(localTransform, base.billboardConstraints(),
+                        base.brightnessOverride(), base.shadowRadius(), base.shadowStrength(), base.glowColorOverride());
+            }
+            localTransform.value = transform;
+        }
+
+        void showLocalTransform() {
+            var access = (DisplayAccess) (Display) this;
+            if (renderState() != localRenderState) access.bridge$renderState(localRenderState);
+            access.bridge$dirty(false);
+        }
+
+        // ClientVisuals updates before vanilla extracts the render state for this frame.
+        private static final class LocalTransform implements Display.GenericInterpolator<Transformation> {
+            private Transformation value;
+
+            @Override public Transformation get(float progress) { return value; }
+        }
+
+        @Override public boolean isCurrentlyGlowing() {
+            return mobOutline != 0 || super.isCurrentlyGlowing();
+        }
+
+        @Override public int getTeamColor() {
+            return mobOutline == 0 ? super.getTeamColor() : mobOutline & 0xFFFFFF;
+        }
+    }
+
     /** Vanilla renderer/age, with no client targeting, collision or projectile hit execution. */
     private static final class CosmeticWindCharge extends WindCharge {
         long waterParticles;
@@ -42,7 +84,8 @@ final class NativeWorldPackets {
             // ClientLevel.tickNonPassenger owns tickCount, which drives the vanilla texture animation.
         }
     }
-    record Template(WorldVisuals.DisplayKind kind, ClientboundSetEntityDataPacket packet,int encodedBytes,PlayerImprint imprint,byte[] imprintBytes) {}
+    record Template(WorldVisuals.DisplayKind kind, ClientboundSetEntityDataPacket packet, int encodedBytes,
+                    PlayerImprint imprint, ClientBlockModels.Template block, byte[] description) {}
     private static int nextId = -1_200_000_000;
     private NativeWorldPackets() {}
     static long implicitParticles(Entity entity) {return entity instanceof CosmeticWindCharge wind?wind.waterParticles:0;}
@@ -71,8 +114,10 @@ final class NativeWorldPackets {
         byte[] metadata=template.metadata();
         if (template.kind()==WorldVisuals.DisplayKind.PLAYER_IMPRINT) {
             var imprint=PlayerImprint.decode(metadata);
-            return new Template(template.kind(),null,metadata.length,imprint,metadata);
+            return new Template(template.kind(),null,metadata.length,imprint,null,metadata);
         }
+        if (template.kind()==WorldVisuals.DisplayKind.CUSTOM_BLOCK)
+            return new Template(template.kind(),null,metadata.length,null,ClientBlockModels.decode(level,metadata),metadata);
         ByteBuf raw=Unpooled.wrappedBuffer(metadata);
         try {
             var input=new RegistryFriendlyByteBuf(raw,level.registryAccess());
@@ -94,17 +139,18 @@ final class NativeWorldPackets {
             var prototype=create(level,template.kind());
             try { prototype.getEntityData().assignValues(packet.packedItems()); }
             finally {prototype.discard();}
-            return new Template(template.kind(),packet,metadata.length,null,null);
+            return new Template(template.kind(),packet,metadata.length,null,null,null);
         } finally {raw.release();}
     }
 
     static Entity create(ClientLevel level, WorldVisuals.DisplayKind kind) {
         return switch(kind) {
             case BLOCK -> new Display.BlockDisplay(EntityType.BLOCK_DISPLAY,level);
-            case ITEM -> new Display.ItemDisplay(EntityType.ITEM_DISPLAY,level);
+            case ITEM -> new WorldItem(level);
             case TEXT -> new Display.TextDisplay(EntityType.TEXT_DISPLAY,level);
             case WIND_CHARGE -> new CosmeticWindCharge(level);
             case PLAYER_IMPRINT -> new ImprintDisplay(level);
+            case CUSTOM_BLOCK -> new ClientBlockModels.Projection(level);
         };
     }
 
@@ -116,13 +162,16 @@ final class NativeWorldPackets {
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         display.setPos(position);display.setYRot(yaw);display.setXRot(pitch);display.setOldPosAndRot();
         if(display instanceof ImprintDisplay imprint)imprint.install(template);
+        else if(display instanceof ClientBlockModels.Projection model)model.install(template.block());
         else display.getEntityData().assignValues(template.packet().packedItems());
         level.addEntity(display);
+        if(display instanceof ClientBlockModels.Projection model) ClientBlockModels.add(model);
         return display;
     }
 
     static void metadata(Entity display, Template template) {
         if(display instanceof ImprintDisplay imprint){imprint.install(template);return;}
+        if(display instanceof ClientBlockModels.Projection block){block.install(template.block());return;}
         List<SynchedEntityData.DataValue<?>> changed=new ArrayList<>();
         boolean transform=false;
         for(var value:template.packet().packedItems()) {
@@ -158,7 +207,7 @@ final class NativeWorldPackets {
     }
 
     static byte[] witness(ClientLevel level,Entity display,Template template) {
-        return template.imprint()!=null ? template.imprintBytes() : metadataBytes(level,currentMetadata(display,template));
+        return template.description()!=null ? template.description() : metadataBytes(level,currentMetadata(display,template));
     }
 
     static byte[] metadataBytes(ClientLevel level, ClientboundSetEntityDataPacket packet) {
@@ -169,10 +218,6 @@ final class NativeWorldPackets {
         } finally {raw.release();}
     }
 
-    static void position(Entity display,WorldVisuals.Display snapshot,boolean fresh) {
-        var p=snapshot.position();var next=new Vec3(p.x(),p.y(),p.z());
-        position(display,next,snapshot.yaw(),snapshot.pitch(),snapshot.interpolate(),fresh);
-    }
     static void position(Entity entity,Vec3 next,float yaw,float pitch,boolean interpolate,boolean fresh) {
         if(!(entity instanceof Display display)) {
             entity.getPositionCodec().setBase(next);
@@ -189,6 +234,7 @@ final class NativeWorldPackets {
             display.getInterpolation().cancel();display.setPos(next);display.setYRot(yaw);display.setXRot(pitch);
             if(fresh)display.setOldPosAndRot();
         }
+        if(display instanceof ClientBlockModels.Projection block)ClientBlockModels.updateCell(block);
     }
     private static boolean levelTicking(Entity entity) {
         return entity.level() instanceof ClientLevel level&&level.isTickingEntity(entity);

@@ -1,0 +1,28 @@
+{
+  "finding": "ScenePetPoint.target is inert normalized/copied metadata in recovered runtime. Body/breast surface selection uses bone/anchor/face/UV, never named adornment target.",
+  "consumer_count": 5,
+  "consumers": [
+    {
+      "path": "anim/NpcAnimation.java",
+      "sha256": "5e4debfabc19fe73143f9fc8e4ed993eda990e6bf7f33b37fc018ce6e28ec6cb"
+    },
+    {
+      "path": "anim/AnimationEntry.java",
+      "sha256": "fab34e0cfd7be0a055840a77f4b0bf014c3c4b59a249b21a695b378d1f8a985e"
+    },
+    {
+      "path": "anim/AnimationBundle.java",
+      "sha256": "abcebfa745d52c2624c0be2eae7366972d28d795061f6bde5ff25b9bc53c939c"
+    },
+    {
+      "path": "client/SceneTouchSurface.java",
+      "sha256": "53e618288f55202ca09158d31b0171962f4ec600dbee32556bcb1ee9a5b6feec"
+    },
+    {
+      "path": "client/ScenePetClient.java",
+      "sha256": "b1cf5f662c66b44ba8a48847f17e41a83d783a7aab4d4d80a07ed7f389075574"
+    }
+  ],
+  "differential_checks": 30000,
+  "native_visual_proof": false
+}

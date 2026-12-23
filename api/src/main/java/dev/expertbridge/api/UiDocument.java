@@ -3,10 +3,12 @@ package dev.expertbridge.api;
 import java.util.*;
 
 /** Immutable, validated UI data. Contains no executable commands or platform objects. */
-public record UiDocument(ActionId template, int schema, Node root, Surface surface) {
-    public static final int SCHEMA = ChatSurface.INLINE_SCHEMA, MAX_NODES = 1024, MAX_DEPTH = 24;
+public record UiDocument(ActionId template, int schema, Node root, Surface surface, UiHudPlacement hudPlacement,
+                         List<UiShortcut> shortcuts) {
+    public static final int SCHEMA = UiBlockScene.SCHEMA, MAX_NODES = 1024, MAX_DEPTH = 24;
     public static final int MIN_SCHEMA = 9;
     public static final String VIEWPORT_WINDOW = "bridge.window/flat/viewport/1";
+    public static final String COMPACT_WINDOW = "bridge.window/flat/compact/1";
     public static final String GROW = "bridge.layout/grow/1";
 
     public static boolean validOpaqueKey(String value) {
@@ -26,6 +28,19 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
 
     public UiDocument(ActionId template, int schema, Node root) {
         this(template, schema, root, Surface.WINDOW);
+    }
+
+    public UiDocument(ActionId template, int schema, Node root, Surface surface) {
+        this(template, schema, root, surface, null);
+    }
+
+    public UiDocument(ActionId template, int schema, Node root, Surface surface, UiHudPlacement hudPlacement) {
+        this(template, schema, root, surface, hudPlacement, List.of());
+    }
+
+    /** Adds optional shortcuts. Older clients can still activate the same buttons normally. */
+    public UiDocument withShortcuts(List<UiShortcut> shortcuts) {
+        return new UiDocument(template, Math.max(schema, UiShortcut.SCHEMA), root, surface, hudPlacement, shortcuts);
     }
 
     public enum Kind {
@@ -70,7 +85,9 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         ATTACHMENT_INPUT,
         ITEM_GRID,
         LIVE_VIDEO,
-        VOICE_PARTICIPANT
+        VOICE_PARTICIPANT,
+        MAP,
+        BLOCK_SCENE
     }
 
     public sealed interface Control
@@ -97,8 +114,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                     UiEntityAim,
                     UiRadial,
                     UiPreviewEditor,
-                    UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram, UiDraft, ChatSurface, MeasuredList,
-                    MediaView, AttachmentInput, UiItemGrid, UiLiveVideo, UiVoiceParticipant {}
+                    UiStyledWindow, UiScrollList, UiLocalFolder, UiSceneOverlay, UiHudProgram, UiDraft, ChatSurface, MeasuredList, UiBlockScene,
+                    MediaView, AttachmentInput, UiItemGrid, UiLiveVideo, UiVoiceParticipant, UiVoiceRoster, UiMap.Scene {}
 
     /** One, two or three semantic panes selected by logical viewport width. */
     public record Adaptive(String primary, String secondary, int twoColumnsAt, int threeColumnsAt)
@@ -298,6 +315,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         case MEDIA_VIEW -> control instanceof MediaView;
                         case LIVE_VIDEO -> control instanceof UiLiveVideo;
                         case VOICE_PARTICIPANT -> control instanceof UiVoiceParticipant;
+                        case MAP -> control instanceof UiMap.Scene;
+                        case BLOCK_SCENE -> control instanceof UiBlockScene;
                         case ATTACHMENT_INPUT -> control instanceof AttachmentInput;
                         case ITEM_GRID -> control instanceof UiItemGrid;
                         case SCROLL_LIST -> control instanceof UiScrollList;
@@ -330,6 +349,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                                 && (control instanceof UiPresentation
                                                         || control instanceof UiStyledWindow
                                                         || control instanceof UiHudProgram
+                                                        || kind == Kind.PANEL && control instanceof UiVoiceRoster
                                                         || control instanceof UiInsets);
                     };
             if (!appropriate) throw new IllegalArgumentException("UI control type mismatch");
@@ -450,6 +470,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                     Kind.SEARCH,
                                     Kind.LIST,
                                     Kind.GRAPH,
+                                    Kind.MAP, Kind.BLOCK_SCENE,
                                     Kind.MULTILINE,
                                     Kind.LOCAL_DRAFT,
                                     Kind.CHAT_TOOLBAR,
@@ -494,16 +515,45 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
         Objects.requireNonNull(template);
         Objects.requireNonNull(root);
         Objects.requireNonNull(surface);
+        shortcuts = List.copyOf(shortcuts);
         if (schema < MIN_SCHEMA || schema > SCHEMA)
             throw new IllegalArgumentException("Unsupported UI schema");
+        if (hudPlacement != null && (surface != Surface.HUD || schema < UiHudPlacement.SCHEMA))
+            throw new IllegalArgumentException("HUD placement requires UI schema 41 and the HUD surface");
+        if (hudPlacement != null && hudPlacement.position() != null && schema < UiHudPlacement.POSITION_SCHEMA)
+            throw new IllegalArgumentException("Custom HUD positions require UI schema 46");
+        if (root.control() instanceof UiVoiceRoster && hudPlacement == null)
+            throw new IllegalArgumentException("Voice HUD requires placement");
         if ((surface == Surface.CHAT_COMPOSER) != (root.kind() == Kind.CHAT_TOOLBAR))
             throw new IllegalArgumentException("A chat toolbar requires the chat composer surface");
         if(surface==Surface.HUD&&root.control() instanceof UiStyledWindow&&schema<30)throw new IllegalArgumentException("Styled HUD requires UI30");
         if(root.control() instanceof UiHudProgram&&(surface!=Surface.HUD||!root.children().isEmpty()))throw new IllegalArgumentException("HUD program surface/root");
-        validate(root, template.value().split(":", 2)[0], new HashSet<>(), 1, schema);
+        validate(root, template.value().split(":", 2)[0], new HashSet<>(), 1, schema, surface);
+        if (!shortcuts.isEmpty()) validateShortcuts(root, surface, schema, shortcuts);
     }
 
-    private static void validate(Node node, String owner, Set<String> keys, int depth, int schema) {
+    private static void validateShortcuts(Node root, Surface surface, int schema, List<UiShortcut> shortcuts) {
+        if (surface != Surface.WINDOW || root.kind() == Kind.RADIAL
+                || schema < UiShortcut.SCHEMA || shortcuts.size() > UiShortcut.MAX_PER_WINDOW)
+            throw new IllegalArgumentException("UI shortcut surface, schema or count");
+        var index = new HashMap<String, Node>();
+        index(root, index);
+        record Chord(char key, UiShortcut.Modifier modifier, boolean shift) {}
+        var chords = new HashSet<Chord>();
+        for (var shortcut : shortcuts) {
+            var button = index.get(shortcut.button());
+            if (!shortcutButton(button))
+                throw new IllegalArgumentException("UI shortcut requires a button with an action");
+            var chord = new Chord(shortcut.key(), shortcut.modifier(), shortcut.shift());
+            if (!chords.add(chord)) throw new IllegalArgumentException("Duplicate UI shortcut chord");
+        }
+    }
+
+    static boolean shortcutButton(Node node) {
+        return node != null && node.kind() == Kind.BUTTON && node.action() != null;
+    }
+
+    private static void validate(Node node, String owner, Set<String> keys, int depth, int schema, Surface surface) {
         if (depth > MAX_DEPTH || !keys.add(node.key()) || keys.size() > MAX_NODES)
             throw new IllegalArgumentException("UI depth, count or duplicate key");
         if (node.action() != null && !node.action().value().split(":", 2)[0].equals(owner))
@@ -512,12 +562,36 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Local drafts require UI schema 33");
         if (schema < ChatSurface.INLINE_SCHEMA && inlineChat(node))
             throw new IllegalArgumentException("Inline chat requires UI schema 39");
+        if (node.kind() == Kind.MAP && (schema < UiMap.SCHEMA || surface != Surface.WINDOW))
+            throw new IllegalArgumentException("Map requires a UI schema 40 window");
+        if (node.kind() == Kind.BLOCK_SCENE && (schema < UiBlockScene.SCHEMA || surface != Surface.WINDOW
+                || node.bounds().width() < 32 || node.bounds().height() < 32
+                || node.bounds().width() > 512 || node.bounds().height() > 512
+                || node.action() == null && ((UiBlockScene) node.control()).cells().stream().anyMatch(UiBlockScene.Cell::article)))
+            throw new IllegalArgumentException("Invalid block scene window");
         if (schema < MediaView.PINNED_HTTPS_SCHEMA && pinnedMedia(node))
             throw new IllegalArgumentException("Pinned HTTPS media requires UI schema 38");
+        if (schema < MeasuredList.MEDIA_COLLECTION_SCHEMA && measuredMediaCollection(node))
+            throw new IllegalArgumentException("Measured row media collections require schema 45");
+        if (schema < MediaView.FILE_SCHEMA && fileMedia(node))
+            throw new IllegalArgumentException("File attachments require UI schema 44");
         if (schema < 37 && schema37(node))
             throw new IllegalArgumentException("This layout requires UI schema 37");
         if (node.kind() == Kind.CHAT_TOOLBAR && (depth != 1 || schema < 33))
             throw new IllegalArgumentException("Chat toolbar requires schema 33 and root placement");
+        if (schema < MeasuredList.TEXT_LAYOUT_SCHEMA && node.control() instanceof MeasuredList list && list.textLayout() != null)
+            throw new IllegalArgumentException("Measured text layout requires UI schema 47");
+        if (node.control() instanceof MeasuredList list && list.textLayout() != null && !list.textLayout().font().isEmpty()
+                && !list.textLayout().font().startsWith(owner + ":"))
+            throw new IllegalArgumentException("Measured text fonts must belong to their owner");
+        if (node.control() instanceof UiVoiceRoster roster) {
+            if (schema < UiVoiceRoster.SCHEMA || surface != Surface.HUD || depth != 1
+                    || node.action() != null || !node.children().isEmpty())
+                throw new IllegalArgumentException("Voice roster must be a passive HUD root");
+            if (roster.style().appearance() != null && roster.style().appearance().fonts().stream()
+                    .anyMatch(font -> !font.isEmpty() && !font.startsWith(owner + ":")))
+                throw new IllegalArgumentException("Voice HUD fonts must belong to its owner");
+        }
         if (node.control() instanceof MeasuredList list && (schema < 33 || list.rows().stream()
                 .flatMap(row -> row.menu().items().stream()).anyMatch(item -> !item.localCopy()
                         && !item.action().value().startsWith(owner + ":"))))
@@ -532,6 +606,15 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Floating video requires UI schema 35");
         if (node.control() instanceof UiPresentation presentation && presentation.extended() && schema < 33)
             throw new IllegalArgumentException("Window effects require UI schema 33");
+        if (node.control() instanceof UiPresentation presentation && presentation.scalePercent() != 100
+                && (schema < UiPresentation.SCALE_SCHEMA || depth != 1 || surface != Surface.WINDOW))
+            throw new IllegalArgumentException("Interface scaling requires a UI schema 46 window root");
+        if (node.control() instanceof UiPresentation presentation && presentation.appearance() != null) {
+            if (schema < UiPresentation.APPEARANCE_SCHEMA || depth != 1)
+                throw new IllegalArgumentException("Appearance requires a UI schema 43 surface root");
+            if (presentation.appearance().fonts().stream().anyMatch(font -> !font.isEmpty() && !font.startsWith(owner + ":")))
+                throw new IllegalArgumentException("UI fonts must belong to the surface owner");
+        }
         if(node.control() instanceof UiHudProgram p){if(schema<32||depth!=1||p.contact()!=null&&!p.contact().owner().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("HUD program schema/ownership/root");}
         if(node.control() instanceof UiStyledWindow w){var p=w.presentation();if(p.closeBinding()!=null&&!p.closeBinding().value().split(":",2)[0].equals(owner)||p.keyBindings().values().stream().anyMatch(a->!a.value().split(":",2)[0].equals(owner)))throw new IllegalArgumentException("Foreign presentation key action");}
         if(schema<30&&node.control() instanceof UiStyledWindow&&node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS))throw new IllegalArgumentException("Styled progress requires UI30");
@@ -589,15 +672,18 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             throw new IllegalArgumentException("Selectable rows require UI schema 11");
         if (schema < 10 && node.control() instanceof VirtualPage)
             throw new IllegalArgumentException("Paged lists require UI schema 10");
-        for (Node child : node.children()) validate(child, owner, keys, depth + 1, schema);
+        for (Node child : node.children()) validate(child, owner, keys, depth + 1, schema, surface);
     }
 
     public int minimumSchema() {
-        return Math.max(surface==Surface.HUD&&root.control() instanceof UiStyledWindow?30:MIN_SCHEMA,minimumSchema(root));
+        int placementSchema = hudPlacement == null ? MIN_SCHEMA
+                : hudPlacement.position() == null ? UiHudPlacement.SCHEMA : UiHudPlacement.POSITION_SCHEMA;
+        if (surface == Surface.HUD && root.control() instanceof UiStyledWindow) placementSchema = Math.max(placementSchema, 30);
+        return Math.max(placementSchema, minimumSchema(root));
     }
 
     UiDocument replaceControl(String key, Control control) {
-        return new UiDocument(template, schema, replaceControl(root, key, control), surface);
+        return new UiDocument(template, schema, replaceControl(root, key, control), surface, hudPlacement, shortcuts);
     }
 
     private static Node replaceControl(Node node, String key, Control control) {
@@ -614,6 +700,8 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
             case LOCAL_DRAFT, CHAT_TOOLBAR, MEASURED_LIST, MEDIA_VIEW, ATTACHMENT_INPUT, ITEM_GRID -> 33;
             case LIVE_VIDEO -> 34;
             case VOICE_PARTICIPANT -> 36;
+            case MAP -> UiMap.SCHEMA;
+            case BLOCK_SCENE -> UiBlockScene.SCHEMA;
             case ACTOR_SCENE, PLAYER_PORTRAIT -> 22;
             case MESH -> 21;
             case ENTITY_PREVIEW -> 20;
@@ -642,7 +730,7 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                         || node.children().stream().anyMatch(child -> child.kind() == Kind.DROPDOWN)
                         || toolbar.entryMedia().values().stream().anyMatch(media -> media.content().format() == MediaView.Format.WAV))
                 || node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(
-                        row -> row.media() != null && row.media().content().format() == MediaView.Format.WAV);
+                        row -> row.mediaViews().stream().anyMatch(view -> view.content().format() == MediaView.Format.WAV));
     }
 
     private static boolean inlineChat(Node node) {
@@ -658,16 +746,28 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                 || node.control() instanceof ChatSurface toolbar
                         && toolbar.entryMedia().values().stream().anyMatch(media -> media.origin().getRawFragment() != null)
                 || node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(
-                        row -> row.media() != null && row.media().origin().getRawFragment() != null);
+                        row -> row.mediaViews().stream().anyMatch(view -> view.origin().getRawFragment() != null));
+    }
+
+    private static boolean fileMedia(Node node) {
+        return node.control() instanceof AttachmentInput input && input.formats().contains(MediaView.Format.FILE)
+                || node.control() instanceof MediaView media && media.content().format() == MediaView.Format.FILE
+                || node.control() instanceof ChatSurface toolbar
+                        && toolbar.entryMedia().values().stream().anyMatch(media -> media.content().format() == MediaView.Format.FILE)
+                || node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(
+                        row -> row.mediaViews().stream().anyMatch(view -> view.content().format() == MediaView.Format.FILE));
+    }
+
+    public static boolean measuredMediaCollection(Node node) {
+        return node.control() instanceof MeasuredList list && list.rows().stream().anyMatch(row -> !row.extraMedia().isEmpty());
     }
 
     private static int minimumSchema(Node node) {
-        if (inlineChat(node)) return ChatSurface.INLINE_SCHEMA;
-        if (pinnedMedia(node)) return MediaView.PINNED_HTTPS_SCHEMA;
-        if (schema37(node)) return 37;
         int required =
                 Math.max(
                         minimumSchema(node.kind()),
+                        node.control() instanceof UiPresentation p && p.scalePercent() != 100 ? UiPresentation.SCALE_SCHEMA :
+                        node.control() instanceof UiPresentation p && p.appearance() != null ? UiPresentation.APPEARANCE_SCHEMA :
                         node.control() instanceof UiPresentation p && p.extended() ? 33 :
                         node.control() instanceof UiHudProgram ? 32 :
                         node.control() instanceof UiStyledWindow && node.children().stream().anyMatch(n->n.kind()==Kind.PROGRESS) ? 30 :
@@ -700,10 +800,19 @@ public record UiDocument(ActionId template, int schema, Node root, Surface surfa
                                                                                         VirtualPage
                                                                                 ? 10
                                                                                 : MIN_SCHEMA);
+        if (inlineChat(node)) required = Math.max(required, ChatSurface.INLINE_SCHEMA);
+        if (pinnedMedia(node)) required = Math.max(required, MediaView.PINNED_HTTPS_SCHEMA);
+        if (fileMedia(node)) required = Math.max(required, MediaView.FILE_SCHEMA);
+        if (measuredMediaCollection(node)) required = Math.max(required, MeasuredList.MEDIA_COLLECTION_SCHEMA);
+        if (node.control() instanceof MeasuredList list && list.textLayout() != null)
+            required = Math.max(required, MeasuredList.TEXT_LAYOUT_SCHEMA);
+        if (node.control() instanceof UiVoiceRoster) required = Math.max(required, UiVoiceRoster.SCHEMA);
+        if (schema37(node)) required = Math.max(required, 37);
         if (node.control() instanceof UiLiveVideo video && video.overlayOnClose()) required = Math.max(required, 35);
         for (var child : node.children()) required = Math.max(required, minimumSchema(child));
         return required;
     }
+
 
     public Set<String> enabledKeys() {
         var keys = new HashSet<String>();

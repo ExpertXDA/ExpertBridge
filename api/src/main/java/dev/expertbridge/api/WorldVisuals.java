@@ -13,7 +13,7 @@ public interface WorldVisuals {
     int MAX_PARAMETERS = 64, MAX_EXPRESSIONS = 96, MAX_EMITTERS = 64;
 
     /** WIND_CHARGE is an explicit frame-only cosmetic projection, never a server projectile. */
-    enum DisplayKind { BLOCK, ITEM, TEXT, WIND_CHARGE, PLAYER_IMPRINT }
+    enum DisplayKind { BLOCK, ITEM, TEXT, WIND_CHARGE, PLAYER_IMPRINT, CUSTOM_BLOCK }
     enum Clock { REALTIME, SERVER_TICKS }
     enum Op {
         CONSTANT, PARAMETER, TIME, INDEX, RANDOM,
@@ -101,6 +101,10 @@ public interface WorldVisuals {
         public Display {
             Objects.requireNonNull(id); Objects.requireNonNull(template); Objects.requireNonNull(position);
             finite(yaw); finite(pitch);
+            if (template.kind() == DisplayKind.CUSTOM_BLOCK && (interpolate || yaw != 0 || pitch != 0
+                    || position.x() != Math.floor(position.x()) + .5 || position.y() != Math.floor(position.y()) + .5
+                    || position.z() != Math.floor(position.z()) + .5))
+                throw new IllegalArgumentException("A custom block model must stay centred on one block");
         }
     }
 
@@ -168,7 +172,8 @@ public interface WorldVisuals {
             emitters = List.copyOf(emitters);
             if (particles.size() > 64 || displays.size() > 64 || emitters.isEmpty() || emitters.size() > MAX_EMITTERS)
                 throw new IllegalArgumentException("Program bounds");
-            if(displays.stream().anyMatch(template->template.kind()==DisplayKind.WIND_CHARGE || template.kind()==DisplayKind.PLAYER_IMPRINT))
+            if(displays.stream().anyMatch(template->template.kind()==DisplayKind.WIND_CHARGE
+                    || template.kind()==DisplayKind.PLAYER_IMPRINT || template.kind()==DisplayKind.CUSTOM_BLOCK))
                 throw new IllegalArgumentException("Cosmetic entity projections are frame-only");
             if (emitters.stream().mapToInt(Emitter::points).sum() > MAX_OPERATIONS)
                 throw new IllegalArgumentException("Program primitive budget");
@@ -206,6 +211,14 @@ public interface WorldVisuals {
 
     boolean ready(UUID viewer);
     default boolean playerImprints(UUID viewer) { return false; }
+    default boolean blockModels(UUID viewer) { return false; }
+    /** Whether the viewer keeps server-authorized block projections through gaps in lease delivery. */
+    default boolean blockModelResidency(UUID viewer) { return false; }
+    default boolean blockAnimations(UUID viewer) { return false; }
+    default boolean blockDetails(UUID viewer) { return false; }
+
+    /** Milliseconds on the local backend tick clock, which advances by 50 each server tick. */
+    default long serverTickMillis() { return 0; }
     boolean submit(UUID viewer, Frame frame);
     boolean register(Program program);
     void unregister(ActionId program);

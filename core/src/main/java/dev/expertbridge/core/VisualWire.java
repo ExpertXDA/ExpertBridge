@@ -27,6 +27,8 @@ public final class VisualWire {
     };
     private VisualWire() {}
 
+    static final int TIMED_TRACK_TEMPLATE_LIMIT = 256;
+
     public sealed interface Operation
             permits Define,
                     Put,
@@ -44,6 +46,8 @@ public final class VisualWire {
                     AudioPlay,
                     Pose,
                     TimedAnimate,
+                    TimedTrackTemplate,
+                    TimedTrackReference,
                     CueEvent,
                     CueBatch,
                     Prepare,
@@ -114,6 +118,22 @@ public final class VisualWire {
         }
     }
 
+    public record TimedTrackTemplate(int slot, TimedAnimate timed) implements Operation {
+        public TimedTrackTemplate {
+            if (slot < 0 || slot >= TIMED_TRACK_TEMPLATE_LIMIT)
+                throw new IllegalArgumentException("Invalid timed track template slot");
+            Objects.requireNonNull(timed);
+        }
+    }
+
+    public record TimedTrackReference(int slot, UUID instance, long startedMillis) implements Operation {
+        public TimedTrackReference {
+            if (slot < 0 || slot >= TIMED_TRACK_TEMPLATE_LIMIT || startedMillis < 0)
+                throw new IllegalArgumentException("Invalid timed track reference");
+            Objects.requireNonNull(instance);
+        }
+    }
+
     public record CueEvent(Cue cue) implements Operation {
         public CueEvent {
             Objects.requireNonNull(cue);
@@ -175,15 +195,54 @@ public final class VisualWire {
         }
     }
 
-    public record ResourceChunk(String namespace, String sha256, int index, int count, int totalBytes, byte[] bytes) implements Operation {
+    public record ResourceChunk(String namespace, String sha256, int index, int count, int totalBytes,
+                                int chunkBytes, byte[] bytes) implements Operation {
+        public static final int LEGACY_BYTES = 16 * 1024;
+        public static final int WIDE_BYTES = 30 * 1024;
+
+        public ResourceChunk(String namespace, String sha256, int index, int count, int totalBytes, byte[] bytes) {
+            this(namespace, sha256, index, count, totalBytes, LEGACY_BYTES, bytes);
+        }
+
         public ResourceChunk {
             if (namespace == null || !namespace.matches("[a-z0-9_.-]{1,64}")) throw new IllegalArgumentException("Namespace");
             AnimationWire.checkedHash(sha256);
-            if (totalBytes < 1 || totalBytes > 8 * 1024 * 1024 || count != (totalBytes + 16383) / 16384
-                    || index < 0 || index >= count || bytes == null || bytes.length != Math.min(16384, totalBytes - index * 16384))
+            if (chunkBytes != LEGACY_BYTES && chunkBytes != WIDE_BYTES
+                    || totalBytes < 1 || totalBytes > 8 * 1024 * 1024 || count != Math.ceilDiv(totalBytes, chunkBytes)
+                    || index < 0 || index >= count || bytes == null || bytes.length != Math.min(chunkBytes, totalBytes - index * chunkBytes))
                 throw new IllegalArgumentException("Resource chunk");
             bytes = bytes.clone();
         }
+
+        static ResourceChunk slice(String namespace, String sha256, int index, int chunkBytes, byte[] archive) {
+            int offset = index * chunkBytes;
+            return new ResourceChunk(namespace, sha256, index, Math.ceilDiv(archive.length, chunkBytes), archive.length,
+                    chunkBytes, Arrays.copyOfRange(archive, offset, Math.min(archive.length, offset + chunkBytes)));
+        }
+
+        public int offset() { return index * chunkBytes; }
+        public int payloadBytes() { return bytes.length; }
+        public void copyToArchive(byte[] archive) {
+            if (archive.length != totalBytes) throw new IllegalArgumentException("Resource archive size");
+            System.arraycopy(bytes, 0, archive, offset(), bytes.length);
+        }
+
+        public boolean matchesArchive(byte[] archive) {
+            return archive.length == totalBytes
+                    && Arrays.equals(bytes, 0, bytes.length, archive, offset(), offset() + bytes.length);
+        }
+
+        int mergeIntoArchive(byte[] archive, int written) {
+            int start = offset();
+            if (archive.length != totalBytes || start > written)
+                throw new IllegalArgumentException("Backend resource shared chunk order");
+            int overlap = Math.min(written - start, bytes.length);
+            if (!Arrays.equals(bytes, 0, overlap, archive, start, start + overlap))
+                throw new IllegalArgumentException("Backend resource shared chunk mismatch");
+            System.arraycopy(bytes, overlap, archive, start + overlap, bytes.length - overlap);
+            return Math.max(written, start + bytes.length);
+        }
+
         @Override public byte[] bytes() { return bytes.clone(); }
     }
     public record ResourceReference(String namespace, String sha256) implements Operation {
@@ -281,7 +340,8 @@ public final class VisualWire {
                     TintState.class,
                     TransformUpdate.class,
                     MeshReference.class, ResourceChunk.class, ResourceReference.class, AudioPlay.class,
-                    Unprepare.class, ForgetAsset.class, ForgetMesh.class, ResourceRelease.class);
+                    Unprepare.class, ForgetAsset.class, ForgetMesh.class, ResourceRelease.class,
+                    TimedTrackTemplate.class, TimedTrackReference.class);
     private static final Set<Class<?>> RECORDS =
             Set.of(
                     HeldPose.class,
@@ -321,7 +381,8 @@ public final class VisualWire {
                     TintState.class,
                     TransformUpdate.class,
                     MeshReference.class, ResourceReference.class, AudioPlay.class, Unprepare.class,
-                    ForgetAsset.class, ForgetMesh.class, ResourceRelease.class);
+                    ForgetAsset.class, ForgetMesh.class, ResourceRelease.class,
+                    TimedTrackTemplate.class, TimedTrackReference.class);
 
     public static byte[] encode(Frame frame) {
         try {
@@ -428,8 +489,10 @@ public final class VisualWire {
                 op = new Lease(ids, in.readInt());
             } else if (OPERATIONS.get(kind) == ResourceChunk.class) {
                 var namespace = string(in); var sha = string(in); int index = in.readUnsignedShort(), count = in.readUnsignedShort(), total = in.readInt(), length = in.readUnsignedShort();
-                if (length > 16384 || length > in.available()) throw new IllegalArgumentException("Resource chunk payload");
-                op = new ResourceChunk(namespace, sha, index, count, total, in.readNBytes(length));
+                int chunkBytes = version >= Visuals.WIDE_RESOURCE_CHUNK_VERSION
+                        ? ResourceChunk.WIDE_BYTES : ResourceChunk.LEGACY_BYTES;
+                if (length > chunkBytes || length > in.available()) throw new IllegalArgumentException("Resource chunk payload");
+                op = new ResourceChunk(namespace, sha, index, count, total, chunkBytes, in.readNBytes(length));
             } else if (kind == 8) {
                 var id = new ActionId(string(in));
                 var sha = string(in);
@@ -472,7 +535,7 @@ public final class VisualWire {
     private static int version(Operation operation) {
         return switch (operation) {
             case MeshReference ignored -> 13;
-            case ResourceChunk ignored -> 13;
+            case ResourceChunk chunk -> chunk.chunkBytes() == ResourceChunk.WIDE_BYTES ? Visuals.WIDE_RESOURCE_CHUNK_VERSION : 13;
             case ResourceReference ignored -> 13;
             case ResourceRelease ignored -> Visuals.RESOURCE_RELEASE_VERSION;
             case AudioPlay ignored -> 13;
@@ -489,7 +552,8 @@ public final class VisualWire {
             case Define define -> bodyRoots(define.asset()) ? 9
                     : define.asset().parts().stream().anyMatch(part -> part.view() == View.FIRST_PERSON)
                     ? 7 : equipmentSockets(define.asset()) ? 4 : 1;
-            case Put put -> bodyRoots(put.instance()) ? 9 : equipmentSockets(put.instance()) ? 4 : 1;
+            case Put put -> put.instance().attachment().bone() == Bone.MOB_BODY ? Visuals.MOB_BODY_VERSION
+                    : bodyRoots(put.instance()) ? 9 : equipmentSockets(put.instance()) ? 4 : 1;
             case Nodes nodes -> nodes.upserts().stream().flatMap(node -> node.path().stream())
                     .anyMatch(a -> a.bone() == Bone.BODY_ROOT) ? 9 :
                     nodes.upserts().stream()
@@ -501,6 +565,8 @@ public final class VisualWire {
             case Pose ignored -> 3;
             case Mask ignored -> 2;
             case TimedAnimate ignored -> 5;
+            case TimedTrackTemplate ignored -> Visuals.TIMED_TRACK_TEMPLATE_VERSION;
+            case TimedTrackReference ignored -> Visuals.TIMED_TRACK_TEMPLATE_VERSION;
             case CueEvent ignored -> 5;
             case CueBatch ignored -> 6;
             default -> 1;

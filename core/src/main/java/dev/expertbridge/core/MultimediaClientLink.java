@@ -35,7 +35,8 @@ public final class MultimediaClientLink implements AutoCloseable {
         long videoGeneration(VideoInput input) { return videoGenerations[input.ordinal()]; }
     }
     private record RawMicConsent(UUID channel) { }
-    private record Publish(UUID channel, long generation, RawMicConsent consent, Frame frame, VideoInput input) { }
+    private record Publish(UUID channel, long generation, RawMicConsent consent, Frame frame, VideoInput input,
+                           long queuedAt) { }
     private record Controls(boolean muted, boolean deafened) { }
 
     private final MultimediaControl.Endpoint offer;
@@ -61,6 +62,7 @@ public final class MultimediaClientLink implements AutoCloseable {
     private volatile LinkState linkState = LinkState.CONNECTING;
     private volatile long receivedBytes;
     private volatile long sentBytes;
+    private volatile long videoSentFrames;
     private volatile Format receivedFormat;
     private volatile Format sentFormat;
 
@@ -81,7 +83,7 @@ public final class MultimediaClientLink implements AutoCloseable {
         this.host = host;
         this.receiver = receiver;
         this.ended = ended;
-        outbound = new LinkedBlockingDeque<>(offer.medium() == Format.PCM_16K_MONO.medium() ? 6 : 2);
+        outbound = new LinkedBlockingDeque<>(offer.medium() == Format.PCM_16K_MONO.medium() ? 6 : 4);
     }
 
     public boolean connected() { return connected && !closed.get(); }
@@ -91,6 +93,9 @@ public final class MultimediaClientLink implements AutoCloseable {
         return new Diagnostics(linkState, receivedBytes, sentBytes, receivedFormat, sentFormat,
                 connected() && videoBacklogged(System.nanoTime()));
     }
+
+    /** Counts video frames written to the relay after all grants and format checks. */
+    public long videoSentFrames() { return videoSentFrames; }
     public List<MultimediaData.Screen> blockScreens() { return blockScreens; }
     public MultimediaData.MeshView meshScreen(UUID instance, String node) {
         var nodes = meshScreens.get(instance);
@@ -141,7 +146,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                 || !canPublish(channel, generation)) return false;
         var consent = rawMicConsent;
         return enqueue(new Publish(channel, generation,
-                shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame, null));
+                shareWithPlugin && consent != null && consent.channel().equals(channel) ? consent : null, frame, null, 0));
     }
 
     public Format preferredAudioFormat(UUID channel) {
@@ -161,13 +166,18 @@ public final class MultimediaClientLink implements AutoCloseable {
     public boolean publishVideo(UUID channel, long generation, Frame frame, VideoInput input) {
         return offer.medium() == Format.JPEG.medium() && (frame.format() == Format.JPEG
                 || frame.format() == Format.H264_IDR && preferredVideoFormat(channel) == Format.H264_IDR)
-                && canPublishVideo(channel, generation, input) && enqueue(new Publish(channel, generation, null, frame, input));
+                && canPublishVideo(channel, generation, input)
+                && enqueue(new Publish(channel, generation, null, frame, input, System.nanoTime()));
     }
 
     public boolean videoBacklogged(long now) {
+        if (offer.medium() != Format.JPEG.medium()) return false;
         long writing = videoWriteStarted;
-        return offer.medium() == Format.JPEG.medium() && (outbound.remainingCapacity() == 0
-                || writing != 0 && now - writing >= TimeUnit.MILLISECONDS.toNanos(200));
+        if (writing != 0 && now - writing >= TimeUnit.MILLISECONDS.toNanos(200)) return true;
+        if (outbound.remainingCapacity() != 0) return false;
+        var waiting = outbound.peekFirst();
+        // A burst of fresh IDRs can fill the queue even while the writer is keeping up on average.
+        return waiting != null && now - waiting.queuedAt() >= TimeUnit.MILLISECONDS.toNanos(50);
     }
 
     private boolean enqueue(Publish publication) {
@@ -359,6 +369,7 @@ public final class MultimediaClientLink implements AutoCloseable {
                     out.flush();
                     sentFormat = publish.frame().format();
                     sentBytes += publish.frame().size();
+                    if (offer.medium() == Format.JPEG.medium()) videoSentFrames++;
                 } else {
                     out.writeByte(MultimediaData.KEEPALIVE);
                     out.flush();

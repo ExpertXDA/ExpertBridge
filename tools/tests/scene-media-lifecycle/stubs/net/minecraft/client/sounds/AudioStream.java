@@ -1,0 +1,1 @@
+package net.minecraft.client.sounds; import java.io.IOException; import java.nio.ByteBuffer; public interface AudioStream extends AutoCloseable{javax.sound.sampled.AudioFormat getFormat();ByteBuffer read(int size)throws IOException;void close()throws IOException;}

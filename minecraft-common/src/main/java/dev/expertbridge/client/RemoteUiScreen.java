@@ -4,17 +4,23 @@ import dev.expertbridge.api.*;
 import dev.expertbridge.client.RemoteUiFocus.FocusState;
 import dev.expertbridge.core.*;
 
-import net.minecraft.ChatFormatting;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.*;
 
 /** Client presentation; local scroll, focus and drafts do not assign server values. */
 public final class RemoteUiScreen extends Screen {
+    private final RemoteUiAppearance appearance = new RemoteUiAppearance();
     private static final UiNavigationMemory navigationMemory = new UiNavigationMemory();
+    private static final String COMPACT_SCROLL = "$compact";
+    private static final int COMPACT_MIN_TOP = 32;
+    private static final int COMPACT_BOTTOM_MARGIN = 9;
 
     public static void clearNavigation() {
         navigationMemory.clear();
@@ -51,7 +57,7 @@ public final class RemoteUiScreen extends Screen {
     private record VideoVoice(String key, UiLiveVideo view) { }
 
     boolean allowsVoiceForLiveVideo(MultimediaClientLink link) {
-        if (link == null || videoVoice == null || textWidget(getFocused()) || sceneOverlay != null || styled != null)
+        if (closing() || link == null || videoVoice == null || textWidget(getFocused()) || sceneOverlay != null || styled != null)
             return false;
         UUID channel = videoVoice.view().channel();
         return link.canReceive(channel, link.grantGeneration(channel)) && labels.stream().anyMatch(placed ->
@@ -60,7 +66,7 @@ public final class RemoteUiScreen extends Screen {
     }
 
     boolean allowsVoiceForCall(UUID channel) {
-        if (channel == null || textWidget(getFocused()) || ClientImageViewer.active(this)) return false;
+        if (closing() || channel == null || textWidget(getFocused()) || ClientImageViewer.active(this)) return false;
         return nodes.values().stream().anyMatch(node -> enabled.contains(node.key())
                 && node.control() instanceof UiVoiceParticipant participant && channel.equals(participant.channel()));
     }
@@ -82,6 +88,9 @@ public final class RemoteUiScreen extends Screen {
         }
     }
     private boolean remoteClose;
+    private long closingStarted;
+    private int closingMillis;
+    private double closingFrom;
     private long backRequest = -1;
     private Screen returnScreen;
     private LinkedHashMap<ActionId, BackView> backViews = new LinkedHashMap<>();
@@ -110,10 +119,16 @@ public final class RemoteUiScreen extends Screen {
             flashes = new LinkedHashMap<>();
     private final Map<String, RemoteEntityPreview> entityScenes = new HashMap<>();
     private final Map<String, RemotePreviewEditor> previewEditors = new HashMap<>();
+    private final RemoteBlockScene blockScene = new RemoteBlockScene();
+    private Placed blockScenePlace;
+    private boolean draggingBlockScene;
     private String draggingPreview;
     private void cancelPreviewGestures() {
         previewEditors.values().forEach(RemotePreviewEditor::cancel);
+        maps.values().forEach(RemoteMap::cancelPointer);
         draggingPreview = null;
+        blockScene.cancel();
+        draggingBlockScene = false;
     }
     private final RemotePlayerPortrait portraits = new RemotePlayerPortrait();
     private final UiActionVisuals actionVisuals = new UiActionVisuals();
@@ -191,6 +206,7 @@ public final class RemoteUiScreen extends Screen {
 
     private final UiTransitions transitions = new UiTransitions();
     private final Map<String, Integer> viewHeights = new HashMap<>();
+    private float windowScale = 1;
 
     private boolean flatWindow() {
         return compactWindow() || UiResponsiveLayout.viewport(snapshot.document().root())
@@ -198,7 +214,7 @@ public final class RemoteUiScreen extends Screen {
     }
 
     private boolean compactWindow() {
-        return snapshot.document().root().tooltip().equals("bridge.window/flat/compact/1");
+        return snapshot.document().root().tooltip().equals(UiDocument.COMPACT_WINDOW);
     }
 
     private UiPresentation presentation() {
@@ -207,8 +223,17 @@ public final class RemoteUiScreen extends Screen {
                 : UiPresentation.DEFAULTS;
         if (!style.reducedMotion() && ClientUiPreferences.enabled(ClientUiPreferences.Option.REDUCE_MOTION))
             return new UiPresentation(style.theme(), true, style.sounds(), style.volume(), style.transitionMillis(),
-                    style.glass(), style.windowTransition());
+                    style.glass(), style.windowTransition(), style.appearance(), style.scalePercent());
         return style;
+    }
+
+    Font uiFont() { return appearance.body == null ? font : appearance.body; }
+    UiPresentation windowPresentation() { return presentation(); }
+
+    private EditBox editBox(int x, int y, int width, int height, String name) {
+        var style = presentation();
+        return style.appearance() == null ? new EditBox(uiFont(), x, y, width, height, Component.literal(name))
+                : new RemoteEditBox(uiFont(), x, y, width, height, name, style.theme());
     }
 
     private static long localNow() {
@@ -327,6 +352,7 @@ public final class RemoteUiScreen extends Screen {
     private final Map<String, Rect> clips = new HashMap<>(), scrollRects = new LinkedHashMap<>();
     private final Map<String, UiRadioState> radioStates = new HashMap<>();
     private final Map<String, RemoteMeasuredList.State> measuredStates = new HashMap<>();
+    private final Map<String, RemoteMap> maps = new HashMap<>();
     private final Map<String, RemoteMediaView.Resource> mediaResources = new HashMap<>();
     private final Map<String, RemoteAttachmentInput.State> attachmentStates = new HashMap<>();
     private final RemoteGlassRefraction glassRefraction = new RemoteGlassRefraction();
@@ -345,7 +371,7 @@ public final class RemoteUiScreen extends Screen {
     private final Map<String, Long> requestedAt = new HashMap<>();
     private final Set<String> retryRanges = new HashSet<>();
 
-    private record Rect(int x, int y, int right, int bottom) {
+    record Rect(int x, int y, int right, int bottom) {
         boolean contains(double mx, double my) {
             return mx >= x && mx < right && my >= y && my < bottom;
         }
@@ -451,6 +477,12 @@ public final class RemoteUiScreen extends Screen {
     public void update(UiWire.Snapshot value) {
         if (!value.session().equals(session()) || value.revision() <= revision()) return;
         var nextNodes = value.document().index();
+        maps.entrySet().removeIf(entry -> {
+            var node = nextNodes.get(entry.getKey());
+            return node == null || !(node.control() instanceof UiMap.Scene)
+                    || value.document().root().control() instanceof UiStyledWindow;
+        });
+        maps.values().forEach(RemoteMap::cancelPointer);
         updateVideoGesture(value.document(), nextNodes);
         mediaResources.entrySet().removeIf(entry -> {
             var node = nextNodes.get(entry.getKey());
@@ -616,7 +648,7 @@ public final class RemoteUiScreen extends Screen {
             return true;
         });
         dirty.keySet().retainAll(after.keySet());
-        offsets.keySet().retainAll(after.keySet());
+        offsets.keySet().removeIf(key -> !key.equals(COMPACT_SCROLL) && !after.containsKey(key));
         requestedRanges.keySet().retainAll(after.keySet());
         requestedAt.keySet().retainAll(after.keySet());
         retryRanges.retainAll(after.keySet());
@@ -659,6 +691,8 @@ public final class RemoteUiScreen extends Screen {
             var node = after.get(e.getKey());
             if (node == null) continue;
             var widget = e.getValue();
+            if (widget instanceof RemoteMap map && node.control() instanceof UiMap.Scene scene)
+                map.update(scene, node.text(), node.action() != null, localNow());
             widget.active =
                     enabled.contains(node.key())
                             && (textWidget(widget) || !pending.containsKey(e.getKey()))
@@ -710,6 +744,9 @@ public final class RemoteUiScreen extends Screen {
                 widget.setMessage(
                         ClientBridge.text("ui_graph_narration", Component.literal(node.text())));
             } else if (widget instanceof RemoteSlider slider) {
+                var previous = before.get(e.getKey());
+                if (!widget.active || previous != null && !Objects.equals(previous.action(), node.action()))
+                    slider.cancelPointer();
                 if (!pending.containsKey(node.key()))
                     slider.serverValue(MediaView.VOICE_VOLUME.equals(node.tooltip()) ? VoiceNoteVolume.range()
                             : (UiDocument.Numeric) node.control());
@@ -781,7 +818,7 @@ public final class RemoteUiScreen extends Screen {
         return Component.literal(
                 node.control() instanceof UiDocument.Toggle
                         ? (Boolean.parseBoolean(drafts.getOrDefault(node.key(), initial(node)))
-                                        ? "[Р Р†РЎС™РІР‚Сљ] "
+                                        ? "[\u2713] "
                                         : "[ ] ")
                                 + node.text()
                         : node.text());
@@ -824,6 +861,7 @@ public final class RemoteUiScreen extends Screen {
     }
 
     private boolean action(UiDocument.Node node, String value) {
+        if (closing()) return false;
         if (node.action() == null
                 || !enabled.contains(node.key())
                 || pending.containsKey(node.key())
@@ -831,6 +869,18 @@ public final class RemoteUiScreen extends Screen {
         if (node.kind() == UiDocument.Kind.BUTTON && "bridge.voice-devices/1".equals(node.tooltip())) {
             openingVideoPicker = true;
             try { minecraft.setScreen(new BridgeVoiceDeviceScreen(this)); }
+            finally { openingVideoPicker = false; }
+            return true;
+        }
+        if (node.kind() == UiDocument.Kind.BUTTON && "bridge.voice-levels/1".equals(node.tooltip())) {
+            openingVideoPicker = true;
+            try { minecraft.setScreen(new BridgeVoiceLevelsScreen(this)); }
+            finally { openingVideoPicker = false; }
+            return true;
+        }
+        if (node.kind() == UiDocument.Kind.BUTTON && "bridge.key-bindings/1".equals(node.tooltip())) {
+            openingVideoPicker = true;
+            try { BridgeKeyControls.open(this); }
             finally { openingVideoPicker = false; }
             return true;
         }
@@ -869,11 +919,18 @@ public final class RemoteUiScreen extends Screen {
     @Override
     protected void rebuildWidgets() {
         cancelPreviewGestures();
+        blockScenePlace = null;
         var focus = focusState();
         rebuilding = true;
         try {
             super.rebuildWidgets();
             restoreFocus(focus);
+            for (var entry : dropdownStates.entrySet()) {
+                var popup = entry.getValue();
+                if (!popup.open()) continue;
+                var widget = controls.get(entry.getKey());
+                if (widget == null || !widget.active || widget != getFocused()) popup.close();
+            }
         } finally {
             rebuilding = false;
         }
@@ -881,8 +938,28 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     protected void init() {
+        windowScale = presentation().scalePercent() / 100f;
+        if (windowScale > 1) windowScale = Math.max(1, Math.min(windowScale, Math.min(width / 300f, height / 180f)));
+        if (compactWindow() && presentation().appearance() != null
+                && (nativeWindowSurface().isPresent() || nativeWindowTexture(".png").isPresent())) {
+            var bounds = snapshot.document().root().bounds();
+            windowScale = (float) Math.min(windowScale, Math.min(width / (bounds.width() + 15), height / (bounds.height() + 35)));
+        }
+        int actualWidth = width, actualHeight = height;
+        width = (int) Math.ceil(width / windowScale);
+        height = (int) Math.ceil(height / windowScale);
+        try {
+            initLayout();
+        } finally {
+            width = actualWidth;
+            height = actualHeight;
+        }
+    }
+
+    private void initLayout() {
         if(sceneOverlay!=null){overlayButtons=List.of();syncOverlayWidgets();return;}
         if(styled!=null){styled.cancel();styledWidgets=List.of();syncStyledWidgets();return;}
+        appearance.apply(presentation().appearance(), minecraft.font);
         controls.clear();
         labels.clear();
         canvasLayers.clear();
@@ -919,9 +996,12 @@ public final class RemoteUiScreen extends Screen {
                         height,
                         (text, available) ->
                                 Math.max(
-                                        font.lineHeight,
-                                        font.split(Component.literal(text), available).size()
-                                                * font.lineHeight));
+                                        uiFont().lineHeight,
+                                        uiFont().split(Component.literal(text), available).size()
+                                                * uiFont().lineHeight));
+        boolean compact = compactWindow();
+        if (compact)
+            root = UiResponsiveLayout.fitCompactWindow(root, Math.max(1, height - COMPACT_MIN_TOP - COMPACT_BOTTOM_MARGIN));
         int left = Math.max(8, (width - (int) root.bounds().width()) / 2);
         boolean flat = flatWindow();
         int top = illustrated() ? Math.max(36, (height - (int) root.bounds().height()) / 2 + 6) : 30;
@@ -932,14 +1012,13 @@ public final class RemoteUiScreen extends Screen {
             surfaceWidth = Math.min(width - 3 - surfaceX, (int) root.bounds().width() + 10);
             surfaceHeight = Math.max(1, height - 10 - surfaceY);
         } else if (flat) {
-            int content = (int) snapshot.document().root().bounds().height();
+            int content = (int) (compact ? root : snapshot.document().root()).bounds().height();
             // Responsive flow may grow for wrapped labels. Use its actual child extent when taller.
             if (root.kind() == UiDocument.Kind.COLUMN) {
                 int flow = root.children().stream().mapToInt(child -> (int) child.bounds().height() + 4).sum() - 4;
                 content = Math.max(content, flow);
             }
-            boolean compact = compactWindow();
-            top = Math.max(32, compact ? (height - content + 16) / 2 : (height - content - 10) / 2 + 7);
+            top = Math.max(COMPACT_MIN_TOP, compact ? (height - content + 16) / 2 : (height - content - 10) / 2 + 7);
             surfaceX = Math.max(3, left - 5);
             surfaceY = top - 23;
             surfaceWidth = Math.min(width - 3 - surfaceX, (int) root.bounds().width() + 10);
@@ -951,11 +1030,23 @@ public final class RemoteUiScreen extends Screen {
             surfaceHeight = (int) root.bounds().height() + 38;
         }
         int bottom = flat ? Math.min(height - 5, surfaceY + surfaceHeight - 3) : height - 24;
-        place(root, left, top, new Rect(left, top, width - left, bottom));
+        Rect contentClip = new Rect(left, top, width - left, bottom);
+        int compactOverflow = compact ? (int) root.bounds().height() - (bottom - top) : 0;
+        if (compactOverflow > 0 && !contentClip.empty()) {
+            limits.put(COMPACT_SCROLL, compactOverflow);
+            scrollRects.put(COMPACT_SCROLL, contentClip);
+            offsets.compute(COMPACT_SCROLL, (key, old) -> Math.clamp(old == null ? 0 : old, 0, compactOverflow));
+        } else offsets.remove(COMPACT_SCROLL);
+        place(root, left, top - offsets.getOrDefault(COMPACT_SCROLL, 0), contentClip);
+        measuredStates.forEach((key, state) -> {
+            if (!(controls.get(key) instanceof RemoteMeasuredList)) state.hide();
+        });
         boolean topClose = flat || illustrated();
-        var close = new BridgeButton(topClose ? surfaceX + surfaceWidth - 21 : width - 74,
-                topClose ? surfaceY + 4 : height - 26, topClose ? 15 : 66, topClose ? 15 : 18,
+        boolean insetClose = flat && style.appearance() != null && nativeWindowSurface().isPresent();
+        var close = new BridgeButton(topClose ? surfaceX + surfaceWidth - (insetClose ? 42 : 21) : width - 74,
+                topClose ? surfaceY + (insetClose ? 18 : 4) : height - 26, topClose ? 15 : 66, topClose ? 15 : 18,
                 topClose ? Component.literal("×") : Component.translatable("gui.done"), 0xff79dfff, b -> onClose());
+        close.inkOnly(insetClose);
         if (flat) close.setTooltip(Tooltip.create(Component.translatable("gui.done")));
         controls.put("$close", close);
         clips.put("$close", new Rect(0, 0, width, height));
@@ -1072,12 +1163,14 @@ public final class RemoteUiScreen extends Screen {
                 addRenderableWidget(widget);
             } else if (node.kind() == UiDocument.Kind.BUTTON
                     || node.control() instanceof UiDocument.Toggle) {
+                int buttonHeight = node.kind() == UiDocument.Kind.BUTTON && presentation().appearance() != null
+                        ? h : Math.min(h, 24);
                 var widget =
                         new BridgeButton(
                                 x,
                                 y,
                                 w,
-                                Math.min(h, 24),
+                                buttonHeight,
                                 label(node),
                                 0xff79dfff,
                                 b -> {
@@ -1092,6 +1185,9 @@ public final class RemoteUiScreen extends Screen {
                                         drafts.put(current.key(), value);
                                         b.setMessage(label(current));
                                         action(current, value);
+                                    } else if (current.tooltip().startsWith(UiBlockScene.RECIPE_BUTTON)) {
+                                        String selected = blockScene.recipeSelection(current.tooltip());
+                                        if (selected != null && blockScenePlace != null) action(blockScenePlace.node, selected);
                                     } else if (ComposerIcon.from(current.tooltip()) == ComposerIcon.SEND) {
                                         var draft = nodes.get(current.tooltip().substring(ComposerIcon.SEND_PREFIX.length()));
                                         if (draft != null) submitEditor(draft);
@@ -1099,7 +1195,10 @@ public final class RemoteUiScreen extends Screen {
                                 });
                 widget.active = enabled.contains(node.key()) && !pending.containsKey(node.key());
                 widget.icon(ComposerIcon.from(node.tooltip()));
-                widget.setTooltip(controlTooltip(node));
+                widget.slotSelector(node.tooltip().startsWith(UiItemGrid.SLOT_SELECTOR));
+                if (node.tooltip().startsWith(UiItemGrid.SLOT_SELECTOR)) {
+                    widget.setTooltip(Tooltip.create(Component.literal(node.tooltip().substring(UiItemGrid.SLOT_SELECTOR.length()))));
+                } else widget.setTooltip(node.tooltip().startsWith(UiBlockScene.RECIPE_BUTTON) ? null : controlTooltip(node));
                 controls.put(node.key(), widget);
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
@@ -1134,7 +1233,7 @@ public final class RemoteUiScreen extends Screen {
             } else if (node.kind() == UiDocument.Kind.RADIO) {
                 var radio =
                         new RemoteRadio(
-                                font,
+                                uiFont(),
                                 x,
                                 y,
                                 w,
@@ -1156,7 +1255,7 @@ public final class RemoteUiScreen extends Screen {
                         dropdownStates.computeIfAbsent(node.key(), key -> new UiDropdownState());
                 var dropdown =
                         new RemoteDropdown(
-                                font,
+                                uiFont(),
                                 x,
                                 y,
                                 w,
@@ -1184,7 +1283,7 @@ public final class RemoteUiScreen extends Screen {
                 clips.put(node.key(), clip);
                 addRenderableWidget(dropdown);
             } else if (node.control() instanceof AttachmentInput input) {
-                var widget = new RemoteAttachmentInput(font, x, y, w, h, node.text(), input,
+                var widget = new RemoteAttachmentInput(uiFont(), x, y, w, h, node.text(), input,
                         attachmentStates.computeIfAbsent(node.key(), key -> new RemoteAttachmentInput.State()),
                         id -> action(nodes.get(node.key()), id));
                 widget.active = enabled.contains(node.key());
@@ -1192,7 +1291,7 @@ public final class RemoteUiScreen extends Screen {
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
             } else if (node.control() instanceof MediaView media) {
-                var widget = new RemoteMediaView(font, x, y, w, h, media,
+                var widget = new RemoteMediaView(uiFont(), x, y, w, h, media,
                         mediaResources.computeIfAbsent(node.key(), key -> new RemoteMediaView.Resource()));
                 if (MediaView.PREVIEW_BUTTON.equals(node.tooltip())) {
                     widget.previewAction(() -> action(nodes.get(node.key()), ""));
@@ -1202,25 +1301,43 @@ public final class RemoteUiScreen extends Screen {
                 controls.put(node.key(), widget);
                 clips.put(node.key(), clip);
                 addRenderableWidget(widget);
+            } else if (node.control() instanceof UiMap.Scene scene) {
+                String key = node.key();
+                var map = maps.computeIfAbsent(key, ignored -> new RemoteMap(uiFont(), value -> action(nodes.get(key), value)));
+                map.update(scene, node.text(), node.action() != null, localNow());
+                map.setPosition(x, y);
+                map.setWidth(w);
+                map.setHeight(h);
+                map.clip(clip::contains);
+                map.active = enabled.contains(key) && !pending.containsKey(key);
+                controls.put(key, map);
+                clips.put(key, clip);
+                addRenderableWidget(map);
             } else if (node.control() instanceof MeasuredList list) {
-                var widget = new RemoteMeasuredList(font, x, y, w, h, node.text(), list, node.tooltip(),
+                var widget = new RemoteMeasuredList(uiFont(), x, y, w, h, node.text(), list, node.tooltip(),
+                        visible,
                         measuredStates.computeIfAbsent(node.key(), key -> new RemoteMeasuredList.State()),
                         value -> action(nodes.get(node.key()), value));
                 widget.active = enabled.contains(node.key());
                 controls.put(node.key(), widget);
-                clips.put(node.key(), clip);
+                clips.put(node.key(), visible);
                 addRenderableWidget(widget);
             } else if (node.kind() == UiDocument.Kind.MULTILINE || node.control() instanceof UiDraft) {
                 UiDraft local = node.control() instanceof UiDraft draft ? draft : null;
+                UiPresentation inputStyle = presentation();
+                boolean themed = inputStyle.appearance() != null;
                 var field =
                         MultiLineEditBox.builder()
                                 .setX(x)
                                 .setY(y)
                                 .setPlaceholder(local == null ? ClientBridge.text("ui_multiline_hint")
                                         : Component.literal(node.text()))
-                                .setTextColor(0xffeeeeff)
-                                .setCursorColor(0xff79dfff)
-                                .build(font, w, h, ClientBridge.text("ui_multiline_label"));
+                                .setTextColor(themed ? inputStyle.theme().text() : 0xffeeeeff)
+                                .setCursorColor(themed ? inputStyle.theme().interactive() : 0xff79dfff)
+                                .setTextShadow(!themed)
+                                .setShowBackground(!themed)
+                                .setShowDecorations(!themed)
+                                .build(uiFont(), w, h, ClientBridge.text("ui_multiline_label"));
                 field.setCharacterLimit(local == null ? 4096 : local.maxCodePoints() * 2);
                 field.setValue(drafts.getOrDefault(node.key(), initial(node)));
                 field.setValueListener(
@@ -1245,7 +1362,7 @@ public final class RemoteUiScreen extends Screen {
                     || node.kind() == UiDocument.Kind.NUMBER_FIELD
                     || node.kind() == UiDocument.Kind.SEARCH) {
                 var field =
-                        new EditBox(font, x, y, w, Math.min(h, 24), Component.literal(node.text()));
+                        editBox(x, y, w, Math.min(h, 24), node.text());
                 field.setMaxLength(node.kind() == UiDocument.Kind.NUMBER_FIELD ? 64 : 4096);
                 field.setValue(drafts.getOrDefault(node.key(), initial(node)));
                 if (node.kind() == UiDocument.Kind.NUMBER_FIELD)
@@ -1253,8 +1370,8 @@ public final class RemoteUiScreen extends Screen {
                             value -> value.isEmpty() || value.matches("[-+]?[0-9]*\\.?[0-9]*"));
                 if (node.kind() == UiDocument.Kind.SEARCH) {
                     String hint = node.tooltip().isBlank() ? node.text() : node.tooltip();
-                    field.setHint(Component.literal(font.plainSubstrByWidth(hint, Math.max(0, w - 8)))
-                            .withStyle(ChatFormatting.GRAY));
+                    field.setHint(Component.literal(uiFont().plainSubstrByWidth(hint, Math.max(0, w - 8)))
+                            .withColor(presentation().appearance() == null ? 0xffaaaaaa : presentation().theme().muted()));
                 }
                 field.setTooltip(
                         node.tooltip().isBlank()
@@ -1269,8 +1386,8 @@ public final class RemoteUiScreen extends Screen {
                                 if (node.kind() == UiDocument.Kind.NUMBER_FIELD)
                                     field.setTextColor(
                                             UiSupport.actionValue(nodes.get(node.key()), value)
-                                                    ? 0xffeeeeee
-                                                    : 0xffff8585);
+                                                    ? (presentation().appearance() == null ? 0xffeeeeee : presentation().theme().text())
+                                                    : (presentation().appearance() == null ? 0xffff8585 : presentation().theme().error()));
                             }
                         });
                 field.active = enabled.contains(node.key());
@@ -1281,21 +1398,23 @@ public final class RemoteUiScreen extends Screen {
                 metricLabelHeights.put(
                         node.key(),
                         Math.max(
-                                font.lineHeight,
-                                font.split(
+                                uiFont().lineHeight,
+                                uiFont().split(
                                                         Component.literal(
                                                                 ((UiMetric) node.control())
                                                                         .label(node.text())),
                                                         w)
                                                 .size()
-                                        * font.lineHeight));
+                                        * uiFont().lineHeight));
                 labels.add(new Placed(node, x, y, w, h, visible));
             } else if (node.kind() == UiDocument.Kind.TEXT
                     || node.kind() == UiDocument.Kind.PROGRESS
                     || node.kind() == UiDocument.Kind.LIVE_VIDEO
+                    || node.kind() == UiDocument.Kind.ITEM_GRID
                     || node.kind() == UiDocument.Kind.ICON
                     || node.kind() == UiDocument.Kind.PREVIEW_EDITOR
                     || node.kind() == UiDocument.Kind.MESH
+                    || node.kind() == UiDocument.Kind.BLOCK_SCENE
                     || node.kind() == UiDocument.Kind.CANVAS
                     || (node.kind() == UiDocument.Kind.ENTITY_PREVIEW
                             || node.kind() == UiDocument.Kind.ACTOR_SCENE
@@ -1334,7 +1453,7 @@ public final class RemoteUiScreen extends Screen {
                                         y + 1,
                                         x + dx + (int) child.bounds().width() - 4,
                                         y + h - 1));
-                int center = flatWindow() && child.bounds().y() == 0 ? Math.max(1, (h - font.lineHeight) / 2) : 0;
+                int center = flatWindow() && child.bounds().y() == 0 ? Math.max(1, (h - uiFont().lineHeight) / 2) : 0;
                 place(child, x + dx + 4, y + dy + center, cellClip);
             } else place(child, x + dx, y + dy, childClip);
             if (node.kind() == UiDocument.Kind.ROW) flow += (int) child.bounds().width() + 4;
@@ -1449,15 +1568,22 @@ public final class RemoteUiScreen extends Screen {
             }
             if (placed.node.children().isEmpty())
                 graphics.drawString(
-                        font, ClientBridge.text("ui_empty"), clip.x + 4, clip.y + 4, 0xffb9b4c9);
+                        uiFont(), ClientBridge.text("ui_empty"), clip.x + 4, clip.y + 4, 0xffb9b4c9);
             graphics.disableScissor();
         }
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double horizontal, double vertical) {
+        if (closing()) return true;
         if (ClientImageViewer.scroll(this, mx, my, vertical)) return true;
+        mx /= windowScale;
+        my /= windowScale;
         if(styled!=null)return styled.wheel(mx,my,vertical);
+        if (vertical != 0 && overBlockScene(mx, my)) {
+            blockScene.zoom(vertical);
+            return true;
+        }
         for (var widget : controls.values())
             if (widget instanceof RemoteDropdown dropdown && dropdown.popupScroll(mx, my, vertical))
                 return true;
@@ -1468,6 +1594,9 @@ public final class RemoteUiScreen extends Screen {
         for (var entry : controls.entrySet())
             if (entry.getValue() instanceof RemoteMeasuredList list && clips.get(entry.getKey()).contains(mx, my)
                     && list.scroll(mx, my, vertical)) return true;
+        for (var entry : controls.entrySet())
+            if (entry.getValue() instanceof RemoteMap map && clips.get(entry.getKey()).contains(mx, my)
+                    && map.scroll(mx, my, vertical)) return true;
         for (var placed : graphPlaces.values())
             if (placed.clip.contains(mx, my) && vertical != 0) {
                 graphViews
@@ -1480,12 +1609,10 @@ public final class RemoteUiScreen extends Screen {
         Collections.reverse(keys);
         for (var key : keys)
             if (scrollRects.get(key).contains(mx, my)) {
-                offsets.put(
-                        key,
-                        Math.clamp(
-                                offsets.getOrDefault(key, 0) - (int) Math.signum(vertical) * 24,
-                                0,
-                                limits.get(key)));
+                int oldOffset = offsets.getOrDefault(key, 0);
+                int target = Math.clamp(oldOffset - (int) Math.signum(vertical) * 24, 0, limits.get(key));
+                if (target == oldOffset && scrollRects.containsKey(COMPACT_SCROLL)) continue;
+                offsets.put(key, target);
                 retryRanges.add(key);
                 rebuildWidgets();
                 return true;
@@ -1495,11 +1622,41 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean charTyped(net.minecraft.client.input.CharacterEvent event) {
+        if (closing()) return true;
         return ClientImageViewer.active(this) || super.charTyped(event);
+    }
+
+    boolean shortcut(KeyEvent event, boolean press) {
+        if (closing()) return true;
+        var shortcuts = snapshot.document().shortcuts();
+        var focus = getFocused();
+        if (shortcuts.isEmpty() || ClientImageViewer.active(this) || textWidget(focus)
+                || focus instanceof RemoteDropdown dropdown && dropdown.open()
+                || focus instanceof RemoteMeasuredList list && list.menuOpen()) return false;
+        for (var shortcut : shortcuts) {
+            int modifiers = shortcut.modifier() == UiShortcut.Modifier.CONTROL
+                    ? GLFW.GLFW_MOD_CONTROL : GLFW.GLFW_MOD_ALT;
+            if (shortcut.shift()) modifiers |= GLFW.GLFW_MOD_SHIFT;
+            if (event.key() != shortcut.key() || event.modifiers() != modifiers) continue;
+            if (!press) return true;
+            String key = shortcut.button();
+            if (!enabled.contains(key) || pending.containsKey(key)) return false;
+            var widget = sceneOverlay != null ? sceneOverlay.shortcutButton(key)
+                    : styled != null ? styled.shortcutButton(key) : controls.get(key);
+            if (!(widget instanceof Button button) || !button.active || !button.visible) return false;
+            var viewport = clips.getOrDefault(key, new Rect(0, 0, width, height));
+            if (viewport.intersect(new Rect(button.getX(), button.getY(),
+                    button.getX() + button.getWidth(), button.getY() + button.getHeight())).empty()) return false;
+            button.playDownSound(minecraft.getSoundManager());
+            button.onPress(event);
+            return true;
+        }
+        return false;
     }
 
     @Override
     public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+        if (closing()) return true;
         if (ClientImageViewer.key(this, event)) return true;
         if(sceneOverlay!=null){if(sceneOverlay.closeKey(event.key())){onClose();return true;}return super.keyPressed(event);}
         if(styled!=null){if(styled.closeKey(event.key())){onClose();return true;}return super.keyPressed(event);}
@@ -1604,7 +1761,8 @@ public final class RemoteUiScreen extends Screen {
     @Override public void onFilesDrop(List<java.nio.file.Path> files) {
         if (files.size() != 1 || !ClientBridge.active() || !ClientBridge.uiEnabled()) return;
         var window = minecraft.getWindow();
-        double x = minecraft.mouseHandler.getScaledXPos(window), y = minecraft.mouseHandler.getScaledYPos(window);
+        double x = minecraft.mouseHandler.getScaledXPos(window) / windowScale;
+        double y = minecraft.mouseHandler.getScaledYPos(window) / windowScale;
         for (var entry : controls.entrySet()) {
             if (entry.getValue() instanceof RemoteAttachmentInput input && input.active && input.isMouseOver(x, y)
                     && clips.get(entry.getKey()).contains(x, y)) {
@@ -1616,9 +1774,12 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean twice) {
+        if (closing()) return true;
         if (ClientImageViewer.click(this, event, twice)) return true;
+        event = layoutEvent(event);
         if(sceneOverlay!=null){if(super.mouseClicked(event,twice))return true;return sceneOverlay.click(event.x(),event.y(),event.button());}
         if(styled!=null){if(super.mouseClicked(event,twice))return true;return styled.click(event.x(),event.y(),event.button());}
+        if (getFocused() instanceof RemoteMeasuredList list) list.dismissOutside(event.x(), event.y());
         for (var widget : List.copyOf(controls.values()))
             if (widget instanceof RemoteDropdown dropdown && dropdown.open()) {
                 if (dropdown.popupClick(event.x(), event.y(), event.button())) {
@@ -1667,11 +1828,18 @@ public final class RemoteUiScreen extends Screen {
                     && widget.isMouseOver(event.x(), event.y())) {
                 var node = nodes.get(key);
                 if (widget.mouseClicked(event, twice)) {
-                    if (node == null || !node.tooltip().startsWith("bridge.draft.insert/1:")) setFocused(widget);
+                    if (getFocused() != widget && (node == null || !node.tooltip().startsWith("bridge.draft.insert/1:")))
+                        setFocused(widget);
                     setDragging(event.button() == 0);
                 }
                 return true;
             }
+        }
+        if (event.button() == 0 && overBlockScene(event.x(), event.y())) {
+            blockScene.press(event.x(), event.y());
+            draggingBlockScene = true;
+            setFocused(null);
+            return true;
         }
         if (event.button() == 0) setFocused(null);
         return false;
@@ -1679,6 +1847,9 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void mouseMoved(double x, double y) {
+        if (closing()) return;
+        x /= windowScale;
+        y /= windowScale;
         if (panningGraph != null && panGesture != null && panGesture.move(x, y)) rebuildWidgets();
         for (var widget : controls.values())
             if (widget instanceof RemoteDropdown dropdown) dropdown.pointerMoved(x, y);
@@ -1688,6 +1859,15 @@ public final class RemoteUiScreen extends Screen {
     @Override
     public boolean mouseDragged(
             net.minecraft.client.input.MouseButtonEvent event, double dx, double dy) {
+        if (closing()) return true;
+        if (ClientImageViewer.drag(this, event, dx, dy)) return true;
+        event = layoutEvent(event);
+        dx /= windowScale;
+        dy /= windowScale;
+        if (draggingBlockScene && event.button() == 0) {
+            blockScene.drag(event.x(), event.y(), dx, dy);
+            return true;
+        }
         if(styled!=null){if(super.mouseDragged(event,dx,dy))return true;return styled.drag(event.x(),event.y(),event.button(),dx,dy);}
         if (draggingPreview != null) {
             var editor = previewEditors.get(draggingPreview);
@@ -1699,7 +1879,18 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public boolean mouseReleased(net.minecraft.client.input.MouseButtonEvent event) {
+        if (closing()) return true;
         if (ClientImageViewer.active(this)) return true;
+        event = layoutEvent(event);
+        if (draggingBlockScene && event.button() == 0) {
+            draggingBlockScene = false;
+            if (minecraft.screen == this && minecraft.getOverlay() == null && ClientBridge.active()
+                    && ClientBridge.uiEnabled() && overBlockScene(event.x(), event.y())) {
+                String value = blockScene.release(event.x(), event.y(), localNow());
+                if (value != null) action(blockScenePlace.node, value);
+            } else blockScene.cancel();
+            return true;
+        }
         if(sceneOverlay!=null){super.mouseReleased(event);return sceneOverlay.release(event.button());}
         if(styled!=null){if(minecraft.screen!=this||!minecraft.isWindowActive()||minecraft.getOverlay()!=null){styled.cancel();return true;}super.mouseReleased(event);return styled.release(event.x(),event.y(),event.button());}
         if (draggingPreview != null) {
@@ -1721,15 +1912,41 @@ public final class RemoteUiScreen extends Screen {
             if (changed) rebuildWidgets();
             return true;
         }
+        if (getFocused() instanceof RemoteSlider slider && !pointerInputAvailable()) slider.cancelPointer();
         return super.mouseReleased(event);
+    }
+
+    private boolean overBlockScene(double x, double y) {
+        return blockScenePlace != null && enabled.contains(blockScenePlace.node.key())
+                && blockScenePlace.clip.contains(x, y) && blockScene.contains(x, y);
+    }
+
+    private boolean pointerInputAvailable() {
+        return minecraft.screen == this && minecraft.isWindowActive() && minecraft.getOverlay() == null
+                && ClientBridge.active() && ClientBridge.uiEnabled();
+    }
+
+    @Override public boolean keyReleased(KeyEvent event) {
+        return closing() || super.keyReleased(event);
     }
 
     @Override
     public void tick() {
+        if (closing()) {
+            if (!ClientBridge.active() || !ClientBridge.uiEnabled() || ClientBridge.epoch() != snapshot.epoch()
+                    || minecraft.getOverlay() != null || presentation().reducedMotion()
+                    || localNow() - closingStarted >= closingMillis || !glassRefraction.available()) closeRemote();
+            return;
+        }
+        if (styled == null && sceneOverlay == null && appearance.apply(presentation().appearance(), minecraft.font)) {
+            rebuildWidgets();
+        }
         if(sceneOverlay!=null){sceneOverlay.tick(minecraft.screen==this&&minecraft.isWindowActive()&&minecraft.getOverlay()==null&&ClientBridge.active()&&ClientBridge.uiEnabled());return;}
         if(styled!=null&&(minecraft.screen!=this||!minecraft.isWindowActive()||minecraft.getOverlay()!=null||!ClientBridge.active()||!ClientBridge.uiEnabled()))styled.cancel();
-        if (minecraft.screen != this || !minecraft.isWindowActive() || minecraft.getOverlay() != null
-                || !ClientBridge.active() || !ClientBridge.uiEnabled()) cancelPreviewGestures();
+        if (!pointerInputAvailable()) {
+            cancelPreviewGestures();
+            if (getFocused() instanceof RemoteSlider slider) slider.cancelPointer();
+        }
         requestRanges();
         long now = System.nanoTime() / 1_000_000;
         for (var entry : mediaResources.entrySet()) {
@@ -1746,9 +1963,13 @@ public final class RemoteUiScreen extends Screen {
                     || minecraft.screen != this || !ClientBridge.active() || !ClientBridge.uiEnabled()) entry.getValue().clear();
             else input.tick();
         }
+        boolean measuredVisible = minecraft.screen == this && minecraft.getOverlay() == null
+                && ClientBridge.active() && ClientBridge.uiEnabled();
         for (var entry : controls.entrySet()) {
-            if (entry.getValue() instanceof RemoteMeasuredList list && !clips.get(entry.getKey()).empty()) list.tick(now);
-            else if (entry.getValue() instanceof VoiceParticipantSlider slider) slider.ready(enabled.contains(entry.getKey()));
+            if (entry.getValue() instanceof RemoteMeasuredList list) {
+                if (measuredVisible) list.tick(now);
+                else list.hide();
+            } else if (entry.getValue() instanceof VoiceParticipantSlider slider) slider.ready(enabled.contains(entry.getKey()));
         }
         if (composingDraft != null) {
             if (now - draftTypedAt >= 3000 || minecraft.screen != this || !minecraft.isWindowActive()
@@ -1810,41 +2031,141 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void render(GuiGraphics g, int mx, int my, float dt) {
-        if(sceneOverlay!=null){sceneOverlay.render(g,width,height,mx,my,dt);return;}
-        if(styled!=null){syncStyledWidgets();styled.render(g,width,height,mx,my,localNow());syncStyledWidgets();ClientImageViewer.render(this,g,mx,my);return;}
+        if (windowScale == 1) {
+            renderContent(g, mx, my, dt);
+        } else {
+            int actualWidth = width, actualHeight = height;
+            width = (int) Math.ceil(width / windowScale);
+            height = (int) Math.ceil(height / windowScale);
+            g.pose().pushMatrix().scale(windowScale, windowScale);
+            try {
+                renderContent(g, (int) (mx / windowScale), (int) (my / windowScale), dt);
+            } finally {
+                g.pose().popMatrix();
+                width = actualWidth;
+                height = actualHeight;
+            }
+        }
+        ClientImageViewer.render(this, g, mx, my);
+    }
+
+    private net.minecraft.client.input.MouseButtonEvent layoutEvent(net.minecraft.client.input.MouseButtonEvent event) {
+        return windowScale == 1 ? event : new net.minecraft.client.input.MouseButtonEvent(
+                event.x() / windowScale, event.y() / windowScale, event.buttonInfo());
+    }
+
+    private void renderContent(GuiGraphics g, int mx, int my, float dt) {
+        if (sceneOverlay != null || styled != null) {
+            glassRefraction.clear();
+            renderWindow(g, mx, my, dt, UiPresentation.DEFAULTS, localNow());
+            return;
+        }
         var style = presentation();
-        var theme = style.theme();
         long now = localNow();
+        int coverAlpha = (int) Math.round((1 - windowOpacity(now, style)) * 255);
+        var glass = style.glass();
+        boolean usesRefraction = glass != null && glass.refractionPixels() != 0
+                && ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS)
+                && ClientUiPreferences.enabled(ClientUiPreferences.Option.REFRACTION);
+        if (usesRefraction || coverAlpha > 0) glassRefraction.beginFrame();
+        else glassRefraction.clear();
+        if (closing()) mx = my = -2;
+        renderWindow(g, mx, my, dt, style, now);
+        if (coverAlpha > 0) glassRefraction.cover(g, width, height, coverAlpha);
+    }
+
+    private double windowOpacity(long now, UiPresentation style) {
+        if (style.reducedMotion() || style.windowTransition() == null) return 1;
+        if (closing()) return closingFrom * (1 - Math.clamp((double) (now - closingStarted) / closingMillis, 0, 1));
+        return Math.clamp((double) (now - opened) / style.windowTransition().millis(), 0, 1);
+    }
+
+    /** Optional native pack skin supplied by the owner of this template. */
+    private boolean renderNativeWindowSkin(GuiGraphics graphics) {
+        var skin = nativeWindowTexture(".png");
+        if (skin.isEmpty()) return false;
+        var texture = skin.orElseThrow();
+        var slice = new UiStyledWindow.Slice(texture.toString(),128,128,0,0,128,128,28,28,28,28,14);
+        var bounds = new UiStyledLayout.Rect(surfaceX,surfaceY,surfaceWidth,surfaceHeight);
+        for (var patch : UiStyledLayout.slices(slice,bounds)) {
+            graphics.blit(texture,patch.x(),patch.y(),patch.x()+patch.width(),patch.y()+patch.height(),
+                    patch.u()/128f,(patch.u()+patch.sourceWidth())/128f,
+                    patch.v()/128f,(patch.v()+patch.sourceHeight())/128f);
+        }
+        return true;
+    }
+
+    private java.util.Optional<net.minecraft.resources.Identifier> nativeWindowSurface() {
+        return nativeWindowTexture("-surface.png");
+    }
+
+    private java.util.Optional<net.minecraft.resources.Identifier> nativeWindowTexture(String suffix) {
+        var template = net.minecraft.resources.Identifier.parse(snapshot.document().template().value());
+        var texture = net.minecraft.resources.Identifier.fromNamespaceAndPath(template.getNamespace(),
+                "textures/gui/window/" + template.getPath() + suffix);
+        return minecraft.getResourceManager().getResource(texture).map(resource -> texture);
+    }
+
+    /** A complete native-pack surface leaves the title and page furniture to the document. */
+    private boolean renderNativeWindowSurface(GuiGraphics graphics) {
+        var texture = nativeWindowSurface();
+        if (texture.isEmpty()) return false;
+        graphics.blit(texture.orElseThrow(), surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + surfaceHeight, 0, 1, 0, 1);
+        return true;
+    }
+
+    private void renderWindow(GuiGraphics g, int mx, int my, float dt, UiPresentation style, long now) {
+        if(sceneOverlay!=null){sceneOverlay.render(g,width,height,mx,my,dt);return;}
+        if (styled != null) {
+            syncStyledWidgets();
+            boolean wasReady = styled.ready();
+            styled.render(g, width, height, mx, my, localNow());
+            if (styled.controlsChangedDuringRender(wasReady)) syncStyledWidgets();
+            return;
+        }
+        var theme = style.theme();
         if (flatWindow()) {
             var glass = style.glass();
             boolean blur = glass != null && glass.refractionPixels() != 0 && ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS)
                     && ClientUiPreferences.enabled(ClientUiPreferences.Option.REFRACTION);
             if (blur) glassRefraction.submit(g, width, height, glass.refractionPixels());
-            else glassRefraction.clear();
             g.fill(0, 0, width, height, 0x66070e16);
-            g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + surfaceHeight, theme.background() | 0xff000000);
-            g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + 19, theme.panel());
-            g.fill(surfaceX, surfaceY + 19, surfaceX + surfaceWidth, surfaceY + 20, theme.border());
-            g.drawString(font, windowTitle(), surfaceX + 6, surfaceY + 6, theme.text(), false);
+            if (style.appearance() != null) {
+                int radius = style.appearance().panelRadius();
+                int surface = glass != null && glass.blur() && ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS)
+                        ? glass.tint() : theme.background() | 0xff000000;
+                if (glass != null && glass.shadowAlpha() > 0) RemoteUiAppearance.rounded(g, surfaceX, surfaceY + 2,
+                        surfaceWidth + 2, surfaceHeight + 2, radius, glass.shadowAlpha() << 24);
+                if (!renderNativeWindowSurface(g)) {
+                    RemoteUiAppearance.rounded(g, surfaceX, surfaceY, surfaceWidth, surfaceHeight, radius, surface);
+                    boolean textured = renderNativeWindowSkin(g);
+                    g.fill(surfaceX + 8, surfaceY + 20, surfaceX + surfaceWidth - 8, surfaceY + 21, theme.border());
+                    int titleInset = textured ? 19 : 10;
+                    String title = appearance.heading.plainSubstrByWidth(windowTitle(), Math.max(1, surfaceWidth - 32 - titleInset));
+                    g.drawString(appearance.heading, title, surfaceX + titleInset, surfaceY + 7, theme.text(), false);
+                }
+            } else {
+                g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + surfaceHeight, theme.background() | 0xff000000);
+                g.fill(surfaceX, surfaceY, surfaceX + surfaceWidth, surfaceY + 19, theme.panel());
+                g.fill(surfaceX, surfaceY + 19, surfaceX + surfaceWidth, surfaceY + 20, theme.border());
+                g.drawString(uiFont(), windowTitle(), surfaceX + 6, surfaceY + 6, theme.text(), false);
+            }
         } else if (style.glass() != null) {
             var glass = style.glass();
             boolean enabled = ClientUiPreferences.enabled(ClientUiPreferences.Option.GLASS);
             if (enabled && glass.refractionPixels() != 0 && ClientUiPreferences.enabled(ClientUiPreferences.Option.REFRACTION))
                 glassRefraction.submit(g, width, height, glass.refractionPixels());
-            else glassRefraction.clear();
             int panelColor = enabled && glass.blur() ? glass.tint() : theme.panel() | 0xff000000;
-            double alpha = style.windowTransition() == null || style.reducedMotion() ? 1
-                    : Math.clamp((double) (now - opened) / style.windowTransition().millis(), 0, 1);
             if (enabled && glass.shadowAlpha() > 0) g.fill(0, 0, width, height, glass.shadowAlpha() << 24);
             g.fill(2, 2, width - 2, height - 2, panelColor);
             int rim = glass.rim();
-            g.fill(2, 2, width - 2, 3, (rim & 0x00ffffff) | (int) ((rim >>> 24) * alpha) << 24);
+            g.fill(2, 2, width - 2, 3, rim);
             if (enabled && glass.pointerHighlight() && ClientUiPreferences.enabled(ClientUiPreferences.Option.POINTER_HIGHLIGHT)
                     && !style.reducedMotion() && my < 20 && width >= 4) {
                 int start = Math.clamp(mx - 12, 2, width - 2), end = Math.clamp(mx + 12, 2, width - 2);
                 if (start < end) g.fill(start, 2, end, 3, theme.text());
             }
-            g.drawString(font, windowTitle(), 10, 10, theme.arcane());
+            g.drawString(uiFont(), windowTitle(), 10, 10, theme.arcane());
         } else if (illustrated()) {
             ArcaneSurface.backdrop(
                     g,
@@ -1858,29 +2179,35 @@ public final class RemoteUiScreen extends Screen {
                     now - opened,
                     style.reducedMotion());
             g.drawCenteredString(
-                    font,
-                    font.plainSubstrByWidth(windowTitle(), Math.max(1, surfaceWidth - 48)),
+                    uiFont(),
+                    uiFont().plainSubstrByWidth(windowTitle(), Math.max(1, surfaceWidth - 48)),
                     surfaceX + surfaceWidth / 2,
                     surfaceY + 9,
                     theme.text());
         } else {
             g.fill(0, 0, width, height, theme.background());
             g.fill(0, 0, width, 2, theme.interactive());
-            g.drawString(font, windowTitle(), 10, 10, theme.arcane());
+            g.drawString(uiFont(), windowTitle(), 10, 10, theme.arcane());
         }
         if (!feedback.isEmpty())
             g.drawString(
-                    font,
-                    font.plainSubstrByWidth(feedback, width - 90),
+                    uiFont(),
+                    uiFont().plainSubstrByWidth(feedback, width - 90),
                     8,
                     height - 20,
                     0xffff95c8);
         renderGraphs(g);
+        Placed blockCaption = null;
         for (var p : labels) {
+            if (p.node.kind() == UiDocument.Kind.TEXT && p.node.tooltip().equals(UiBlockScene.SELECTION_CAPTION)) {
+                blockCaption = p;
+                continue;
+            }
             g.enableScissor(p.clip.x, p.clip.y, p.clip.right, p.clip.bottom);
             var position = transitions.sample(p.node.key(), now);
             g.pose().pushMatrix();
-            if (position != null && p.node.kind() != UiDocument.Kind.PREVIEW_EDITOR)
+            if (position != null && p.node.kind() != UiDocument.Kind.PREVIEW_EDITOR
+                    && p.node.kind() != UiDocument.Kind.BLOCK_SCENE)
                 g.pose().translate((float) (position.x() - p.x), (float) (position.y() - p.y));
             if (p.node.kind() == UiDocument.Kind.PREVIEW_EDITOR) {
                 var editor = previewEditors.computeIfAbsent(p.node.key(), key ->
@@ -1894,6 +2221,12 @@ public final class RemoteUiScreen extends Screen {
             } else if (p.node.kind() == UiDocument.Kind.ENTITY_PREVIEW
                     || p.node.kind() == UiDocument.Kind.ACTOR_SCENE) {
                 renderEntityScene(g, p, mx, my, now, style);
+            } else if (p.node.control() instanceof UiBlockScene scene) {
+                blockScene.update(scene);
+                blockScenePlace = p;
+                blockScene.render(g, uiFont(), theme, p.x, p.y, p.width, p.height,
+                        new net.minecraft.client.gui.navigation.ScreenRectangle(p.clip.x, p.clip.y,
+                                p.clip.right - p.clip.x, p.clip.bottom - p.clip.y));
             } else if (p.node.kind() == UiDocument.Kind.MESH) {
                 RemoteMesh.render(
                         g,
@@ -1922,15 +2255,15 @@ public final class RemoteUiScreen extends Screen {
                         style.reducedMotion());
                 if (!p.node.text().isBlank())
                     g.drawString(
-                            font,
-                            font.plainSubstrByWidth(p.node.text(), p.width - 8),
+                            uiFont(),
+                            uiFont().plainSubstrByWidth(p.node.text(), p.width - 8),
                             p.x + 4,
                             p.y + 2,
                             theme.muted());
             } else if (p.node.kind() == UiDocument.Kind.METRIC) {
                 var metric = (UiMetric) p.node.control();
                 g.drawWordWrap(
-                        font,
+                        uiFont(),
                         Component.literal(metric.label(p.node.text())),
                         p.x,
                         p.y,
@@ -1941,14 +2274,14 @@ public final class RemoteUiScreen extends Screen {
                         && (position == null ? p.y : position.y()) >= p.clip.y
                         && (position == null ? p.y : position.y())
                                         + metricLabelHeights.getOrDefault(
-                                                p.node.key(), font.lineHeight)
+                                                p.node.key(), uiFont().lineHeight)
                                 <= p.clip.bottom)
                     g.drawWordWrap(
-                            font,
+                            uiFont(),
                             Component.literal(
                                     metric.transition(numberTransitions.sample(p.node.key(), now))),
                             p.x,
-                            p.y + metricLabelHeights.getOrDefault(p.node.key(), font.lineHeight),
+                            p.y + metricLabelHeights.getOrDefault(p.node.key(), uiFont().lineHeight),
                             p.width,
                             theme.arcane());
             } else if (p.node.kind() == UiDocument.Kind.PROGRESS) {
@@ -1965,7 +2298,7 @@ public final class RemoteUiScreen extends Screen {
                     g.fill(p.x, p.y, p.x + p.width, p.y + p.height, theme.elevated());
                     var label = ClientBridge.text(ClientMultimediaVideo.sharing(video.channel())
                             ? "media_capture_stop_short" : "media_capture_choose");
-                    g.drawCenteredString(font, label, p.x + p.width / 2, p.y + 4,
+                    g.drawCenteredString(uiFont(), label, p.x + p.width / 2, p.y + 4,
                             available ? theme.text() : theme.muted());
                 } else ClientMultimediaVideo.VIEWS.renderEmbedded(g, video, p.node.text(),
                         enabled.contains(p.node.key()), p.x, p.y, p.width, p.height, theme.background(), theme.muted());
@@ -1974,25 +2307,44 @@ public final class RemoteUiScreen extends Screen {
                 for (int i = 0; i < stacks.size(); i++) {
                     int x = p.x + i % itemGrid.columns() * 18, y = p.y + i / itemGrid.columns() * 18;
                     var stack = stacks.get(i);
-                    g.fill(x, y, x + 17, y + 17, theme.background());
+                    g.fill(x, y, x + 17, y + 17, ArcaneSurface.alpha(theme.border(), .55));
+                    g.fill(x + 1, y + 1, x + 17, y + 17, theme.panel());
                     if (stack.isEmpty()) continue;
                     g.renderItem(stack, x + 1, y + 1);
-                    g.renderItemDecorations(font, stack, x + 1, y + 1);
+                    g.renderItemDecorations(uiFont(), stack, x + 1, y + 1);
                     if (p.clip.contains(mx, my) && mx >= x && mx < x + 18 && my >= y && my < y + 18)
-                        g.setTooltipForNextFrame(font, stack, mx, my);
+                        g.setTooltipForNextFrame(uiFont(), stack, mx, my);
                 }
             } else if (p.node.kind() == UiDocument.Kind.ICON) {
                 var stack = icons.get(p.node.key());
-                g.renderItem(stack, p.x, p.y);
-                g.renderItemDecorations(font, stack, p.x, p.y);
+                int size = p.node.tooltip().equals("expertbridge:fit-item") ? Math.min(p.width, p.height) : 16;
+                if (size == 16) {
+                    g.renderItem(stack, p.x, p.y);
+                    g.renderItemDecorations(uiFont(), stack, p.x, p.y);
+                } else if (size > 0) {
+                    float scale = size / 16f;
+                    g.pose().pushMatrix().translate(p.x,p.y).scale(scale,scale);
+                    g.renderItem(stack,0,0);
+                    g.pose().popMatrix();
+                }
                 if (p.clip.contains(mx, my)
                         && mx >= p.x
-                        && mx < p.x + 16
+                        && mx < p.x + size
                         && my >= p.y
-                        && my < p.y + 16) g.setTooltipForNextFrame(font, stack, mx, my);
+                        && my < p.y + size) g.setTooltipForNextFrame(uiFont(), stack, mx, my);
+            } else if (style.appearance() != null) {
+                int textColor = now - flashes.getOrDefault(p.node.key(), -10000L) < (style.reducedMotion() ? 60 : 160)
+                        ? theme.interactive() : theme.text();
+                int lineY = p.y;
+                var textFont = uiFont();
+                for (var line : textFont.split(Component.literal(p.node.text()), p.width)) {
+                    if (lineY + textFont.lineHeight > p.y + p.height) break;
+                    g.drawString(textFont, line, p.x, lineY, textColor, false);
+                    lineY += textFont.lineHeight;
+                }
             } else
                 g.drawWordWrap(
-                        font,
+                        uiFont(),
                         Component.literal(p.node.text()),
                         p.x,
                         p.y,
@@ -2002,6 +2354,12 @@ public final class RemoteUiScreen extends Screen {
                                 ? theme.interactive()
                                 : theme.text());
             g.pose().popMatrix();
+            g.disableScissor();
+        }
+        if (blockCaption != null && blockScenePlace != null) {
+            var p = blockCaption;
+            g.enableScissor(p.clip.x,p.clip.y,p.clip.right,p.clip.bottom);
+            blockScene.caption(g,uiFont(),theme,p.node.text(),p.x,p.y,p.width,p.height);
             g.disableScissor();
         }
         for (var entry : controls.entrySet()) {
@@ -2014,7 +2372,12 @@ public final class RemoteUiScreen extends Screen {
             }
             if (widget instanceof BridgeButton button) {
                 button.flat(flatWindow());
+                button.typography(appearance.control, appearance.strong);
                 button.icon(node == null ? null : ComposerIcon.from(node.tooltip()));
+                if (node != null && node.tooltip().startsWith(UiBlockScene.RECIPE_BUTTON)) {
+                    button.active = enabled.contains(node.key()) && blockScenePlace != null
+                            && !pending.containsKey(blockScenePlace.node.key()) && blockScene.recipeSelection(node.tooltip()) != null;
+                }
                 button.presentation(
                         style,
                         node != null
@@ -2027,10 +2390,17 @@ public final class RemoteUiScreen extends Screen {
                         pending.containsKey(entry.getKey()));
             }
             if (widget instanceof RemoteTableRow row) row.flat(flatWindow() ? theme : null);
-            if (widget instanceof RemoteMeasuredList list) list.style(theme, presentation().reducedMotion());
+            if (widget instanceof RemoteMeasuredList list) list.style(theme, style.reducedMotion(), style.appearance());
+            if (widget instanceof RemoteSlider slider) slider.style(style, appearance.control);
+            if (widget instanceof RemoteDropdown dropdown) dropdown.appearance(style);
+            if (widget instanceof RemoteAttachmentInput input) input.style(style);
             if (widget instanceof RemoteMediaView media) media.style(theme, presentation().reducedMotion());
             var clip = clips.get(entry.getKey());
             g.enableScissor(clip.x, clip.y, clip.right, clip.bottom);
+            if (style.appearance() != null && (widget instanceof EditBox || widget instanceof MultiLineEditBox)) {
+                RemoteUiAppearance.field(g, widget.getX(), widget.getY(), widget.getWidth(), widget.getHeight(),
+                        widget.isFocused(), style);
+            }
             entry.getValue()
                     .render(
                             g,
@@ -2044,7 +2414,7 @@ public final class RemoteUiScreen extends Screen {
         for (var entry : scrollRects.entrySet()) {
             var r = entry.getValue();
             var node = nodes.get(entry.getKey());
-            if (node.control() instanceof UiDocument.VirtualPage page && !r.empty()) {
+            if (node != null && node.control() instanceof UiDocument.VirtualPage page && !r.empty()) {
                 var view =
                         UiListWindow.visible(
                                 page,
@@ -2061,7 +2431,7 @@ public final class RemoteUiScreen extends Screen {
                                                             - requestedAt.get(node.key())
                                                     > 6000;
                     g.drawCenteredString(
-                            font,
+                            uiFont(),
                             ClientBridge.text(
                                     page.total() == 0
                                             ? "ui_empty"
@@ -2088,14 +2458,13 @@ public final class RemoteUiScreen extends Screen {
         }
         RemoteActionVisuals.render(
                 g,
-                font,
+                uiFont(),
                 actionVisuals.frames(anchors(), now, style.reducedMotion()),
                 style,
                 width,
                 height);
         for (var widget : controls.values())
             if (widget instanceof RemoteDropdown dropdown) dropdown.renderPopup(g, mx, my);
-        ClientImageViewer.render(this, g, mx, my);
     }
 
     private void renderEntityScene(
@@ -2228,6 +2597,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (closing()) return;
         if (!remoteClose && snapshot.backDepth() > 0) {
             if (backRequest < 0) {
                 backRequest = sequence++;
@@ -2239,6 +2609,7 @@ public final class RemoteUiScreen extends Screen {
         stopDraftActivity();
         ClientBridge.uiClose(session());
         remoteClose = true;
+        if (beginClosing()) return;
         if (returnScreen != null && ClientBridge.active()) minecraft.setScreen(returnScreen);
         else super.onClose();
     }
@@ -2259,6 +2630,29 @@ public final class RemoteUiScreen extends Screen {
             minecraft.setScreen(returnScreen);
             removed();
         }
+    }
+
+    void animateRemoteClose() {
+        if (closing()) return;
+        remoteClose = true;
+        if (!beginClosing()) closeRemote();
+    }
+
+    boolean closing() { return closingMillis > 0; }
+
+    private boolean beginClosing() {
+        var style = presentation();
+        var transition = style.windowTransition();
+        if (transition == null || style.reducedMotion() || minecraft.screen != this || sceneOverlay != null || styled != null
+                || minecraft.level == null || minecraft.getOverlay() != null || !ClientBridge.active()
+                || !glassRefraction.available()) return false;
+        closingStarted = localNow();
+        closingFrom = windowOpacity(closingStarted, style);
+        if (closingFrom == 0) return false;
+        closingMillis = transition.millis();
+        ClientImageViewer.close(this);
+        cancelPreviewGestures();
+        return true;
     }
 
     @Override

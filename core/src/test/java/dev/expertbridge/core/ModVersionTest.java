@@ -11,5 +11,13 @@ class ModVersionTest {
      assertEquals(version, ModVersion.clientReleaseVersion(hello));
      assertEquals("2.1.0-dev.6", ModVersion.clientReleaseVersion("2.1.0-dev.6"));
  }
+ @Test void fifthMajorRetainsMultimediaAndReportsItsActualRelease() {
+     String release = "5.0.0";
+     String hello = ModVersion.clientHelloVersion(release);
+     assertEquals(0, ModVersion.compare("2.1.0", hello));
+     assertEquals(release, ModVersion.clientReleaseVersion(hello));
+     assertTrue(ModVersion.supportsCatalog(release));
+     assertTrue(ModVersion.supportsMultimedia(release));
+ }
  @Test void reportsHelloAndClearsOnDisconnect(){var player=java.util.UUID.randomUUID();var server=new BridgeServer("n","b","1.0.0",128,40,5000,new BridgeServer.Transport(){public void send(java.util.UUID p,byte[] d){}public void warn(java.util.UUID p,dev.expertbridge.api.ClientState s){}},()->0L,e->{throw e;});server.connect(player);assertTrue(server.clientVersion(player).isEmpty());server.receive(player,Wire.encode(new Wire.Hello(1,"1.1.0-dev.5")));assertEquals("1.1.0-dev.5",server.clientVersion(player).orElseThrow());server.disconnect(player);assertTrue(server.clientVersion(player).isEmpty());}
 }

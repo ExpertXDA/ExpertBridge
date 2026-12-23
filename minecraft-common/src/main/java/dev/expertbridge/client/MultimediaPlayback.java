@@ -54,15 +54,22 @@ final class MultimediaPlayback implements AutoCloseable {
     }
 
     void playVoiceNote(short[] samples, int rate, java.util.function.IntConsumer progress) throws InterruptedException {
+        playVoiceNote(samples, rate, 0, 1, progress);
+    }
+
+    void playVoiceNote(short[] samples, int rate, int frame, float speed,
+                       java.util.function.IntConsumer progress) throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) return;
         int buffer = free.removeFirst();
         alBufferData(buffer, AL_FORMAT_MONO16, samples, rate);
         alSourcei(source, AL_BUFFER, buffer);
+        alSourcei(source, org.lwjgl.openal.AL11.AL_SAMPLE_OFFSET, Math.clamp(frame, 0, samples.length - 1));
+        alSourcef(source, AL_PITCH, speed);
         alSourcef(source, AL_GAIN, VoiceNoteVolume.percent() / 100f);
         alSourcePlay(source);
         if (alGetError() != AL_NO_ERROR) throw new IllegalStateException("OpenAL voice playback failed");
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
-                + samples.length * 1_000_000_000L / rate;
+                + (long) (samples.length * 1_000_000_000d / rate / speed);
         while (alGetSourcei(source, AL_SOURCE_STATE) == AL_PLAYING) {
             alSourcef(source, AL_GAIN, VoiceNoteVolume.percent() / 100f);
             progress.accept(alGetSourcei(source, org.lwjgl.openal.AL11.AL_SAMPLE_OFFSET));

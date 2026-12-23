@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.0.0
+
+- Add Fabric creative tabs for server-defined content, with search, server-side item grants and pick-block support.
+- Expand client-side rendering for custom blocks, items and mobs, including formed multiblocks and animated models.
+- Add inventory-backed station screens, interactive 3D previews and richer interfaces for companion plugins.
+- Integrate MoonStrix Foundation recipes into JEI on Fabric. JEI stays optional and the server controls recipe visibility.
+- Improve Aurora messenger, voice and media integration with ExpertChat.
+
 ## 4.1.1
 
 - Check GitHub at game startup, then download, verify and install a compatible stable release after confirmation. Restart the game and keep the previous JAR for rollback.

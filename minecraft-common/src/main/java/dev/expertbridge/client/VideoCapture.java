@@ -31,25 +31,14 @@ import net.minecraft.network.chat.Component;
 /** Local-only discovery and video capture. Opening the picker never opens a device for streaming. */
 final class VideoCapture {
     enum Quality {
-        LOW(320, 180, 4, 90_000),
-        STANDARD(640, 360, 6, 240_000),
-        HIGH(1280, 720, 10, 600_000);
+        LOW, STANDARD, HIGH, PREVIEW;
 
-        final int width;
-        final int height;
-        final int fps;
-        final int bytesPerSecond;
-        Quality(int width, int height, int fps, int bytesPerSecond) {
-            this.width = width;
-            this.height = height;
-            this.fps = fps;
-            this.bytesPerSecond = bytesPerSecond;
-        }
+        VideoSettings.Profile settings() { return VideoSettings.profile(this); }
 
         Quality lower() {
             return switch (this) {
                 case HIGH -> STANDARD;
-                case STANDARD, LOW -> LOW;
+                case STANDARD, LOW, PREVIEW -> LOW;
             };
         }
 
@@ -63,12 +52,93 @@ final class VideoCapture {
         Quality quality();
         boolean attach(Process process);
         void frame(BufferedImage image);
+        default boolean acceptsEncodedVideo() { return false; }
+        default void encodedFrame(byte[] frame, Quality quality) { throw new IllegalStateException("Local preview"); }
+    }
+
+    record CaptureMode(Quality quality, boolean encoded) {
+        static CaptureMode current(Session session) {
+            return new CaptureMode(session.quality(), session.acceptsEncodedVideo());
+        }
+
+        boolean active(Session session) {
+            return session.active() && session.quality() == quality && session.acceptsEncodedVideo() == encoded;
+        }
+
+        int fps() {
+            return encoded ? quality.settings().fps() : jpegFps(quality.settings());
+        }
     }
 
     interface Source {
         VideoInput input();
         Component label();
         void capture(Session session) throws Exception;
+    }
+
+    /** Keeps at most one waiting frame so capture can run while the previous frame is encoding. */
+    static final class FrameQueue implements AutoCloseable {
+        private record Frame(BufferedImage image, Quality quality) { }
+        private final Session session;
+        private final Thread worker;
+        private Frame pending;
+        private BufferedImage spare;
+        private boolean closed;
+
+        FrameQueue(Session session) {
+            this.session = session;
+            worker = Thread.startVirtualThread(this::publish);
+        }
+
+        BufferedImage image(int width, int height, int type) {
+            BufferedImage image;
+            synchronized (this) {
+                image = spare;
+                spare = null;
+                if (image == null && pending != null) {
+                    image = pending.image();
+                    pending = null;
+                }
+            }
+            if (image == null || image.getWidth() != width || image.getHeight() != height || image.getType() != type)
+                return new BufferedImage(width, height, type);
+            return image;
+        }
+
+        synchronized void offer(BufferedImage image, Quality quality) {
+            if (!closed) {
+                if (pending != null && spare == null) spare = pending.image();
+                pending = new Frame(image, quality);
+                notifyAll();
+            }
+        }
+
+        private void publish() {
+            try {
+                while (session.active()) {
+                    Frame frame;
+                    synchronized (this) {
+                        while (pending == null && !closed) wait();
+                        if (closed) return;
+                        frame = pending;
+                        pending = null;
+                    }
+                    if (session.active() && session.quality() == frame.quality()) session.frame(frame.image());
+                    synchronized (this) {
+                        if (!closed) spare = frame.image();
+                    }
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override public synchronized void close() {
+            closed = true;
+            pending = null;
+            spare = null;
+            worker.interrupt();
+        }
     }
 
     static final Source GAME = new Source() {
@@ -108,10 +178,14 @@ final class VideoCapture {
         return List.copyOf(sources);
     }
 
-    static byte[] jpeg(BufferedImage original, Quality quality) throws IOException {
-        int targetBytes = Math.min(Format.JPEG.limit(), quality.bytesPerSecond / quality.fps);
-        double scale = Math.min(1, Math.min(quality.width / (double) original.getWidth(),
-                quality.height / (double) original.getHeight()));
+    static int jpegFps(VideoSettings.Profile settings) {
+        return Math.min(30, settings.fps());
+    }
+
+    static byte[] jpeg(BufferedImage original, VideoSettings.Profile settings) throws IOException {
+        int targetBytes = Math.min(Format.JPEG.limit(), settings.bytesPerSecond() / jpegFps(settings));
+        double scale = Math.min(1, Math.min(Math.min(1280, settings.width()) / (double) original.getWidth(),
+                Math.min(720, settings.height()) / (double) original.getHeight()));
         BufferedImage image = original;
         if (scale < 1 || original.getColorModel().hasAlpha()) {
             int width = Math.max(1, (int) (original.getWidth() * scale));
@@ -142,19 +216,35 @@ final class VideoCapture {
         return bytes.toByteArray();
     }
 
-    static void waitForFrame(long start, Quality quality) throws InterruptedException {
-        long remaining = TimeUnit.SECONDS.toNanos(1) / quality.fps - (System.nanoTime() - start);
-        if (remaining > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+    static final class Cadence {
+        private long deadline;
+        private long interval;
+
+        boolean due(long now, int fps) {
+            long period = TimeUnit.SECONDS.toNanos(1) / fps;
+            if (period == interval && now < deadline) return false;
+            deadline = period == interval ? Math.max(deadline + period, now) : now + period;
+            interval = period;
+            return true;
+        }
+
+        void await(int fps) throws InterruptedException {
+            while (!due(System.nanoTime(), fps)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+            }
+        }
     }
 
-    private static Process displayWorker(String command) throws IOException {
+    private static Process displayWorker(String... arguments) throws IOException {
         // Minecraft sets java.awt.headless=true in Main. Only this helper needs a desktop toolkit.
         String executable = com.sun.jna.Platform.isWindows() ? "java.exe" : "java";
         Path java = Path.of(System.getProperty("java.home"), "bin", executable);
-        return new ProcessBuilder(java.toString(), "-Djava.awt.headless=false", "-Xmx256m",
+        var command = new ArrayList<>(List.of(java.toString(), "-Djava.awt.headless=false", "-Xmx256m",
                 "-XX:ActiveProcessorCount=2", "-cp", displayWorkerClasspath().toString(),
-                DisplayCaptureWorker.class.getName(), command)
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                DisplayCaptureWorker.class.getName()));
+        command.addAll(List.of(arguments));
+        return new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
     }
 
     private static synchronized Path displayWorkerClasspath() throws IOException {
@@ -214,39 +304,50 @@ final class VideoCapture {
         }
 
         @Override public void capture(Session session) throws IOException, InterruptedException {
-            Process process = displayWorker("capture");
-            try {
-                if (!session.attach(process)) return;
-                try (var request = new DataOutputStream(process.getOutputStream());
-                     var frames = process.getInputStream()) {
-                    monitor.write(request);
-                    var bounds = monitor.bounds();
-                    BufferedImage image = null;
-                    while (session.active()) {
-                        long start = System.nanoTime();
-                        Quality quality = session.quality();
-                        double scale = Math.min(1, Math.min(quality.width / (double) bounds.width,
-                                quality.height / (double) bounds.height));
-                        int width = Math.max(1, (int) (bounds.width * scale));
-                        int height = Math.max(1, (int) (bounds.height * scale));
-                        if (image == null || image.getWidth() != width || image.getHeight() != height)
-                            image = new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR);
-                        request.writeShort(width);
-                        request.writeShort(height);
-                        request.flush();
-                        byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
-                        if (frames.readNBytes(pixels, 0, pixels.length) != pixels.length) {
-                            if (session.active()) throw new IOException("Display capture stopped producing frames");
-                            break;
-                        }
-                        if (session.active() && session.quality() == quality) session.frame(image);
-                        if (session.active()) waitForFrame(start, quality);
-                    }
+            while (session.active()) {
+                var mode = CaptureMode.current(session);
+                if (com.sun.jna.Platform.isWindows() && mode.encoded()
+                        && monitor.scaleX() == 1 && monitor.scaleY() == 1) {
+                    long handle = WindowsGraphicsVideo.monitor(monitor.bounds());
+                    WindowsGraphicsVideo.capture(session, mode, "hmonitor", handle, monitor.bounds().width,
+                            monitor.bounds().height, () -> WindowsGraphicsVideo.monitor(monitor.bounds()) == handle);
                 }
-            } finally {
-                process.destroyForcibly();
-                if (!process.waitFor(2, TimeUnit.SECONDS) && session.active())
-                    throw new IOException("Display capture process did not close");
+                if (mode.active(session)) captureDisplay(session, mode);
+            }
+        }
+
+        private void captureDisplay(Session session, CaptureMode mode) throws IOException, InterruptedException {
+            var settings = mode.quality().settings();
+            try (var frames = new VideoFramePipe(4_000); var queue = new FrameQueue(session)) {
+                Process process = displayWorker("capture", Integer.toString(frames.port()));
+                try {
+                    if (!session.attach(process)) return;
+                    try (var request = new DataOutputStream(process.getOutputStream())) {
+                        monitor.write(request);
+                        int captureWidth = (int) Math.round(monitor.bounds().width * monitor.scaleX());
+                        int captureHeight = (int) Math.round(monitor.bounds().height * monitor.scaleY());
+                        var cadence = new Cadence();
+                        int maxWidth = mode.encoded() ? settings.width() : Math.min(1280, settings.width());
+                        int maxHeight = mode.encoded() ? settings.height() : Math.min(720, settings.height());
+                        double scale = Math.min(1, Math.min(maxWidth / (double) captureWidth, maxHeight / (double) captureHeight));
+                        int width = Math.max(1, (int) (captureWidth * scale));
+                        int height = Math.max(1, (int) (captureHeight * scale));
+                        while (mode.active(session)) {
+                            cadence.await(mode.fps());
+                            var image = queue.image(width, height, BufferedImage.TYPE_3BYTE_BGR);
+                            request.writeShort(width);
+                            request.writeShort(height);
+                            request.flush();
+                            byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
+                            frames.read(pixels);
+                            queue.offer(image, mode.quality());
+                        }
+                    }
+                } finally {
+                    process.destroyForcibly();
+                    if (!process.waitFor(2, TimeUnit.SECONDS) && session.active())
+                        throw new IOException("Display capture process did not close");
+                }
             }
         }
     }
@@ -260,9 +361,10 @@ final class VideoCapture {
         }
 
         private void captureProfile(Quality quality, Session session) throws IOException, InterruptedException {
-            String width = Integer.toString(quality.width);
-            String height = Integer.toString(quality.height);
-            String filters = "fps=" + quality.fps + ",scale=" + width + ":" + height
+            var settings = quality.settings();
+            String width = Integer.toString(settings.width());
+            String height = Integer.toString(settings.height());
+            String filters = "fps=" + settings.fps() + ",scale=" + width + ":" + height
                     + ":force_original_aspect_ratio=decrease,pad=" + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2";
             Process process = new ProcessBuilder(executable.toString(), "-hide_banner", "-loglevel", "error", "-nostdin",
                     "-f", "dshow", "-i", "video=" + id, "-map", "0:v:0", "-an", "-vf", filters,
@@ -270,7 +372,7 @@ final class VideoCapture {
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             try {
                 if (!session.attach(process)) return;
-                var image = new BufferedImage(quality.width, quality.height, BufferedImage.TYPE_3BYTE_BGR);
+                var image = new BufferedImage(settings.width(), settings.height(), BufferedImage.TYPE_3BYTE_BGR);
                 byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
                 try (var stream = process.getInputStream()) {
                     while (session.active() && session.quality() == quality) {

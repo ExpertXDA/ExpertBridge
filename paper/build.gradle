@@ -1,5 +1,5 @@
 repositories {
-    maven { url='https://hub.spigotmc.org/nexus/content/repositories/snapshots/' }
+    maven { url='https://repo.papermc.io/repository/maven-public/' }
     maven {
         url='https://maven.maxhenkel.de/repository/public'
         content { includeGroup 'de.maxhenkel.voicechat'; includeGroup 'org.concentus' }
@@ -9,8 +9,11 @@ repositories {
         content { includeGroupByRegex 'su\\.plo(\\..+)?' }
     }
 }
-dependencies { implementation project(':core'); compileOnly files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
-dependencies { testImplementation files('../tools/lib/spigot-api-1.21.11-R0.1-20251231.154832-9-shaded.jar') }
+dependencies {
+    implementation project(':core')
+    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    testImplementation 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+}
 configurations { physicsRuntime; mediaCertificates; mediaOpus }
 dependencies { physicsRuntime 'com.dylibso.chicory:runtime:1.7.5' }
 dependencies {

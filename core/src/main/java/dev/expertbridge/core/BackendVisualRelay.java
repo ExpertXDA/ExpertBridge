@@ -31,18 +31,21 @@ public final class BackendVisualRelay {
     private record ResourceKey(String backend, String hash) {}
     private record ResourceViewer(UUID viewer, String namespace) {}
     private static final class ResourceAssembly {
-        final ResourceKey key; final int count; final byte[] data;
+        final ResourceKey key; final byte[] data;
         final Set<ResourceViewer> viewers = new HashSet<>();
-        int next; boolean complete;
+        int written; boolean complete;
         ResourceAssembly(String backend, VisualWire.ResourceChunk c) {
-            key = new ResourceKey(backend, c.sha256()); count = c.count(); data = new byte[c.totalBytes()];
+            key = new ResourceKey(backend, c.sha256()); data = new byte[c.totalBytes()];
         }
     }
     private static final class ResourceStream {
         final ResourceAssembly assembly;
         final long started; long updated;
+        final int chunkBytes;
         int next;
-        ResourceStream(ResourceAssembly assembly, long now) { this.assembly = assembly; started = updated = now; }
+        ResourceStream(ResourceAssembly assembly, int chunkBytes, long now) {
+            this.assembly = assembly; this.chunkBytes = chunkBytes; started = updated = now;
+        }
     }
     private final Map<UUID, Map<String, ResourceStream>> resourceAssemblies = new HashMap<>();
     private final Map<ResourceKey, ResourceAssembly> sharedResourceAssemblies = new HashMap<>();
@@ -509,54 +512,51 @@ public final class BackendVisualRelay {
                 resourceAssemblyBytes += c.totalBytes();
                 resourceAssemblyBytesByBackend.merge(backend, c.totalBytes(), Integer::sum);
             }
-            if (assembly.count != c.count() || assembly.data.length != c.totalBytes()) {
+            if (assembly.data.length != c.totalBytes()) {
                 if (streams.isEmpty()) resourceAssemblies.remove(viewer, streams);
                 throw new IllegalArgumentException("Backend resource shape mismatch");
             }
-            stream = new ResourceStream(assembly, clock.getAsLong());
+            stream = new ResourceStream(assembly, c.chunkBytes(), clock.getAsLong());
             streams.put(c.namespace(), stream);
             assembly.viewers.add(new ResourceViewer(viewer, c.namespace()));
             resourceStreamsByBackend.merge(backend, 1, Integer::sum);
-            if (assembly.complete && !visuals.installResourceBundle(viewer, c.namespace(), assembly.data)) {
-                removeResourceStream(new ResourceViewer(viewer, c.namespace()), assembly);
-                throw new IllegalArgumentException("Backend resource registration unavailable");
-            }
         }
         if (stream == null || !stream.assembly.key.backend().equals(backend) || stream.next != c.index()
-                || !stream.assembly.key.hash().equals(c.sha256())
-                || stream.assembly.count != c.count() || stream.assembly.data.length != c.totalBytes()) {
-            if (stream != null) { streams.remove(c.namespace()); releaseResourceStream(viewer, c.namespace(), stream); }
+                || !stream.assembly.key.hash().equals(c.sha256()) || stream.chunkBytes != c.chunkBytes()
+                || stream.assembly.data.length != c.totalBytes()) {
+            if (stream != null) removeResourceStream(new ResourceViewer(viewer, c.namespace()), stream.assembly);
             throw new IllegalArgumentException("Backend resource chunk order");
         }
         var assembly = stream.assembly;
+        var current = new ResourceViewer(viewer, c.namespace());
         stream.updated = clock.getAsLong();
-        if (!assembly.complete && c.index() == assembly.next) {
-            byte[] bytes = c.bytes();
-            System.arraycopy(bytes, 0, assembly.data, c.index() * 16384, bytes.length);
-            assembly.next++;
-            if (assembly.next == assembly.count) {
-                if (!VisualMeshAssembly.sha256(assembly.data).equals(assembly.key.hash())) {
-                    discardResourceAssembly(assembly);
-                    throw new IllegalArgumentException("Backend resource hash mismatch");
-                }
-                assembly.complete = true;
-                boolean rejected = false;
-                for (var owner : List.copyOf(assembly.viewers)) {
-                    if (visuals.installResourceBundle(owner.viewer(), owner.namespace(), assembly.data)) continue;
-                    if (owner.equals(new ResourceViewer(viewer, c.namespace()))) rejected = true;
-                    removeResourceStream(owner, assembly);
-                }
-                if (rejected) throw new IllegalArgumentException("Backend resource registration unavailable");
+        try {
+            assembly.written = c.mergeIntoArchive(assembly.data, assembly.written);
+        } catch (IllegalArgumentException mismatch) {
+            removeResourceStream(current, assembly);
+            throw mismatch;
+        }
+        if (assembly.complete) {
+            if (c.index() == 0 && !visuals.installResourceBundle(viewer, c.namespace(), assembly.data)) {
+                removeResourceStream(current, assembly);
+                throw new IllegalArgumentException("Backend resource registration unavailable");
             }
-        } else if (!assembly.complete && c.index() > assembly.next) {
-            throw new IllegalArgumentException("Backend resource shared chunk order");
+        } else if (assembly.written == assembly.data.length) {
+            if (!VisualMeshAssembly.sha256(assembly.data).equals(assembly.key.hash())) {
+                discardResourceAssembly(assembly);
+                throw new IllegalArgumentException("Backend resource hash mismatch");
+            }
+            assembly.complete = true;
+            boolean rejected = false;
+            for (var owner : List.copyOf(assembly.viewers)) {
+                if (visuals.installResourceBundle(owner.viewer(), owner.namespace(), assembly.data)) continue;
+                if (owner.equals(current)) rejected = true;
+                removeResourceStream(owner, assembly);
+            }
+            if (rejected) throw new IllegalArgumentException("Backend resource registration unavailable");
         }
         stream.next++;
-        if (stream.next == assembly.count) {
-            streams.remove(c.namespace());
-            releaseResourceStream(viewer, c.namespace(), stream);
-            if (streams.isEmpty()) resourceAssemblies.remove(viewer);
-        }
+        if (stream.next == c.count()) removeResourceStream(current, assembly);
     }
 
     private void releaseResourceStream(UUID viewer, String namespace, ResourceStream stream) {

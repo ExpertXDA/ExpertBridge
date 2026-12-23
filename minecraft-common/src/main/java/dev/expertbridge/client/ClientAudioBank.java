@@ -6,10 +6,10 @@ import dev.expertbridge.core.OggVorbis;
 import dev.expertbridge.core.VisualMeshAssembly;
 import dev.expertbridge.core.Wire;
 import dev.expertbridge.mixin.SoundManagerAccess;
-import java.io.*;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.zip.ZipInputStream;
+import java.util.regex.Pattern;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.*;
 import net.minecraft.client.sounds.WeighedSoundEvents;
@@ -20,7 +20,8 @@ import net.minecraft.sounds.SoundSource;
 /** Server-provided audio: validated archive and native sound resources remain in memory. */
 public final class ClientAudioBank {
     private ClientAudioBank() {}
-    private static final int MAX_ARCHIVE = 8 * 1024 * 1024, MAX_UNPACKED = 16 * 1024 * 1024;
+    private static final int MAX_UNPACKED = 16 * 1024 * 1024;
+    private static final Pattern FILE_PATH = Pattern.compile("[a-z0-9_./-]+\\.(json|ogg)");
     private static final long MAX_BANK_PCM = 128L * 1024 * 1024, MAX_SESSION_PCM = 256L * 1024 * 1024;
     private static final Map<String, Bank> banks = new HashMap<>();
     private static final Map<String, Boolean> readiness = new HashMap<>();
@@ -34,35 +35,22 @@ public final class ClientAudioBank {
     public record Prepared(Visuals.AudioBank descriptor, Map<String, byte[]> files,
                            Map<Identifier, SoundEventRegistration> events, long pcmBytes) {}
 
-    /** Decode and validate away from the render thread. */
-    public static Prepared prepare(String namespace, byte[] archive) {
+    /** Validate audio entries already extracted by the authenticated bundle worker. */
+    static Prepared prepare(String namespace, Map<String, byte[]> entries) {
         try {
-            if (namespace == null || !namespace.matches("[a-z0-9_.-]{1,64}") || archive == null || archive.length > MAX_ARCHIVE)
-                throw new IllegalArgumentException("audio bank size or namespace");
-            Map<String, byte[]> files = new HashMap<>();
-            int total = 0, allBytes = 0, entryCount = 0;
-            try (var input = new ZipInputStream(new ByteArrayInputStream(archive))) {
-                for (var entry = input.getNextEntry(); entry != null; entry = input.getNextEntry()) {
-                    if (++entryCount > 2048) throw new IllegalArgumentException("archive entry budget");
-                    String path = entry.getName();
-                    if (entry.isDirectory() || !path.startsWith("audio/")) {
-                        byte[] skip = new byte[8192];
-                        int n;
-                        while ((n = input.read(skip)) != -1) {
-                            allBytes += n;
-                            if (allBytes > 64 * 1024 * 1024) throw new IllegalArgumentException("archive expansion budget");
-                        }
-                        continue;
-                    }
-                    path = path.substring("audio/".length());
-                    if (path.contains("..") || !path.matches("[a-z0-9_./-]+\\.(json|ogg)") || files.size() >= 1024 || files.containsKey(path))
-                        throw new IllegalArgumentException("audio archive entry");
-                    byte[] data = input.readNBytes(Math.min(2 * 1024 * 1024, MAX_UNPACKED - total) + 1);
-                    total += data.length; allBytes += data.length;
-                    if (allBytes > 64 * 1024 * 1024 || data.length > 2 * 1024 * 1024 || total > MAX_UNPACKED) throw new IllegalArgumentException("audio archive budget");
-                    files.put(path, data);
-                }
+            if (namespace == null || !namespace.matches("[a-z0-9_.-]{1,64}") || entries.size() > 1024)
+                throw new IllegalArgumentException("audio bank limits");
+            int total = 0;
+            for (var entry : entries.entrySet()) {
+                String path = entry.getKey();
+                int size = entry.getValue().length;
+                if (path.contains("..") || !FILE_PATH.matcher(path).matches())
+                    throw new IllegalArgumentException("audio archive entry");
+                if (size > 2 * 1024 * 1024 || size > MAX_UNPACKED - total)
+                    throw new IllegalArgumentException("audio archive budget");
+                total += size;
             }
+            var files = new HashMap<>(entries);
             byte[] manifest = Objects.requireNonNull(files.remove("manifest.json"), "manifest");
             var json = JsonParser.parseString(new String(manifest, StandardCharsets.UTF_8)).getAsJsonObject();
             if (json.get("schema").getAsInt() != 1) throw new IllegalArgumentException("audio schema");

@@ -7,10 +7,13 @@ softdepend: [voicechat, PlasmoVoice]
 commands:
   expertbridge:
     description: ExpertBridge status and download links
-    usage: /expertbridge <status|download|animation|resources|physics|multimedia|voice-share|update>
+    usage: /expertbridge <status|download|animation|resources|physics|multimedia|voice-share|recover-items|update>
 
 
 permissions:
+  expertbridge.creative.catalog:
+    description: View and issue server catalog items in creative mode
+    default: op
   expertbridge.admin.status:
     description: View client status, animation diagnostics and resource delivery diagnostics
     default: op

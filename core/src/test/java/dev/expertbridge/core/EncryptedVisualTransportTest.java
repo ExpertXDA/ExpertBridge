@@ -1,11 +1,165 @@
 package dev.expertbridge.core;
 
 import dev.expertbridge.api.ClientState;
+import dev.expertbridge.api.Visuals;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EncryptedVisualTransportTest {
+    @Test void readinessBatchesRequireCurrentNegotiationAndKeepExactAcknowledgementsBounded() throws Exception {
+        var packets = new ArrayList<Wire.Packet>();
+        var viewer = UUID.randomUUID();
+        var now = new java.util.concurrent.atomic.AtomicLong(1000);
+        var bridge = new BridgeServer("net", "backend", ModVersion.DEFAULT_CLIENT_MINIMUM, 128, 40, 5000,
+                new BridgeServer.Transport() {
+                    public void send(UUID id, byte[] payload) { packets.add(Wire.decode(payload)); }
+                    public void warn(UUID id, ClientState state) {}
+                }, now::get, error -> { throw error; });
+        bridge.connect(viewer);
+        bridge.receive(viewer, Wire.encode(new Wire.Hello(Wire.PROTOCOL, ModVersion.clientHelloVersion("5.0.0"))));
+        long epoch = assertInstanceOf(Wire.Welcome.class, packets.getFirst()).epoch();
+        bridge.receive(viewer, Wire.encode(new Wire.Consent(epoch, true)));
+        var manifest = packets.reversed().stream().filter(Wire.Manifest.class::isInstance)
+                .map(Wire.Manifest.class::cast).findFirst().orElseThrow();
+        bridge.receive(viewer, Wire.encode(new Wire.Ack(epoch, manifest.revision())));
+        var client = new VisualSessionCrypto();
+        int acceptedAt = packets.size();
+        bridge.receive(viewer, Wire.encode(new Wire.VisualCryptoOffer(epoch, client.publicKey())));
+        client.establish(assertInstanceOf(Wire.VisualCryptoAccept.class, packets.get(acceptedAt)).publicKey(), epoch);
+        bridge.receive(viewer, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
+
+        var asset = VisualMeshStreamTest.asset();
+        bridge.visuals().register(asset);
+        assertTrue(bridge.visuals().prepare(viewer, asset.id()));
+        packets.clear();
+        bridge.tick();
+        VisualWire.Prepare prepared = null;
+        for (var packet : packets) {
+            if (!(packet instanceof Wire.VisualEncrypted encrypted)) continue;
+            if (!(Wire.decode(client.open(encrypted.bytes())) instanceof Wire.VisualBatch batch)) continue;
+            for (var frame : batch.frames())
+                if (VisualWire.decode(frame).operation() instanceof VisualWire.Prepare request) prepared = request;
+        }
+        assertNotNull(prepared);
+        var ready = new Wire.VisualAssetReady(epoch, prepared.asset(), prepared.hash(), prepared.request(), true);
+        var batch = new Wire.VisualReadyBatch(epoch, List.of(ready));
+        assertEquals(batch, Wire.decode(Wire.encode(batch)));
+        assertThrows(IllegalArgumentException.class, () -> new Wire.VisualReadyBatch(epoch, List.of(ready, ready)));
+        assertThrows(IllegalArgumentException.class, () -> new Wire.VisualReadyBatch(epoch + 1, List.of(ready)));
+        var oversized = Wire.encode(batch);
+        oversized[9] = 17;
+        assertThrows(IllegalArgumentException.class, () -> Wire.decode(oversized));
+
+        bridge.receive(viewer, Wire.encode(batch));
+        assertFalse(bridge.visuals().ready(viewer, asset.id()));
+        var capability = new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.VISUAL_READY_BATCHES);
+        bridge.receive(viewer, Wire.encode(capability));
+        assertEquals(capability, packets.getLast());
+        var stale = new Wire.VisualAssetReady(epoch, prepared.asset(), prepared.hash(), prepared.request() + 1, true);
+        bridge.receive(viewer, Wire.encode(new Wire.VisualReadyBatch(epoch, List.of(stale))));
+        assertFalse(bridge.visuals().ready(viewer, asset.id()));
+        var noise = new ArrayList<Wire.VisualAssetReady>();
+        for (int i = 0; i < 16; i++) noise.add(new Wire.VisualAssetReady(epoch,
+                new dev.expertbridge.api.ActionId("consumer:unknown/" + i), ready.hash(), 1, true));
+        byte[] pressure = Wire.encode(new Wire.VisualReadyBatch(epoch, noise));
+        for (int i = 0; i < 23; i++) bridge.receive(viewer, pressure);
+        bridge.receive(viewer, Wire.encode(new Wire.VisualReadyBatch(epoch, noise.subList(0, 15))));
+        bridge.receive(viewer, Wire.encode(batch));
+        assertFalse(bridge.visuals().ready(viewer, asset.id()));
+        now.addAndGet(1000);
+        bridge.receive(viewer, Wire.encode(batch));
+        assertTrue(bridge.visuals().ready(viewer, asset.id()));
+    }
+
+    @Test void nativePackBatchUsesOffersFromTheCurrentNegotiatedSession() {
+        var packets = new ArrayList<Wire.Packet>();
+        UUID viewer = UUID.randomUUID();
+        var bridge = new BridgeServer("named-bridge", "backend", ModVersion.DEFAULT_CLIENT_MINIMUM, 128, 40, 5000,
+                new BridgeServer.Transport() {
+                    public void send(UUID id, byte[] payload) { packets.add(Wire.decode(payload)); }
+                    public void warn(UUID id, ClientState state) {}
+                }, () -> 1000L, error -> { throw error; });
+        bridge.connect(viewer);
+        bridge.receive(viewer, Wire.encode(new Wire.Hello(Wire.PROTOCOL, ModVersion.clientHelloVersion("5.0.0"))));
+        long epoch = assertInstanceOf(Wire.Welcome.class, packets.getFirst()).epoch();
+        bridge.receive(viewer, Wire.encode(new Wire.Consent(epoch, true)));
+        var manifest = packets.reversed().stream().filter(Wire.Manifest.class::isInstance)
+                .map(Wire.Manifest.class::cast).findFirst().orElseThrow();
+        bridge.receive(viewer, Wire.encode(new Wire.Ack(epoch, manifest.revision())));
+        bridge.receive(viewer, Wire.encode(new Wire.VisualCryptoOffer(epoch, new VisualSessionCrypto().publicKey())));
+        bridge.receive(viewer, Wire.encode(new Wire.VisualFeatures(epoch, 13)));
+
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        bridge.resourceProfiles().provider("ordinary").packOffered(viewer,
+                new dev.expertbridge.api.ResourceProfiles.OrdinaryPack(first, "a".repeat(40)));
+        assertTrue(bridge.visuals().expectVanillaPack(viewer, second));
+        var expected = new Wire.NativePackBatch(epoch, List.of(first, second));
+        bridge.receive(viewer, Wire.encode(new Wire.ResourceCatalog(epoch + 1, "", "", Wire.ResourceCatalog.NATIVE_PACK_BATCHES)));
+        bridge.finishNativePackBatch(viewer);
+        assertFalse(packets.contains(expected));
+        bridge.receive(viewer, Wire.encode(new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.NATIVE_PACK_BATCHES)));
+        bridge.finishNativePackBatch(viewer);
+        assertEquals(expected, packets.getLast());
+        bridge.finishNativePackBatch(viewer);
+        assertEquals(1, Collections.frequency(packets, expected));
+        assertThrows(IllegalArgumentException.class, () -> new Wire.NativePackBatch(epoch, List.of(second, second)));
+
+        packets.clear();
+        bridge.forwardNativePackControl(viewer, new Wire.NativePackBatch(epoch + 1, List.of(first)));
+        bridge.forwardNativePackControl(viewer, new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.INITIAL_SEALED));
+        assertTrue(packets.isEmpty());
+        var expectation = new Wire.PackExpectation(epoch, first);
+        bridge.forwardNativePackControl(viewer, expectation);
+        bridge.forwardNativePackControl(viewer, expected);
+        assertEquals(List.of(expectation, expected), packets);
+        bridge.switchBackend(viewer, "two");
+        packets.clear();
+        bridge.forwardNativePackControl(viewer, expected);
+        assertTrue(packets.isEmpty());
+    }
+
+    @Test void backendOnlySealsOffersForTheCurrentCapableViewer() {
+        UUID viewer = UUID.randomUUID(), token = UUID.randomUUID();
+        String secret = Base64.getEncoder().encodeToString(new byte[32]);
+        var wire = new InternalWire(secret, "one");
+        var sent = new ArrayList<InternalWire.Frame>();
+        var remote = new RemoteApi("one", secret, (id, data) -> sent.add(wire.decode(data)), error -> { throw error; });
+        remote.join(viewer);
+        UUID challenge = sent.getFirst().token();
+        byte[] nonce = java.nio.ByteBuffer.allocate(16).putLong(challenge.getMostSignificantBits())
+                .putLong(challenge.getLeastSignificantBits()).array();
+        remote.receive(viewer, wire.encode(new InternalWire.Frame(InternalWire.SYNC, viewer, token, 0, nonce)));
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        remote.receive(viewer, wire.encode(new InternalWire.Frame(InternalWire.STATE, viewer, token, 1, packState(7, false))));
+        assertFalse(remote.visuals().expectVanillaPack(viewer, first));
+
+        remote.receive(viewer, wire.encode(new InternalWire.Frame(InternalWire.STATE, viewer, token, 2, packState(7, true))));
+        sent.clear();
+        assertTrue(remote.visuals().expectVanillaPack(viewer, first));
+        assertTrue(remote.visuals().expectVanillaPack(viewer, first));
+        assertTrue(remote.visuals().expectVanillaPack(viewer, second));
+        remote.visuals().finishVanillaPackBatch(viewer);
+        remote.visuals().finishVanillaPackBatch(viewer);
+        assertEquals(List.of(new Wire.PackExpectation(7, first), new Wire.PackExpectation(7, second),
+                new Wire.NativePackBatch(7, List.of(first, second))), sent.stream()
+                .filter(frame -> frame.kind() == InternalWire.VERSION).map(frame -> Wire.decode(frame.payload())).toList());
+
+        assertTrue(remote.visuals().expectVanillaPack(viewer, first));
+        remote.receive(viewer, wire.encode(new InternalWire.Frame(InternalWire.STATE, viewer, token, 3, packState(8, true))));
+        sent.clear();
+        remote.visuals().finishVanillaPackBatch(viewer);
+        assertTrue(sent.isEmpty());
+    }
+
+    private static byte[] packState(long epoch, boolean batches) {
+        int flags = batches ? 1 | InternalWire.STATE_NATIVE_PACK_BATCHES : 1;
+        return java.nio.ByteBuffer.allocate(12).put((byte) ClientState.ACTIVE.ordinal()).putLong(epoch)
+                .put((byte) 0).put((byte) flags).put((byte) 13).array();
+    }
+
     private static List<VisualWire.Operation> visualOperations(List<InternalWire.Frame> frames) {
         var operations = new ArrayList<VisualWire.Operation>();
         for (var frame : frames) {
@@ -98,7 +252,9 @@ class EncryptedVisualTransportTest {
         assertThrows(IllegalArgumentException.class, () -> wire.decode(encoded));
         assertThrows(IllegalArgumentException.class, () -> new InternalWire(key, "other").decode(wire.encode(frame)));
     }
-    @Test void backendResourcesCrossEncryptedInternalLinkAndProxyRelay() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void backendResourcesCrossEncryptedInternalLinkAndProxyRelay(boolean wideRelay) {
         UUID player = UUID.randomUUID(), token = UUID.randomUUID();
         String secret = Base64.getEncoder().encodeToString(new byte[32]);
         var wire = new InternalWire(secret, "one");
@@ -108,23 +264,31 @@ class EncryptedVisualTransportTest {
         UUID challenge = sent.getFirst().token();
         byte[] nonce = java.nio.ByteBuffer.allocate(16).putLong(challenge.getMostSignificantBits()).putLong(challenge.getLeastSignificantBits()).array();
         remote.receive(player, wire.encode(new InternalWire.Frame(InternalWire.SYNC, player, token, 0, nonce)));
-        byte[] state = java.nio.ByteBuffer.allocate(11).put((byte)ClientState.ACTIVE.ordinal()).putLong(7).put((byte)0).put((byte)1).array();
+        int flags = wideRelay ? 1 | InternalWire.STATE_WIDE_RESOURCE_RELAY : 1;
+        byte[] state = java.nio.ByteBuffer.allocate(11).put((byte)ClientState.ACTIVE.ordinal()).putLong(7).put((byte)0).put((byte)flags).array();
         remote.receive(player, wire.encode(new InternalWire.Frame(InternalWire.STATE, player, token, 1, state)));
-        remote.receive(player, wire.encode(new InternalWire.Frame(InternalWire.VERSION, player, token, 2, Wire.encode(new Wire.VisualFeatures(7, 13)))));
-        byte[] archive = new byte[18000]; new Random(37).nextBytes(archive);
+        int clientVersion = Visuals.WIDE_RESOURCE_CHUNK_VERSION;
+        remote.receive(player, wire.encode(new InternalWire.Frame(InternalWire.VERSION, player, token, 2, Wire.encode(new Wire.VisualFeatures(7, clientVersion)))));
+        byte[] archive = new byte[54000]; new Random(37).nextBytes(archive);
         assertTrue(remote.visuals().installResourceBundle(player, "example", archive));
-        sent.clear(); remote.tick(); remote.tick();
+        sent.clear();
+        for (int tick = 0; tick < 4; tick++) remote.tick();
         var operations = visualOperations(sent);
-        assertTrue(operations.stream().anyMatch(op -> op instanceof VisualWire.ResourceChunk));
+        var backendChunks = operations.stream().filter(VisualWire.ResourceChunk.class::isInstance)
+                .map(VisualWire.ResourceChunk.class::cast).toList();
+        int expectedWidth = wideRelay ? VisualWire.ResourceChunk.WIDE_BYTES : VisualWire.ResourceChunk.LEGACY_BYTES;
+        assertEquals(Math.ceilDiv(archive.length, expectedWidth), backendChunks.size());
+        assertTrue(backendChunks.stream().allMatch(chunk -> chunk.chunkBytes() == expectedWidth));
         var clientPackets = new ArrayList<byte[]>();
         var proxy = new ServerVisuals(id -> true, (id, data) -> clientPackets.add(data), () -> 1000L);
-        proxy.negotiate(player, 7, 13);
+        proxy.negotiate(player, 7, clientVersion);
         var relay = new BackendVisualRelay(proxy);
         for (var op : operations) relay.accept(player, "one", op);
         proxy.tick();
         assertTrue(clientPackets.stream().map(Wire::decode).filter(p -> p instanceof Wire.VisualBatch)
                 .map(p -> (Wire.VisualBatch)p).flatMap(p -> p.frames().stream())
-                .map(VisualWire::decode).anyMatch(f -> f.operation() instanceof VisualWire.ResourceChunk));
+                .map(VisualWire::decode).anyMatch(f -> f.operation() instanceof VisualWire.ResourceChunk chunk
+                        && chunk.chunkBytes() == VisualWire.ResourceChunk.WIDE_BYTES));
         var bank = new dev.expertbridge.api.Visuals.AudioBank("example", "a".repeat(64), List.of("example:spell"));
         proxy.audioBankReady(player, new Wire.AudioBankReady(7, bank, true));
         clientPackets.clear();
@@ -224,6 +388,45 @@ class EncryptedVisualTransportTest {
         UUID late = UUID.randomUUID(); proxy.negotiate(late, 30, 13);
         relay.accept(late, "one", first); assertEquals(archive.length, relay.pendingResourceBytes());
         relay.disconnect(late); assertEquals(0, relay.pendingResourceBytes(), "Disconnect must release unfinished data");
+    }
+
+    @Test void relaySharesAnArchiveAcrossChunkWidthsAndIsolatesAMismatchedViewer() {
+        var packets = new HashMap<UUID, List<byte[]>>();
+        var proxy = new ServerVisuals(id -> true,
+                (id, bytes) -> packets.computeIfAbsent(id, ignored -> new ArrayList<>()).add(bytes), () -> 1000L);
+        var relay = new BackendVisualRelay(proxy);
+        UUID modern = UUID.randomUUID(), legacy = UUID.randomUUID(), corrupt = UUID.randomUUID();
+        int wide = VisualWire.ResourceChunk.WIDE_BYTES, narrow = VisualWire.ResourceChunk.LEGACY_BYTES;
+        proxy.negotiate(modern, 7, Visuals.WIDE_RESOURCE_CHUNK_VERSION);
+        proxy.negotiate(legacy, 8, 13);
+        proxy.negotiate(corrupt, 9, 13);
+        byte[] archive = new byte[53_000];
+        new Random(49).nextBytes(archive);
+        String hash = VisualMeshAssembly.sha256(archive);
+        relay.accept(modern, "one", VisualWire.ResourceChunk.slice("example", hash, 0, wide, archive));
+        relay.accept(legacy, "one", VisualWire.ResourceChunk.slice("example", hash, 0, narrow, archive));
+        byte[] corrupted = archive.clone();
+        corrupted[0] ^= 1;
+        assertThrows(IllegalArgumentException.class,
+                () -> relay.accept(corrupt, "one", VisualWire.ResourceChunk.slice("example", hash, 0, narrow, corrupted)));
+        assertEquals(archive.length, relay.pendingResourceBytes());
+        relay.accept(legacy, "one", VisualWire.ResourceChunk.slice("example", hash, 1, narrow, archive));
+        relay.accept(modern, "one", VisualWire.ResourceChunk.slice("example", hash, 1, wide, archive));
+        relay.accept(legacy, "one", VisualWire.ResourceChunk.slice("example", hash, 2, narrow, archive));
+        relay.accept(legacy, "one", VisualWire.ResourceChunk.slice("example", hash, 3, narrow, archive));
+        assertEquals(0, relay.pendingResourceBytes());
+        for (int tick = 0; tick < 4; tick++) proxy.tick();
+        assertTrue(ResourceBundleTest.drain(packets.get(corrupt)).stream().noneMatch(VisualWire.ResourceChunk.class::isInstance));
+        for (UUID viewer : List.of(modern, legacy)) {
+            byte[] delivered = new byte[archive.length];
+            for (var operation : ResourceBundleTest.drain(packets.get(viewer))) {
+                if (operation instanceof VisualWire.ResourceChunk chunk) {
+                    assertEquals(viewer.equals(modern) ? wide : narrow, chunk.chunkBytes());
+                    chunk.copyToArchive(delivered);
+                }
+            }
+            assertArrayEquals(archive, delivered);
+        }
     }
 }
 

@@ -25,6 +25,7 @@ REQUIRED_DISTRIBUTION_DOCS = (
     'examples/visual-examples/src/main/java/dev/expertbridge/examples/SpringExample.java',
     'examples/visual-examples/src/main/resources/physics/spring-chain.wat',
     'examples/ui-example/src/main/java/dev/expertbridge/uiexample/ChatUiExample.java',
+    'examples/content-demo/README.md',
     *BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE, IMAGE_CODEC_LICENSE,
     'docs/en/INSTALL.md', 'docs/ru/INSTALL.md',
     'docs/en/MULTIMEDIA_API.md', 'docs/ru/MULTIMEDIA_API.md',
@@ -32,6 +33,8 @@ REQUIRED_DISTRIBUTION_DOCS = (
     'docs/en/VOICE_COMPATIBILITY.md', 'docs/ru/VOICE_COMPATIBILITY.md',
     'docs/en/API_MIGRATION_3_TO_4.md', 'docs/ru/API_MIGRATION_3_TO_4.md',
     'docs/en/reference/COMMUNICATION_UI.md', 'docs/ru/reference/COMMUNICATION_UI.md',
+    'docs/en/reference/FOUNDATION_CONTENT_API.md', 'docs/ru/reference/FOUNDATION_CONTENT_API.md',
+    'docs/en/reference/CUSTOM_ITEMS.md', 'docs/ru/reference/CUSTOM_ITEMS.md',
 )
 IGNORED = {'build', 'run', 'dist', 'evidence', 'node_modules', '__pycache__', '.gradle', '.idea'}
 
@@ -160,7 +163,7 @@ def main():
                     raise ValueError(f'Artifact changed while packaging: {path.name}')
         manifest = directory / 'SHA256SUMS'
         standalone_jars = []
-        for role in ('paper', 'fabric', *OPTIONAL_ROLES):
+        for role in ('api', 'paper', 'velocity', 'fabric', *OPTIONAL_ROLES):
             if role not in inputs:
                 continue
             data = inputs[role].read_bytes()
@@ -168,6 +171,10 @@ def main():
                 raise ValueError(f'{role} JAR changed while packaging')
             standalone = directory / inputs[role].name
             standalone.write_bytes(data)
+            standalone_jars.append(standalone)
+        if args.erp_standalone is not None:
+            standalone = directory / args.erp_standalone.name
+            standalone.write_bytes(standalone_data)
             standalone_jars.append(standalone)
         artifacts = (source_zip, binary, inventory_path, *standalone_jars)
         manifest.write_text(''.join(f'{digest(path.read_bytes())}  {path.name}\n' for path in artifacts), encoding='utf-8')
