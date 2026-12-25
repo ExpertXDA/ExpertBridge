@@ -38,9 +38,23 @@ public final class ClientSceneExtensions {
             state.boundingBoxWidth=4;state.boundingBoxHeight=4;
             pending.put(state,renderer);
             var orientation=new Quaternionf().rotationZ((float)Math.PI).rotateX(pitch).rotateY(yaw);
-            graphics.submitEntityRenderState(state,scale,new Vector3f(0,centerY,0),
+            submitEntity(graphics,state,scale,new Vector3f(0,centerY,0),
                     orientation,new Quaternionf(),x,y,x+width,y+height);
         }
+    }
+    /** PIP coordinates are viewport coordinates: vanilla does not apply GuiGraphics.pose().
+     * Bridge windows may be scaled down or up. Transform the rectangle and scale exactly once. */
+    static void submitEntity(GuiGraphics graphics,net.minecraft.client.renderer.entity.state.EntityRenderState state,
+                             float scale,Vector3f translation,Quaternionf rotation,Quaternionf camera,
+                             int x1,int y1,int x2,int y2) {
+        var matrix=graphics.pose();
+        float sx=matrix.m00(),sy=matrix.m11();
+        // Bridge window transforms are uniform, positive, axis-aligned scales.
+        if(sx<=0||sy<=0||Math.abs(matrix.m01())>.0001f||Math.abs(matrix.m10())>.0001f)return;
+        int left=Math.round(x1*sx+matrix.m20()),top=Math.round(y1*sy+matrix.m21());
+        int right=Math.round(x2*sx+matrix.m20()),bottom=Math.round(y2*sy+matrix.m21());
+        if(right<=left||bottom<=top)return;
+        graphics.submitEntityRenderState(state,scale*Math.min(sx,sy),translation,rotation,camera,left,top,right,bottom);
     }
     public interface Extension {
         /** Return null when this imprint isn't owned by this extension. */

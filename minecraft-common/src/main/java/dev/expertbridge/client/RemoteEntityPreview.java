@@ -301,7 +301,8 @@ final class RemoteEntityPreview {
         // Keep its centre/scale and reserve bounded space for the extended equipped hand.
         int equipmentMargin =
                 aim == null ? 0 : Math.clamp((int) Math.ceil(modelHeight * .6f), 16, 160);
-        graphics.submitEntityRenderState(
+        ClientSceneExtensions.submitEntity(
+                graphics,
                 cached,
                 scale,
                 new Vector3f(0, cached.boundingBoxHeight / 2, 0),
@@ -330,7 +331,8 @@ final class RemoteEntityPreview {
             core.showsBottom = false;
             core.beamOffset = null;
             core.ageInTicks = style.reducedMotion() ? 0 : (float) (phase * 12 % 12000);
-            graphics.submitEntityRenderState(
+            ClientSceneExtensions.submitEntity(
+                graphics,
                     core,
                     coreSize * .34f,
                     new Vector3f(0, 1, 0),
