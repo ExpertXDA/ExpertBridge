@@ -14,6 +14,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class PlayerImprintSubmitMixin {
     @Inject(method="submit(Lnet/minecraft/client/renderer/entity/state/DisplayEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/CameraRenderState;)V",at=@At("HEAD"),cancellable=true)
     private void bridge$imprint(DisplayEntityRenderState state, PoseStack poses, SubmitNodeCollector collector, CameraRenderState camera, CallbackInfo ci) {
-        if(PlayerImprintRenderer.submit(state,poses,collector))ci.cancel();
+        if(PlayerImprintRenderer.submit(state,poses,collector,camera))ci.cancel();
     }
 }

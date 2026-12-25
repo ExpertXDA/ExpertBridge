@@ -1579,6 +1579,7 @@ public final class RemoteUiScreen extends Screen {
         if (ClientImageViewer.scroll(this, mx, my, vertical)) return true;
         mx /= windowScale;
         my /= windowScale;
+        if(ClientSceneExtensions.scroll(template().value(),session(),mx,my,vertical))return true;
         if(styled!=null)return styled.wheel(mx,my,vertical);
         if (vertical != 0 && overBlockScene(mx, my)) {
             blockScene.zoom(vertical);
@@ -1864,6 +1865,7 @@ public final class RemoteUiScreen extends Screen {
         event = layoutEvent(event);
         dx /= windowScale;
         dy /= windowScale;
+        if(ClientSceneExtensions.drag(template().value(),session(),event.x(),event.y(),event.button(),dx,dy))return true;
         if (draggingBlockScene && event.button() == 0) {
             blockScene.drag(event.x(), event.y(), dx, dy);
             return true;
@@ -2475,6 +2477,7 @@ public final class RemoteUiScreen extends Screen {
                 authored != null
                         ? authored.actor()
                         : aimed != null ? aimed.actor() : (UiEntityPreview) p.node.control();
+        if (ClientSceneExtensions.preview(template().value(),new ClientSceneExtensions.Preview(session(),p.node.key(),scene,g,p.x,p.y,p.width,p.height,mx,my,now,style)))return;
         double tx = p.x + p.width * .5, ty = p.y + p.height * .38;
         String focused = null;
         for (var key : scene.lookTargets()) {
@@ -2657,6 +2660,7 @@ public final class RemoteUiScreen extends Screen {
 
     @Override
     public void removed() {
+        ClientSceneExtensions.close(template().value(),session());
         ClientImageViewer.close(this);
         if (openingVideoPicker) return;
         ClientVoiceMix.save();

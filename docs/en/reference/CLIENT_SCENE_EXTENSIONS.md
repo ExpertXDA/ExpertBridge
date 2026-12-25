@@ -1,0 +1,5 @@
+# Local scene extensions (5.0.1)
+
+Optional client mods may register `ClientSceneExtensions.Extension` under their server UI template namespace. The extension provides native picture-in-picture rendering of its local geometry through the same deferred collector used by world player imprints. World claims are opt-in, based on the current session's logical anchor UUID; Bridge's existing imprint rendering remains the fallback. The API exposes the baked vanilla wide/slim skin UV mesh in `ImprintSkinMesh`. The application must negotiate its own bounded effect definitions and own the timeline, permissions and LOD. Never register server-provided executable code.
+
+`Preview.render` submits a detached render state; it does not spawn an entity. Optional drag/scroll callbacks receive layout coordinates and should return true only within the extension's scene. Clear local state on close/disconnect. Existing clients and server plugins do not need to be changed. No new Bridge wire fields or protocol schema are introduced.

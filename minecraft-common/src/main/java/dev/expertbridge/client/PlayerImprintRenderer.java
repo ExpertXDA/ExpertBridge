@@ -29,11 +29,16 @@ public final class PlayerImprintRenderer {
 
     public static void extract(Display.ItemDisplay entity,ItemDisplayEntityRenderState state,float partial) {
         NativePoseHistory.extract(entity,state);
-        if(!(entity instanceof ImprintDisplay imprint)||imprint.clip==null){states.remove(state);return;}
+        if(!(entity instanceof ImprintDisplay imprint)||imprint.clip==null){states.remove(state);ClientSceneExtensions.clear(state);return;}
+        ClientSceneExtensions.capture(state,new ClientSceneExtensions.Imprint(imprint.getUUID(),imprint.skin(),imprint.clip,imprint.getYRot()));
         double now=entity.level().getGameTime()+partial;
         states.put(state,new State(imprint.skin(),imprint.clip,imprint.previous,now-imprint.start,now-imprint.previousStart,entity.getYRot(),imprint));
     }
     public static boolean submit(DisplayEntityRenderState entity,PoseStack stack,SubmitNodeCollector collector) {
+        return submit(entity,stack,collector,null);
+    }
+    public static boolean submit(DisplayEntityRenderState entity,PoseStack stack,SubmitNodeCollector collector,net.minecraft.client.renderer.state.CameraRenderState camera) {
+        if(ClientSceneExtensions.submit(entity,stack,collector,camera))return true;
         if(NativePoseHistory.submit(entity,stack,collector))return true;
         State s=states.get(entity);if(s==null)return false;
         var models=Minecraft.getInstance().getEntityModels();

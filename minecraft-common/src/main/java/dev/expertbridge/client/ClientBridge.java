@@ -607,6 +607,7 @@ public final class ClientBridge {
     }
 
     private static void resetVisuals(long epoch, boolean keepBlockModels) {
+        ClientSceneExtensions.disconnect();
         ClientMultimedia.reset();
         RESOURCE_READINESS.clear();
         catalogNegotiated = false;

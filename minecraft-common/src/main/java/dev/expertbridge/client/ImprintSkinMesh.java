@@ -6,13 +6,14 @@ import net.minecraft.client.model.geom.*;
 import net.minecraft.client.model.player.PlayerModel;
 
 /** The actual baked vanilla player UVs, cut into connected strips at the animated elbow, wrist and knee. */
-final class ImprintSkinMesh {
-    record Vertex(int a,int b,float weight,float ax,float ay,float az,float bx,float by,float bz,float u,float v) {
+public final class ImprintSkinMesh {
+    public record Vertex(int a,int b,float weight,float ax,float ay,float az,float bx,float by,float bz,float u,float v) {
         boolean shoulder() { return b == 1 && (a == 2 || a == 5); }
     }
-    record Quad(int mask,Vertex[] vertices,float nx,float ny,float nz) {}
+    public record Quad(int mask,Vertex[] vertices,float nx,float ny,float nz) {}
     private final List<Quad> quads=new ArrayList<>();
-    List<Quad> quads(){return quads;}
+    private final List<Quad> readOnlyQuads=Collections.unmodifiableList(quads);
+    public List<Quad> quads(){return readOnlyQuads;}
 
     // The optional outer layer is a larger, already baked Minecraft cube. Its pigment uses
     // the base garment's UV island, so bare and clothed arms carry exactly the same design.
@@ -36,7 +37,7 @@ final class ImprintSkinMesh {
         float t = Math.clamp((neckAlignment - .89f) / .04f, 0, 1);
         return t * t * (3 - 2 * t);
     }
-    ImprintSkinMesh(EntityModelSet models, boolean slim) {
+    public ImprintSkinMesh(EntityModelSet models, boolean slim) {
         var m=new PlayerModel(models.bakeLayer(slim?ModelLayers.PLAYER_SLIM:ModelLayers.PLAYER),slim);
         single(m.head,0,0,0);single(m.hat,64,0,0);
         single(m.body,0,1,12);single(m.jacket,2,1,12);

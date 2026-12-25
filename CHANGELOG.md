@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.0.1
+
+- Add additive client scene extension hooks: a shared renderer for WorldVisuals player imprints and native UI previews, with scoped local input and cleanup. No wire protocol changes.
+
 ## 5.0.0
 
 - Add Fabric creative tabs for server-defined content, with search, server-side item grants and pick-block support.
