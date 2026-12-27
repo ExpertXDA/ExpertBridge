@@ -20,7 +20,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
  private final Map<Integer,Pending> pending=new HashMap<>();
  void notice(ArrivalNotice n){
   var mc=Minecraft.getInstance();
-  if(mc.level!=level||mc.player==null||mc.player.getUUID().equals(n.player())||preferences.quality()==Preferences.Quality.OFF||pending.size()>=50)return;
+  if(mc.level!=level||mc.player==null||AppearanceOwner.mine(n.player())||preferences.quality()==Preferences.Quality.OFF||pending.size()>=50)return;
   pending.put(n.entityId(),new Pending(n,System.nanoTime()));
   if(Boolean.getBoolean("expertbridge.appearance.qa"))System.out.println("COSMETICS_PENDING "+n.entityId());
  }
@@ -55,7 +55,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
   if(!AppearanceClient.active())return false;
   if(current==null)return false;
   for(var s:current.world.values()){
-   if(s.packet.death()&&s.packet.subject().equals(actor.getUUID())&&s.entityId==actor.getId()
+   if(s.packet.death()&&AppearanceOwner.find(Minecraft.getInstance().level,s.packet.subject())==actor&&s.entityId==actor.getId()
      &&s.anchorSeen&&!s.finished&&s.age()<s.duration())return true;
   }
   return false;
@@ -100,7 +100,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
  void prepareLevel(){
   var next=Minecraft.getInstance().level;
   if(level==next)return;
-  level=next;
+  level=next;AppearanceOwner.reset();
   pending.clear();world.clear();previewSound.stop();preview=null;last=null;window=null;
   FamiliarWorld.reset();
   PresetPreview.clear();
@@ -109,7 +109,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
   var mc=Minecraft.getInstance();
   if(!pending.isEmpty())pending.values().removeIf(p->System.nanoTime()-p.start>=1_750_000_000L||preferences.quality()==Preferences.Quality.OFF);
   world.values().removeIf(s->s.finished||s.age()>s.duration()+.75);
-  if(mc.player!=null&&!world.isEmpty()){var ranked=new ArrayList<>(world.values());var at=mc.player.position();ranked.sort(Comparator.comparingDouble(s->s.packet.subject().equals(mc.player.getUUID())?-1:s.origin==null?Double.MAX_VALUE:s.origin.distanceToSqr(at)));for(int i=0;i<ranked.size();i++){ranked.get(i).rank=i;ranked.get(i).concurrent=ranked.size();}}
+  if(mc.player!=null&&!world.isEmpty()){var ranked=new ArrayList<>(world.values());var at=mc.player.position();ranked.sort(Comparator.comparingDouble(s->AppearanceOwner.mine(s.packet.subject())?-1:s.origin==null?Double.MAX_VALUE:s.origin.distanceToSqr(at)));for(int i=0;i<ranked.size();i++){ranked.get(i).rank=i;ranked.get(i).concurrent=ranked.size();}}
   if(preview!=null&&preview.age()>=preview.duration()&&!preview.paused())preview.finished=true;
  }
  @Override public ClientSceneExtensions.Renderer world(ClientSceneExtensions.Imprint imprint){
@@ -213,7 +213,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
  }
  @Override public void close(UUID window){if(window.equals(this.window)){AuraWorld.clearPreview();TrailWorld.clearPreview();previewSound.stop();preview=null;last=null;this.window=null;}}
  @Override public void disconnect(){
-  AppearanceSession.reset();
+  AppearanceSession.reset();AppearanceOwner.reset();
   if(!AppearanceClient.active() && level==null)return;
   AppearanceClient.endSession();
   level=null;
@@ -221,7 +221,7 @@ public final class Scenes implements ClientSceneExtensions.Extension {
   previewSound.stop();FamiliarWorld.disconnect();AuraWorld.disconnect();TrailWorld.disconnect();HoloWorld.disconnect();AccessoryWorld.disconnect();SkinWorld.disconnect();DeathCamera.disconnect();ArrivalCamera.disconnect();pending.clear();world.clear();preview=null;last=null;window=null;}
  static AvatarRenderState snapshot(UUID player){
   var mc=Minecraft.getInstance();if(mc.level==null)return null;
-  Entity entity=mc.level.getEntity(player);
+  Entity entity=AppearanceOwner.find(mc.level,player);
   if(!(entity instanceof AbstractClientPlayer actor))return null;
   var state=dev.expertbridge.client.ClientNativeAppearance.capture(actor,1);
   state.nameTag=null;state.shadowPieces.clear();state.outlineColor=0;state.displayFireAnimation=false;

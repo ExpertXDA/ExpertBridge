@@ -38,14 +38,14 @@ final class Scene {
  private boolean interior(){
   var mc=Minecraft.getInstance();var player=mc.player;
   // The imprint stays where PLAY started, even when its owner walks away.
-  return player!=null&&insideOwnBody(packet.subject().equals(player.getUUID()),mc.getCameraEntity()==player,
+  return player!=null&&insideOwnBody(AppearanceOwner.mine(packet.subject()),mc.getCameraEntity()==player,
     mc.gameRenderer.getMainCamera().position(),origin);
  }
  private long start=System.nanoTime(),pausedAt=0;private int soundPhase=-1;
  Scene(EffectPacket p,Catalog.Cosmetic effect){
   this.packet=p;anchor=dev.expertbridge.client.ClientSceneExtensions.anchor(EffectPacket.logicalAnchor(p.instance()));this.effect=effect;preferences=p.preferences();avatar=Scenes.snapshot(p.subject());
   entityId=avatar==null?-1:avatar.id;worldLight=avatar==null?15728880:avatar.lightCoords;equipmentSnapshot=avatar==null?null:new EquipmentSnapshot(avatar);
-  var mc=Minecraft.getInstance();var actor=mc.level==null?null:mc.level.getEntity(p.subject());origin=actor==null?null:actor.position();
+  var mc=Minecraft.getInstance();var actor=mc.level==null?null:AppearanceOwner.find(mc.level,p.subject());origin=actor==null?null:actor.position();
   skin=avatar==null?DefaultPlayerSkin.get(p.subject()):avatar.skin;
   if(avatar!=null){parts=(avatar.showCape?1:0)|(avatar.showJacket?2:0)|(avatar.showLeftSleeve?4:0)|(avatar.showRightSleeve?8:0)|(avatar.showLeftPants?16:0)|(avatar.showRightPants?32:0)|(avatar.showHat?64:0);}
  }

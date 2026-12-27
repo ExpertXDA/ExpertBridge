@@ -91,7 +91,7 @@ final class TrailWorld {
    Track a=it.next();var e=a.event;var path=a.path;
    a.contact=null;a.flower=null;
    if(e.state()==TrailEvent.State.EXIT){if(time-a.since>.55)it.remove();continue;}
-   if(!(mc.level.getPlayerByUUID(e.owner()) instanceof AbstractClientPlayer p)||p.isInvisible()||p.isSpectator()||p.isDeadOrDying()){
+   if(!(AppearanceOwner.find(mc.level,e.owner()) instanceof AbstractClientPlayer p)||p.isInvisible()||p.isSpectator()||p.isDeadOrDying()){
     path.reset();a.player=null;a.frame=null;continue;
    }
    if(a.player!=p){a.frame=null;path.reset();a.player=p;a.warmup=p==mc.player?0:6;a.network=null;}

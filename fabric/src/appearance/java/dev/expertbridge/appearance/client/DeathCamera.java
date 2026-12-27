@@ -19,7 +19,7 @@ public final class DeathCamera {
  static void enabled(boolean value){enabled=value;if(!value)clear("disabled");}
  static void offer(Scene value){
   var mc=Minecraft.getInstance();
-  if(!enabled||!value.packet.death()||mc.player==null||mc.level==null||!mc.player.getUUID().equals(value.packet.subject())||value.origin==null)return;
+  if(!enabled||!value.packet.death()||mc.player==null||mc.level==null||!AppearanceOwner.mine(value.packet.subject())||value.origin==null)return;
   clear("replaced");scene=value;level=mc.level;started=false;yaw=chooseYaw(value,mc);
  }
  private static float chooseYaw(Scene s,Minecraft mc){

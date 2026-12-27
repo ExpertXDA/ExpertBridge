@@ -101,7 +101,7 @@ public final class FamiliarWorld {
   AuraArt.Contact interaction;
   double dip,oldDip;
   void tick(long now){
-   var actor=level.getPlayerByUUID(event.owner());
+   var actor=AppearanceOwner.find(level,event.owner());
    prev=pos;oldYaw=yaw;oldDip=dip;dip*=.72;
    visible=level.hasChunkAt(BlockPos.containing(pos));
    if(detached()){
@@ -255,7 +255,7 @@ public final class FamiliarWorld {
    double elapsed=age(now),clock=(now-born)*1e-9+abs(event.seed()%73);
    String action=event.clip();
    if(action.equals("idle")){
-    Player owner=level.getPlayerByUUID(event.owner());
+    Player owner=AppearanceOwner.find(level,event.owner());
     if(perched)action="shoulder";
     else if(owner!=null&&owner.isInWater())action="swim";
     else if(owner!=null&&owner.isShiftKeyDown())action="sneak";
@@ -317,7 +317,7 @@ public final class FamiliarWorld {
   int detailed=0;
   for(var f:pets.values()){
    if(!f.visible||f.fade<=0)continue;
-   boolean own=f.event.owner().equals(mc.player.getUUID()),special=f.event.clip().equals("awakening");
+   boolean own=AppearanceOwner.mine(f.event.owner()),special=f.event.clip().equals("awakening");
    Vec3 at=f.prev.lerp(f.pos,delta).add(0,-f.oldDip-delta*(f.dip-f.oldDip),0);double d=eye.distanceToSqr(at);
    if(d>2304||(!special&&d<.16))continue;
    if(frustum!=null&&!frustum.isVisible(new AABB(at,at.add(0,special?4.8:0,0)).inflate(special?2.3:1.35)))continue;
@@ -345,7 +345,7 @@ public final class FamiliarWorld {
   if(mc.player==null||level==null||mc.screen!=null||!mc.player.isShiftKeyDown()||mc.player.isSpectator())return false;
   Vec3 eye=mc.player.getEyePosition(),end=eye.add(mc.player.getLookAngle().scale(3.5));
   for(var f:pets.values()){
-   if(!f.visible||f.detached()||!f.event.owner().equals(mc.player.getUUID())||(!f.event.clip().equals("idle")&&!Familiars.carried(f.event.clip())))continue;
+   if(!f.visible||f.detached()||!AppearanceOwner.mine(f.event.owner())||(!f.event.clip().equals("idle")&&!Familiars.carried(f.event.clip())))continue;
    double r=clamp(f.def.width()*.4,.26,.42),h=max(.20,f.def.height()*.5);
    var hit=new AABB(f.pos.x-r,f.pos.y-h,f.pos.z-r,f.pos.x+r,f.pos.y+h,f.pos.z+r).clip(eye,end);
    if(hit.isEmpty()||f.blocked(mc.player,eye,hit.get()))continue;

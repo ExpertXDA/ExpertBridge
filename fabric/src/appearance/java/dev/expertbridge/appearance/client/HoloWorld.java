@@ -63,7 +63,7 @@ final class HoloWorld {
   }
  }
  static AuraArt.Contact contact(UUID owner,String type){
-  if(mc.level==null)return null;var p=mc.level.getPlayerByUUID(owner);if(p==null)return null;
+  if(mc.level==null)return null;var p=AppearanceOwner.find(mc.level,owner);if(p==null)return null;
   for(Node n:nodes.values()){
    var e=n.e;var k=e.kind();
    if(!e.owner().equals(owner)||(e.pairs()&1)==0||!k.partners.getFirst().equals(type)||e.state()!=SHOW)continue;
@@ -140,7 +140,7 @@ final class HoloWorld {
     }
     n.frame=new HoloArt(k,e.seed(),e.look(),q,tiny,n.ghost?12+n.seconds(now):n.time(now),ph,age,exit,pairs,atan2(eye.x-e.x(),eye.z-e.z())+toRadians(e.yaw()));
     if((pairs&2)!=0&&k==Kind.POCKET_UNIVERSE){
-     var player=mc.level.getPlayerByUUID(e.owner());var planet=AuraWorld.planet(e.owner());
+     var player=AppearanceOwner.find(mc.level,e.owner());var planet=AuraWorld.planet(e.owner());
      if(player!=null&&planet!=null){
       V start=v(player.getX(),player.getY(),player.getZ()).add(planet);
       V a=start.sub(n.pt()).rotY(toRadians(e.yaw()));

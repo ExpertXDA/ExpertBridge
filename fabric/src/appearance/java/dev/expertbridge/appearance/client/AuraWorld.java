@@ -55,7 +55,7 @@ final class AuraWorld {
   long now=System.nanoTime();
   for(var it=owners.values().iterator();it.hasNext();){
    var a=it.next();if(a.exit(now)>=1){a.sound.stop();it.remove();continue;}
-   Player p=mc.level.getPlayerByUUID(a.event.owner());
+   Player p=AppearanceOwner.find(mc.level,a.event.owner());
    if(p==null||p.isInvisible()||p.isSpectator()||p.isDeadOrDying()){a.player=null;a.sound.stop();continue;}
    a.tick(p,now);
   }

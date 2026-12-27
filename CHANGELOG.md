@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.0.3
+
+- Fixed a small Fabric bug that hid your own accessories and familiars when a proxy and the game server used different player UUIDs.
+
 ## 5.0.2
 
 - Server plugins can offer independent workbench actions to Fabric clients. The client scopes buttons to the current menu, keeps them clear of the recipe book and disables them while an item is on the cursor.

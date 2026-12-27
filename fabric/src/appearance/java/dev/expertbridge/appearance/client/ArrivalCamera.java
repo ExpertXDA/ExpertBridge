@@ -19,7 +19,7 @@ public final class ArrivalCamera {
   if(stableTicks>=5){ready=true;AppearanceClient.arrivalSignal(true);}
  }
  static void offer(Scene s){
-  var mc=Minecraft.getInstance();if(!s.effect.category().equals("join")||s.origin==null||mc.player==null||!mc.player.getUUID().equals(s.packet.subject()))return;
+  var mc=Minecraft.getInstance();if(!s.effect.category().equals("join")||s.origin==null||mc.player==null||!AppearanceOwner.mine(s.packet.subject()))return;
   scene=s;level=mc.level;started=false;original=mc.options.getCameraType();yaw=s.packet.yaw()+180+(s.effect.id().equals("join.sands_of_time")?7:22);
   if(enabled&&mc.getCameraEntity()==mc.player&&!mc.player.isSpectator()){var target=target(s);double best=0;float bestYaw=yaw;for(int j=0;j<8;j++){float y=yaw+j*45;Vec3 desired=target.subtract(Vec3.directionFromRotation((float)(1+9*smooth(2,3.5,s.packet.clearance())),y).scale(4.5));var hit=mc.level.clip(new ClipContext(target,desired,ClipContext.Block.VISUAL,ClipContext.Fluid.NONE,mc.player));double d=hit.getType()==HitResult.Type.MISS?4.5:hit.getLocation().distanceTo(target);if(d>best){best=d;bestYaw=y;}}yaw=bestYaw;started=best>1.8;if(started&&Boolean.getBoolean("expertbridge.appearance.qa"))System.out.println("COSMETICS_ARRIVAL_CAMERA_START "+s.packet.instance());}
  }

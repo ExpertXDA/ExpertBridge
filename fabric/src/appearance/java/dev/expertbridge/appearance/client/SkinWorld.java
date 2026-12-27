@@ -34,7 +34,7 @@ public final class SkinWorld {
   if(e.clear())actors.remove(e.owner());else {
    var prior=actors.put(e.owner(),new Actor(e));
    if(prior!=null)actors.get(e.owner()).inheritFlight(prior);
-   if(e.look().on(9)&&!e.combat()&&mc.player!=null&&mc.player.getUUID().equals(e.owner())){
+   if(e.look().on(9)&&!e.combat()&&mc.player!=null&&AppearanceOwner.mine(e.owner())){
     if(e.hand()!=-1&&(prior==null||prior.e.hand()==-1))
      mc.player.playSound(net.minecraft.sounds.SoundEvents.NOTE_BLOCK_CHIME.value(),.30f,.74f+.18f*e.outfit().skin(TYPES[e.type()]).ordinal());
     else if(prior!=null&&prior.e.outfit().revision()!=e.outfit().revision())
@@ -150,7 +150,7 @@ public final class SkinWorld {
  }
  static Actor actor(Player p){
   if(p==null||p.isInvisible()||p.isSpectator()||p.isDeadOrDying()||p.level()!=mc.level)return null;
-  return actors.get(p.getUUID());
+  return AppearanceOwner.actor(actors,p);
  }
  static void submit(SkinArt art,PoseStack stack,SubmitNodeCollector out,int light,boolean foil){
   art.g.submit(stack,out.order(4),Timeline.WHITE,false,light);

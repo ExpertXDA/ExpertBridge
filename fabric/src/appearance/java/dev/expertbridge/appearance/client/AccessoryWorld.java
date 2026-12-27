@@ -41,7 +41,7 @@ public final class AccessoryWorld {
   }
   if(QA)System.out.println("ACCESSORY_EVENT owner="+id+" bits="+event.gear().bits()+" rev="+event.gear().revision()+" parts="+event.change()+" mood="+event.mood()+" scene="+event.scene()+"/"+event.code()+" clear="+event.clear()+" active="+actors.size());
  }
- static Actor mine(){return mc.player==null?null:actors.get(mc.player.getUUID());}
+ static Actor mine(){return AppearanceOwner.actor(actors,mc.player);}
  static boolean ready(){var a=mine();return a!=null&&!a.event.clear()&&a.event.gear().has(ICON)&&mc.player!=null&&mc.player.isAlive()&&!mc.player.isInvisible();}
  static void choose(int mood){
   if(!ready()||mood<0||mood>=12||System.nanoTime()<manualUntil||!ClientPlayNetworking.canSend(AppearanceClient.Payload.TYPE))return;
@@ -56,7 +56,7 @@ public final class AccessoryWorld {
    var e=it.next();var a=e.getValue();
    a.parts.removeIf(b->b.expired(t));
    if(a.parts.isEmpty()){it.remove();continue;}
-   var player=mc.level.getPlayerByUUID(e.getKey());if(player==null)continue;
+   var player=AppearanceOwner.find(mc.level,e.getKey());if(player==null)continue;
    a.tick(player,t);
    if(t-a.lastDraw<500000000L){visible++;components+=a.parts.size();quads+=a.quads;}
   }
@@ -100,7 +100,7 @@ public final class AccessoryWorld {
     }
    }
    for(var b:parts)b.stamp=0;
-   if(e.look().on(5)&&!e.clear()&&mc.player!=null&&mc.player.getUUID().equals(e.owner())&&e.elapsed()<240&&e.change()!=0&&(old==null||old.gear().revision()!=g.revision()))
+   if(e.look().on(5)&&!e.clear()&&mc.player!=null&&AppearanceOwner.mine(e.owner())&&e.elapsed()<240&&e.change()!=0&&(old==null||old.gear().revision()!=g.revision()))
     mc.player.playSound(net.minecraft.sounds.SoundEvents.NOTE_BLOCK_HARP.value(),.24f,1.35f);
   }
   void tick(Player player,long t){
@@ -180,7 +180,7 @@ public final class AccessoryWorld {
  public static boolean draw(AvatarRenderState state,PlayerModel model,PoseStack stack,SubmitNodeCollector out){
   if(!AppearanceClient.active())return false;
   if(mc.level==null||mc.player==null||state.isSpectator||state.isInvisible||!(mc.level.getEntity(state.id) instanceof Player player)||!player.isAlive()||player.isInvisible())return false;
-  var a=actors.get(player.getUUID());if(a==null)return false;
+  var a=AppearanceOwner.actor(actors,player);if(a==null)return false;
   var eye=mc.gameRenderer.getMainCamera().position();
   double d=eye.distanceToSqr(player.getEyePosition());
   boolean own=player==mc.player;
