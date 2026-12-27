@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.0.2
+
+- Server plugins can offer independent workbench actions to Fabric clients. The client scopes buttons to the current menu, keeps them clear of the recipe book and disables them while an item is on the cursor.
+- JEI integration reads per-player categories, item variants, recipes, uses and vanilla exclusions from server providers. JEI remains optional.
+- Add a bounded, server-supplied appearance pack for wardrobe previews, equipment, camera sequences and effects. Resource files and catalog entries live on the server. The client runs only its local renderers and releases session data on disconnect.
+- Support pasting an image into the Photo dialog with Ctrl+V when Minecraft runs in headless mode. Preview the image before uploading.
+- Keep compatibility with the Paper 5.0.1 adapter. These optional capabilities require corresponding server providers.
+
 ## 5.0.1
 
 - Add additive client scene extension hooks: a shared renderer for WorldVisuals player imprints and native UI previews, with scoped local input and cleanup. No wire protocol changes.

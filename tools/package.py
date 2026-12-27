@@ -15,7 +15,7 @@ from release_sources import write_tracked_source_zip
 
 ROOT = Path(__file__).resolve().parents[1]
 ZIP_TIME = (2026, 12, 2, 0, 0, 0)
-REQUIRED_ROLES = ('api', 'paper', 'velocity', 'fabric', 'visual-examples', 'ui-example')
+REQUIRED_ROLES = ('api', 'appearance-api', 'paper', 'velocity', 'fabric', 'visual-examples', 'ui-example')
 OPTIONAL_ROLES = ('neoforge', 'forge')
 CHICORY_LICENSE = 'docs/licenses/Chicory-LICENSE.txt'
 IMAGE_CODEC_LICENSE = 'docs/licenses/TwelveMonkeys-LICENSE.txt'
@@ -27,7 +27,7 @@ REQUIRED_DISTRIBUTION_DOCS = (
     'examples/ui-example/src/main/java/dev/expertbridge/uiexample/ChatUiExample.java',
     'examples/content-demo/README.md',
     *BRIDGE_LICENSES.values(), 'docs/en/NOTICES.md', 'docs/ru/NOTICES.md', CHICORY_LICENSE, IMAGE_CODEC_LICENSE,
-    'docs/en/INSTALL.md', 'docs/ru/INSTALL.md',
+    'docs/en/INSTALL.md', 'docs/ru/INSTALL.md', 'docs/JEI-CATALOG.md', 'docs/SERVER-EXTENSIONS.md',
     'docs/en/MULTIMEDIA_API.md', 'docs/ru/MULTIMEDIA_API.md',
     'docs/en/MULTIMEDIA_ARCHITECTURE.md', 'docs/ru/MULTIMEDIA_ARCHITECTURE.md',
     'docs/en/VOICE_COMPATIBILITY.md', 'docs/ru/VOICE_COMPATIBILITY.md',
@@ -105,7 +105,7 @@ def embedded_erp(file, standalone):
 
 def build_artifact(role, version):
     name = f'expertbridge-{version}-{role}.jar' if role in ('fabric', *OPTIONAL_ROLES) else f'expertbridge-{role}-{version}.jar'
-    result = ROOT / role / 'build' / 'libs' / name
+    result = ROOT / ('fabric' if role == 'appearance-api' else role) / 'build' / 'libs' / name
     if not result.is_file() or result.is_symlink():
         raise ValueError(f'Missing exact production artifact: {result}')
     return result
@@ -163,7 +163,7 @@ def main():
                     raise ValueError(f'Artifact changed while packaging: {path.name}')
         manifest = directory / 'SHA256SUMS'
         standalone_jars = []
-        for role in ('api', 'paper', 'velocity', 'fabric', *OPTIONAL_ROLES):
+        for role in ('api', 'appearance-api', 'paper', 'velocity', 'fabric', *OPTIONAL_ROLES):
             if role not in inputs:
                 continue
             data = inputs[role].read_bytes()

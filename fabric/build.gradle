@@ -44,6 +44,9 @@ dependencies {
  compileOnly erpApi
  modLocalRuntime erpMod
 }
+// Built-in appearance renderers consume only the current server's declarative pack.
+sourceSets.main.java.srcDir 'src/appearance/java'
+sourceSets.main.resources.srcDir 'src/appearance/resources'
 sourceSets.main.java.srcDir '../minecraft-common/src/main/java'
 sourceSets.main.resources.srcDir '../minecraft-common/src/main/resources'
 loom { runs { client { client(); runDir '../run/fabric' }; server { server(); runDir '../run/fabric-server' } } }
@@ -62,3 +65,18 @@ apply from: "../gradle/voice-processing.gradle"
 
 // Actual CPU pipeline contract test; no game launch or GPU access.
 sourceSets.test.java.srcDir '../minecraft-common/src/test/java'
+
+// Java-only codecs for Bukkit plugins running against an older adapter.
+// The nested client module is already part of the normal Fabric build.
+def appearanceSdk = tasks.register('appearanceSdk', Jar) {
+    dependsOn classes, project(':api').tasks.named('classes')
+    archiveBaseName = 'expertbridge-appearance-api'
+    from(sourceSets.main.output.classesDirs) {
+        include 'dev/expertbridge/appearance/common/**'
+    }
+    from(project(':api').sourceSets.main.output.classesDirs) {
+        include 'dev/expertbridge/api/AppearancePack*.class'
+    }
+}
+
+tasks.named('assemble') { dependsOn appearanceSdk }

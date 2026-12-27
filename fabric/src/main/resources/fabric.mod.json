@@ -12,12 +12,16 @@
       "dev.expertbridge.fabric.FabricClient"
     ],
     "jei_mod_plugin": [
-      "dev.expertbridge.fabric.jei.FoundationRecipePlugin"
+      "dev.expertbridge.fabric.jei.ServerRecipePlugin"
     ]
   },
   "mixins": [
     "expertbridge.mixins.json",
-    "expertbridge.creative.mixins.json"
+    "expertbridge.creative.mixins.json",
+    {
+      "config": "expertbridge.appearance.mixins.json",
+      "environment": "client"
+    }
   ],
   "depends": {
     "fabricloader": ">=0.19.2",

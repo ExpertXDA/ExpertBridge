@@ -16,11 +16,7 @@ import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
-import javax.imageio.ImageIO;
-import java.awt.Toolkit;
-import java.awt.datatransfer.DataFlavor;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -278,23 +274,19 @@ final class RemoteAttachmentInput extends AbstractWidget {
         }
     }
 
+    boolean acceptsImagePaste() {
+        return active && visible && state.lease.formats().contains(MediaView.Format.PNG) && !state.expired();
+    }
+
+    static boolean pasteKey(KeyEvent event) {
+        return event.key() == GLFW_KEY_V && event.modifiers() == GLFW_MOD_CONTROL;
+    }
+
     private void paste() {
-        if (!state.lease.formats().contains(MediaView.Format.PNG)) return;
-        state.pick(() -> {
-            var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
-            if (!clipboard.isDataFlavorAvailable(DataFlavor.imageFlavor)) return null;
-            var source = (java.awt.Image) clipboard.getData(DataFlavor.imageFlavor);
-            int width = source.getWidth(null), height = source.getHeight(null);
-            if (width < 1 || height < 1 || (long) width * height > MediaView.MAX_PIXELS)
-                throw new IOException("Clipboard image dimensions exceed limits");
-            var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            var graphics = image.createGraphics();
-            try { graphics.drawImage(source, 0, 0, null); }
-            finally { graphics.dispose(); }
-            var out = new ByteArrayOutputStream();
-            ImageIO.write(image, "png", out);
-            return out.toByteArray();
-        });
+        int limit = state.lease.maximumBytes();
+        long timeout = Math.min(5_000, state.lease.expiresAtMillis() - System.currentTimeMillis());
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        state.pick(() -> ClipboardImageTransfer.read(limit, deadline));
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean twice) {
@@ -317,7 +309,7 @@ final class RemoteAttachmentInput extends AbstractWidget {
 
     @Override public boolean keyPressed(KeyEvent event) {
         if (!active || !isFocused()) return false;
-        if (event.key() == GLFW_KEY_V && event.modifiers() == GLFW_MOD_CONTROL) { paste(); return true; }
+        if (pasteKey(event) && acceptsImagePaste()) { paste(); return true; }
         if (event.key() == GLFW_KEY_SPACE && state.recording != null) { state.recording.togglePause(); return true; }
         if (event.key() == GLFW_KEY_SPACE && state.selection != null) {
             if (voice()) state.previewVoice();
@@ -351,6 +343,8 @@ final class RemoteAttachmentInput extends AbstractWidget {
                     : state.choosing != null ? (voice() ? "ui_voice_loading" : "ui_media_loading")
                     : voice() ? "ui_voice_record" : file() ? "ui_file_choose" : "ui_attachment_choose";
             var label = ClientBridge.text(key).getString();
+            if ("ui_attachment_choose".equals(key) && acceptsImagePaste() && font.width(label + " · Ctrl+V") <= width - 8)
+                label += " · Ctrl+V";
             if (voice() && width >= 46 && height >= 28) {
                 int center = x + width / 2;
                 graphics.fill(center - 11, y + 4, center + 11, y + 25, 0xff2e506a);

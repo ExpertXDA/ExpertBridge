@@ -53,6 +53,8 @@ public final class ClientCameras {
             }else if(m instanceof CameraWire.Stop s && s.epoch()==ClientBridge.epoch()){admission.stop(s.session());if(session!=null&&s.session().equals(session.session()))clear();}
         }catch(IllegalArgumentException invalid){ }
     }
+    /** A leased Bridge camera takes precedence over a cosmetic cutscene. */
+    public static boolean hasActiveSession(){return valid();}
     private static boolean valid(){
         var mc=Minecraft.getInstance();
         if(session==null)return false;

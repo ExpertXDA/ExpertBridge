@@ -10,7 +10,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
 /** Local UI settings, shared by every server without exposing account or device information. */
-final class ClientUiPreferences {
+public final class ClientUiPreferences {
+    public static boolean reducedMotion() { return enabled(Option.REDUCE_MOTION); }
     enum Option { GLASS, REFRACTION, POINTER_HIGHLIGHT, REDUCE_MOTION, ANIMATED_IMAGES, OPTIONAL_CINEMATICS }
     private static Properties values;
 

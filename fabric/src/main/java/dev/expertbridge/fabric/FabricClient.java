@@ -4,9 +4,11 @@ import dev.expertbridge.client.BridgeKeyControls;
 import dev.expertbridge.client.ClientBridge;
 import dev.expertbridge.client.ClientResourcePacks;
 import dev.expertbridge.client.ClientUpdateNotice;
+import dev.expertbridge.client.FabricWorkbenchButton;
 import dev.expertbridge.core.Wire;
-import dev.expertbridge.fabric.jei.FoundationRecipes;
+import dev.expertbridge.fabric.jei.ServerRecipes;
 import dev.expertbridge.minecraft.BridgePayload;
+import dev.expertbridge.appearance.client.AppearanceClient;
 import dev.expertresourcepacks.api.PackCoordination;
 
 import net.fabricmc.api.ClientModInitializer;
@@ -37,11 +39,12 @@ public final class FabricClient implements ClientModInitializer {
 
     public void onInitializeClient() {
         FabricCreativeCatalog.initialize();
+        FabricWorkbenchButton.initialize();
         FabricLoader loader = FabricLoader.getInstance();
-        if (loader.isModLoaded("jei")) FoundationRecipes.initialize();
+        if (loader.isModLoaded("jei")) ServerRecipes.initialize();
         ClientUpdateNotice.start("fabric", () -> loader.getModContainer("expertbridge").orElseThrow()
                 .getOrigin().getPaths().getFirst());
-        BridgeKeyControls.modNames(id -> loader.getModContainer(id)
+        BridgeKeyControls.modNames(id -> dev.expertbridge.appearance.client.AppearanceSession.owns(id) ? dev.expertbridge.appearance.client.AppearanceSession.label() : loader.getModContainer(id)
                 .map(mod -> mod.getMetadata().getName()).orElse(null));
         var providers = loader.getEntrypoints(PackCoordination.ENTRYPOINT, PackCoordination.class);
         if (providers.size() != 1) throw new IllegalStateException("ExpertBridge requires one ERP coordination provider");
@@ -99,5 +102,6 @@ public final class FabricClient implements ClientModInitializer {
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> ClientBridge.join());
         ClientPlayConnectionEvents.DISCONNECT.register(
                 (handler, client) -> ClientBridge.departure());
+        AppearanceClient.initialize();
     }
 }

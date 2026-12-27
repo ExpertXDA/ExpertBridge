@@ -1,0 +1,1 @@
+package dev.expertbridge.appearance.common; public final class ArrivalControl { public static final String CHANNEL=dev.expertbridge.api.AppearancePack.ARRIVAL; private ArrivalControl(){} public static byte[] preference(boolean b){return new byte[]{(byte)(b?1:0)};} public static boolean valid(byte[] b){return b.length==1&&(b[0]==0||b[0]==1);} }

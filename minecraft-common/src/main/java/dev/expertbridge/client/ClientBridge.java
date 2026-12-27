@@ -99,6 +99,7 @@ public final class ClientBridge {
     }
 
     public static void shutdown() {
+        ClientSceneExtensions.disconnect();
         ClientCameras.reset();
         ClientSceneMedia.reset();
         ClientCinematics.reset();
@@ -248,6 +249,7 @@ public final class ClientBridge {
     }
 
     private static void welcome(Wire.Welcome packet) {
+        ClientSceneExtensions.disconnect();
         REMOTE_UI.reset();
         resetInput();
         PROFILES.clearOverrides();
@@ -485,6 +487,7 @@ public final class ClientBridge {
         if (choice != 0 && active()) return;
         if (choice == 0) {
             REMOTE_UI.reset();
+            ClientSceneExtensions.disconnect();
             RESOURCE_READINESS.clear();
             visualReadinessBatches = false;
             ClientVisuals.reset(epoch);

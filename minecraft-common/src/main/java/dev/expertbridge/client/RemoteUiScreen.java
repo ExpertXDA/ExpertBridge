@@ -1664,6 +1664,14 @@ public final class RemoteUiScreen extends Screen {
         int key = event.key();
         if (getFocused() instanceof RemoteMeasuredList list && list.keyPressed(event)) return true;
         if (getFocused() instanceof RemoteMediaView view && view.keyPressed(event)) return true;
+        // A photo-only dialog has no editor. Clicking its only control opens the file picker.
+        if (getFocused() == null && controls.size() == 1 && RemoteAttachmentInput.pasteKey(event)
+                && minecraft.screen == this && minecraft.getOverlay() == null && ClientBridge.active() && ClientBridge.uiEnabled()) {
+            var entry = controls.entrySet().iterator().next();
+            var clip = clips.get(entry.getKey());
+            if (entry.getValue() instanceof RemoteAttachmentInput input && input.acceptsImagePaste()
+                    && clip != null && !clip.empty()) setFocused(input);
+        }
         if (getFocused() instanceof RemoteAttachmentInput input && input.keyPressed(event)) return true;
         if (getFocused() instanceof RemoteRadio radio && radio.keyPressed(event)) return true;
         if (getFocused() instanceof RemoteDropdown dropdown && dropdown.keyPressed(event))
