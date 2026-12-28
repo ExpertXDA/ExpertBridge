@@ -8,6 +8,13 @@ public record UiBlockScene(String id, View view, Footprint footprint, List<Cell>
     public static final int MAX_CELLS = 192;
     /** A window TEXT node may reserve its bounds for the locally selected cell's caption. */
     public static final String SELECTION_CAPTION = "bridge.block-scene/caption";
+    /**
+     * Add the model's positive Y quarter turns (0..3) to this tooltip on a single non-article
+     * ORBIT scene. A click activates the existing button named "sceneKey.direction" in world
+     * axes. Its first tooltip line supplies SELECTION_CAPTION. An optional "buttonKey.color"
+     * canvas supplies the highlight from its first mark. No new server action or schema.
+     */
+    public static final String FACE_BUTTONS = "bridge.block-scene/faces/1:";
     public static final String RECIPE_BUTTON = "bridge.block-scene/recipe/";
     public static final String RECIPE_ACTION = "recipe:";
 

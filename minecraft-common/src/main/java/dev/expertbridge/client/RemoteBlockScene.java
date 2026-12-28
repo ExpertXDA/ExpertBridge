@@ -1,6 +1,8 @@
 package dev.expertbridge.client;
 
 import dev.expertbridge.api.UiBlockScene;
+import dev.expertbridge.api.UiCanvas;
+import dev.expertbridge.api.UiDocument;
 import dev.expertbridge.api.UiPresentation;
 import dev.expertbridge.mixin.GuiMeshAccess;
 import net.minecraft.client.Minecraft;
@@ -9,6 +11,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.resources.Identifier;
 import net.minecraft.network.chat.Component;
@@ -30,6 +33,14 @@ final class RemoteBlockScene {
     private static final float TOP = (float) (Math.PI / 2);
     private static final long DOUBLE_CLICK_MS = 420;
     private UiBlockScene scene;
+    private UiDocument.Node sceneNode;
+    private Map<String, UiDocument.Node> bindings;
+    private int turns;
+    private boolean faceMode;
+    private Direction hoveredFace, pressedFace;
+    private UiDocument.Node hoveredButton;
+    private int accent;
+    private record Hit(UiBlockScene.Cell cell, Direction normal) {}
     private Object modelGeneration;
     private final Map<String, Model> models = new HashMap<>();
     private List<BlockSceneRenderer.Part> parts = List.of();
@@ -44,6 +55,31 @@ final class RemoteBlockScene {
     private long lastClick;
     private int x, y, width, height;
 
+    static int faceTurns(UiBlockScene target, String hint) {
+        var prefix = UiBlockScene.FACE_BUTTONS;
+        if (target.view() != UiBlockScene.View.ORBIT || target.cells().size() != 1
+                || target.cells().getFirst().article() || hint.length() != prefix.length()+1
+                || !hint.startsWith(prefix)) return -1;
+        int rotation = hint.charAt(prefix.length()) - '0';
+        return rotation >= 0 && rotation < 4 ? rotation : -1;
+    }
+
+    static Direction worldSide(Direction normal, int turns) {
+        if (normal.getAxis().isVertical()) return normal;
+        for (int i = 0; i < turns; i++) normal = normal.getCounterClockWise();
+        return normal;
+    }
+
+    private UiDocument.Node button(Direction side) {
+        if (side == null) return null;
+        var node = bindings.get(sceneNode.key() + "." + side.getSerializedName());
+        return node != null && node.kind() == UiDocument.Kind.BUTTON && node.action() != null ? node : null;
+    }
+
+    boolean faceMode() { return faceMode; }
+
+    String hoveredKey() { return hoveredButton == null ? null : hoveredButton.key(); }
+
     private static final class Model extends ItemStackRenderState {
         final List<LayerRenderState> active = new ArrayList<>();
         @Override public LayerRenderState newLayer() {
@@ -53,7 +89,17 @@ final class RemoteBlockScene {
         }
     }
 
-    void update(UiBlockScene next) {
+    void update(UiBlockScene next, UiDocument.Node node, Map<String, UiDocument.Node> nodes) {
+        if (node == sceneNode && (!faceMode || nodes == bindings)) return;
+        int rotation = faceTurns(next, node.tooltip());
+        faceMode = rotation >= 0;
+        turns = Math.max(0,rotation);
+        sceneNode = node;
+        bindings = faceMode ? nodes : Map.of();
+        cancel();
+        hoveredFace = null;
+        hoveredButton = null;
+        if (faceMode) { selected = null; lastClick = 0; }
         if (next.equals(scene)) return;
         boolean changedStructure = scene == null || !scene.id().equals(next.id());
         if (changedStructure) {
@@ -113,7 +159,7 @@ final class RemoteBlockScene {
         fittedCamera = null;
     }
 
-    private Quaternionf camera() { return new Quaternionf().rotationX(pitch).rotateY(yaw); }
+    private Quaternionf camera() { return new Quaternionf().rotationX(pitch).rotateY(yaw + turns * TOP); }
 
     String recipeSelection(String tooltip) {
         if (scene == null || selected == null || !selected.article() || !tooltip.startsWith(UiBlockScene.RECIPE_BUTTON)) return null;
@@ -161,7 +207,7 @@ final class RemoteBlockScene {
     }
 
     void render(GuiGraphics g, Font font, UiPresentation.Theme theme, int x, int y, int width, int height,
-                ScreenRectangle clip) {
+                ScreenRectangle clip, int mx, int my) {
         this.x = x;
         this.y = y;
         this.width = width;
@@ -179,9 +225,23 @@ final class RemoteBlockScene {
         g.fill(x, y, x + width, y + 1, theme.border());
         g.fill(x, y + height - 1, x + width, y + height, theme.border());
         if (north) drawGrid(g, font, theme, scale);
+        Direction localSide = null;
+        if (faceMode) {
+            var hit = !dragged && contains(mx,my) && clip.containsPoint(mx,my) ? pick(mx,my) : null;
+            localSide = hit == null ? null : hit.normal();
+            hoveredFace = localSide == null ? null : worldSide(localSide, turns);
+            hoveredButton = button(hoveredFace);
+            accent = theme.interactive();
+            if (hoveredButton != null) {
+                var marker = bindings.get(hoveredButton.key() + ".color");
+                if (marker != null && marker.control() instanceof UiCanvas.Scene canvas && !canvas.marks().isEmpty())
+                    accent = canvas.marks().getFirst().color() | 0xff000000;
+            }
+        }
         ((GuiMeshAccess) g).bridge$renderState().submitPicturesInPictureState(
                 new BlockSceneRenderer.Frame(x, y, x + width, y + height, scale, pose, scissor, area,
-                        camera, center, parts, selected == null ? -1 : scene.cells().indexOf(selected)));
+                        camera, center, parts, selected == null ? -1 : scene.cells().indexOf(selected),
+                        hoveredButton == null ? null : localSide, accent));
     }
 
     private void drawGrid(GuiGraphics g, Font font, UiPresentation.Theme theme, float scale) {
@@ -203,6 +263,16 @@ final class RemoteBlockScene {
 
     void caption(GuiGraphics g, Font font, UiPresentation.Theme theme, String placeholder,
                  int left, int top, int width, int height) {
+        if (faceMode && hoveredButton != null) {
+            String text = hoveredButton.tooltip();
+            int lineEnd = text.indexOf('\n');
+            if (lineEnd >= 0) text = text.substring(0,lineEnd);
+            if (text.isBlank()) text = hoveredButton.text();
+            g.fill(left,top,left+width,top+height,theme.elevated());
+            g.fill(left,top,left+2,top+height,accent);
+            g.drawString(font,font.plainSubstrByWidth(text,width-10),left+6,top+3,accent,false);
+            return;
+        }
         var lines = font.split(Component.literal(selected == null ? placeholder : selected.label()), width - 10);
         if (selected != null) {
             g.fill(left,top,left+width,top+height,theme.elevated());
@@ -229,6 +299,8 @@ final class RemoteBlockScene {
         dragged = false;
         downX = mx;
         downY = my;
+        var hit = faceMode ? pick(mx,my) : null;
+        pressedFace = hit == null ? null : worldSide(hit.normal(), turns);
     }
 
     void drag(double mx, double my, double dx, double dy) {
@@ -245,20 +317,27 @@ final class RemoteBlockScene {
         lastClick = 0;
     }
 
-    void cancel() { pressed = dragged = false; }
+    void cancel() { pressed = dragged = false; pressedFace = null; }
 
     String release(double mx, double my, long now) {
         boolean click = pressed && !dragged && contains(mx, my) && Math.hypot(mx - downX, my - downY) < 3;
+        Direction started = pressedFace;
         cancel();
         if (!click) return null;
-        var hit = pick(mx, my);
+        var point = pick(mx, my);
+        if (faceMode) {
+            if (point == null || started != worldSide(point.normal(), turns)) return null;
+            var target = button(started);
+            return target == null ? null : target.key();
+        }
+        var hit = point == null ? null : point.cell();
         boolean twice = hit != null && hit.equals(selected) && now - lastClick <= DOUBLE_CLICK_MS;
         selected = hit;
         lastClick = now;
         return twice && hit.article() ? hit.key() : null;
     }
 
-    private UiBlockScene.Cell pick(double mx, double my) {
+    private Hit pick(double mx, double my) {
         float scale = scale();
         float sx = (float) (mx - x - width * .5) / scale;
         float sy = (float) (y + height * .5 - my) / scale;
@@ -269,6 +348,7 @@ final class RemoteBlockScene {
         var d = new Vector3f();
         float nearest = Float.NEGATIVE_INFINITY;
         UiBlockScene.Cell hit = null;
+        Direction normal = null;
         for (int i = 0; i < parts.size(); i++) {
             var part = parts.get(i);
             for (var quad : part.quads()) {
@@ -280,10 +360,11 @@ final class RemoteBlockScene {
                 if (depth > nearest) {
                     nearest = depth;
                     hit = scene.cells().get(i);
+                    normal = quad.direction();
                 }
             }
         }
-        return hit;
+        return hit == null ? null : new Hit(hit,normal);
     }
 
     private void project(BlockSceneRenderer.Part part, BakedQuad quad, int index, Quaternionf camera, Vector3f out) {

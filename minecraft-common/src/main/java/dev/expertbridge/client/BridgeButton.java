@@ -52,9 +52,10 @@ public class BridgeButton extends Button {
             var theme = presentation.theme();
             var font = appearanceFont == null ? net.minecraft.client.Minecraft.getInstance().font : appearanceFont;
             int x = getX(), y = getY();
-            if (isFocused()) g.fill(x + 4, y + height - 2, x + width - 4, y + height - 1, theme.interactive());
+            if (active && (isHoveredOrFocused() || selected || pending))
+                g.fill(x + 4, y + height - 2, x + width - 4, y + height - 1, theme.interactive());
             RemoteUiAppearance.centered(g, font, getMessage().getString(), x, y + (height - font.lineHeight) / 2,
-                    width, isHoveredOrFocused() ? theme.interactive() : theme.muted());
+                    width, !active ? theme.muted() : isHoveredOrFocused() || selected ? theme.interactive() : theme.text());
             return;
         }
         if (presentation.appearance() != null && appearanceFont != null) {

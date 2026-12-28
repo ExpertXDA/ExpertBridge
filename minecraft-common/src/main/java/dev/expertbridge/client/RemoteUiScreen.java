@@ -38,6 +38,9 @@ public final class RemoteUiScreen extends Screen {
     private void syncStyledWidgets(){if(styled==null)return;var next=styled.controls(width,height);if(next.equals(styledWidgets))return;var focused=getFocused();clearWidgets();styledWidgets=next;for(var widget:next)addWidget(widget);setFocused(UiWidgetFocus.retain(focused,next));}
     private FocusState reopenedFocus;
     private boolean animateLayout;
+    private boolean inkControls;
+    private long pageTurnAt;
+    private int pageDirection;
     private final long opened = localNow();
     private int surfaceX, surfaceY, surfaceWidth, surfaceHeight;
 
@@ -477,6 +480,12 @@ public final class RemoteUiScreen extends Screen {
     public void update(UiWire.Snapshot value) {
         if (!value.session().equals(session()) || value.revision() <= revision()) return;
         var nextNodes = value.document().index();
+        var oldPage = nodes.get("article.page");
+        var nextPage = nextNodes.get("article.page");
+        if (inkControls && oldPage != null && nextPage != null && !oldPage.text().equals(nextPage.text())) {
+            pageDirection = nextPage.text().compareTo(oldPage.text()) > 0 ? 1 : -1;
+            pageTurnAt = localNow();
+        }
         maps.entrySet().removeIf(entry -> {
             var node = nextNodes.get(entry.getKey());
             return node == null || !(node.control() instanceof UiMap.Scene)
@@ -1043,6 +1052,8 @@ public final class RemoteUiScreen extends Screen {
         });
         boolean topClose = flat || illustrated();
         boolean insetClose = flat && style.appearance() != null && nativeWindowSurface().isPresent();
+        // A translucent control palette lets the native paper surface show through the ink.
+        inkControls = insetClose && compact && (style.theme().panel() >>> 24) < 255;
         var close = new BridgeButton(topClose ? surfaceX + surfaceWidth - (insetClose ? 42 : 21) : width - 74,
                 topClose ? surfaceY + (insetClose ? 18 : 4) : height - 26, topClose ? 15 : 66, topClose ? 15 : 18,
                 topClose ? Component.literal("×") : Component.translatable("gui.done"), 0xff79dfff, b -> onClose());
@@ -1897,7 +1908,13 @@ public final class RemoteUiScreen extends Screen {
             if (minecraft.screen == this && minecraft.getOverlay() == null && ClientBridge.active()
                     && ClientBridge.uiEnabled() && overBlockScene(event.x(), event.y())) {
                 String value = blockScene.release(event.x(), event.y(), localNow());
-                if (value != null) action(blockScenePlace.node, value);
+                if (value != null && blockScene.faceMode()) {
+                    var node = nodes.get(value);
+                    var widget = controls.get(value);
+                    if (node != null && node.kind() == UiDocument.Kind.BUTTON && widget instanceof BridgeButton
+                            && widget.active && widget.visible && action(node, ""))
+                        widget.playDownSound(minecraft.getSoundManager());
+                } else if (value != null) action(blockScenePlace.node, value);
             } else blockScene.cancel();
             return true;
         }
@@ -2207,6 +2224,7 @@ public final class RemoteUiScreen extends Screen {
                     height - 20,
                     0xffff95c8);
         renderGraphs(g);
+        double turn = !style.reducedMotion() && inkControls ? Math.clamp((now - pageTurnAt) / 560.0, 0, 1) : 1;
         Placed blockCaption = null;
         for (var p : labels) {
             if (p.node.kind() == UiDocument.Kind.TEXT && p.node.tooltip().equals(UiBlockScene.SELECTION_CAPTION)) {
@@ -2219,6 +2237,12 @@ public final class RemoteUiScreen extends Screen {
             if (position != null && p.node.kind() != UiDocument.Kind.PREVIEW_EDITOR
                     && p.node.kind() != UiDocument.Kind.BLOCK_SCENE)
                 g.pose().translate((float) (position.x() - p.x), (float) (position.y() - p.y));
+            if (turn < 1 && (p.node.key().equals("article") || p.node.key().equals("practice"))) {
+                float spine = surfaceX + surfaceWidth / 2f;
+                float progress = (float) (1 - Math.pow(1 - turn, 3));
+                float offset = pageDirection * 7 * (1 - progress);
+                g.pose().translate(spine + offset, 0).scale(.82f + .18f * progress, 1).translate(-spine, 0);
+            }
             if (p.node.kind() == UiDocument.Kind.PREVIEW_EDITOR) {
                 var editor = previewEditors.computeIfAbsent(p.node.key(), key ->
                         new RemotePreviewEditor(session(), key, (UiPreviewEditor) p.node.control()));
@@ -2232,11 +2256,11 @@ public final class RemoteUiScreen extends Screen {
                     || p.node.kind() == UiDocument.Kind.ACTOR_SCENE) {
                 renderEntityScene(g, p, mx, my, now, style);
             } else if (p.node.control() instanceof UiBlockScene scene) {
-                blockScene.update(scene);
+                blockScene.update(scene, p.node, nodes);
                 blockScenePlace = p;
                 blockScene.render(g, uiFont(), theme, p.x, p.y, p.width, p.height,
                         new net.minecraft.client.gui.navigation.ScreenRectangle(p.clip.x, p.clip.y,
-                                p.clip.right - p.clip.x, p.clip.bottom - p.clip.y));
+                                p.clip.right - p.clip.x, p.clip.bottom - p.clip.y), mx, my);
             } else if (p.node.kind() == UiDocument.Kind.MESH) {
                 RemoteMesh.render(
                         g,
@@ -2382,6 +2406,7 @@ public final class RemoteUiScreen extends Screen {
             }
             if (widget instanceof BridgeButton button) {
                 button.flat(flatWindow());
+                if (node != null) button.inkOnly(inkControls);
                 button.typography(appearance.control, appearance.strong);
                 button.icon(node == null ? null : ComposerIcon.from(node.tooltip()));
                 if (node != null && node.tooltip().startsWith(UiBlockScene.RECIPE_BUTTON)) {
@@ -2390,8 +2415,8 @@ public final class RemoteUiScreen extends Screen {
                 }
                 button.presentation(
                         style,
-                        node != null
-                                && (node.control() instanceof UiDocument.ButtonState state
+                        blockScenePlace != null && entry.getKey().equals(blockScene.hoveredKey())
+                                || node != null && (node.control() instanceof UiDocument.ButtonState state
                                                 && state.selected()
                                         || node.control() instanceof UiEffects.Button visual
                                                 && visual.selected()

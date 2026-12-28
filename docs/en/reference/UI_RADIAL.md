@@ -73,3 +73,9 @@ require the separate resource bundle. Relationship and sleep auxiliary hotspots,
 target-specific validity rules, actual action/menu handlers, localization and other
 screens must be supplied/integrated separately. Do not claim full
 visual parity or consumer mechanics from this primitive alone.
+
+## Sector icons
+
+From 5.0.5, set the sector button's tooltip to `bridge.radial.icon/1|example:textures/gui/spear.png|Silk spear`. Install the PNG in the server's resource bundle and wait for it to be ready before opening the wheel. Use a square transparent image. Keep the button text as a fallback for older clients and unavailable images.
+
+The client highlights the hovered icon locally and displays the caption below the wheel. For a selected marker and a countdown badge, append both fields, for example `|1|12`. The marker is 0 or 1. The badge is a nonnegative integer of up to nine digits. Zero hides it. Update the document to change the number. The client does not count down automatically. To show the time only on hover, include it in the caption and set the badge to zero.

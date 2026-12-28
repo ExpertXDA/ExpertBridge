@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.FontDescription;
@@ -25,11 +26,37 @@ final class RemoteRadialScreen extends Screen {
     private Wire.UiAction pending;
     private long submitted, lastSent;
     private int retries;
+    private Icon[] icons;
+    private final float[] hover;
+    private long lastFrame = opened;
+
+    // Optional tooltip: bridge.radial.icon/1|namespace:textures/...png|localized caption[|selected|seconds]
+    private record Icon(Identifier texture, String caption, boolean selected, int seconds) {
+        static Icon parse(UiDocument.Node node) {
+            String value = node.tooltip();
+            if (!value.startsWith("bridge.radial.icon/1|")) return null;
+            String[] fields = value.split("\\|", -1);
+            if (fields.length != 3 && fields.length != 5 || fields[2].isBlank()) return null;
+            String id = fields[1];
+            if (id.length() > 192 || id.contains("..") || id.contains("//") || id.contains("/./")
+                    || !id.matches("[a-z0-9_.-]+:textures/[a-z0-9_./-]+\\.png")) return null;
+            boolean state = fields.length == 5;
+            if (state && (!fields[3].matches("[01]") || !fields[4].matches("[0-9]{1,9}"))) return null;
+            return new Icon(Identifier.parse(id), fields[2].strip(), state && fields[3].equals("1"),
+                    state ? Integer.parseInt(fields[4]) : 0);
+        }
+
+        boolean ready() {
+            return ClientResourcePacks.ready(texture.getNamespace()) && ClientResourcePacks.contains(texture);
+        }
+    }
 
     RemoteRadialScreen(UiWire.Snapshot snapshot) {
         super(Component.literal(snapshot.document().root().text()));
         this.snapshot = snapshot;
         spec = (UiRadial) snapshot.document().root().control();
+        icons = sectors().stream().map(Icon::parse).toArray(Icon[]::new);
+        hover = new float[icons.length];
         var action = ClientBridge.actions.get(spec.activation());
         keys = action == null || ClientBridge.hidden(action) ? List.of()
                 : List.copyOf(ClientBridge.binding(action));
@@ -88,6 +115,7 @@ final class RemoteRadialScreen extends Screen {
                     || !Objects.equals(sectors().get(i).action(), root.children().get(i).action()))
                 return false;
         snapshot = next;
+        icons = sectors().stream().map(Icon::parse).toArray(Icon[]::new);
         if (!root.enabled()) onClose();
         return true;
     }
@@ -147,6 +175,50 @@ final class RemoteRadialScreen extends Screen {
         hold.cancel(); ClientBridge.resetInput();
         if (!detached) { detached = true; ClientBridge.uiClose(session()); }
     }
+    private void drawIcon(GuiGraphics g, Icon icon, int i, int d, boolean enabled) {
+        double angle = i * 2 * Math.PI / icons.length;
+        double radius = (spec.innerRadius() + spec.outerRadius()) * .5 * d;
+        int x = width / 2 + (int)Math.round(Math.sin(angle) * radius);
+        int y = height / 2 - (int)Math.round(Math.cos(angle) * radius);
+        // Keep icons distinct on denser wheels. Scale along with the panel as it opens.
+        double fit = Math.min(d * .158, 1.44 * radius * Math.sin(Math.PI / icons.length));
+        float glow = enabled ? hover[i] : 0;
+        int size = Math.max(1, (int)Math.round(fit * (1 + .125 * glow)));
+        int left = x - size / 2, top = y - size / 2;
+        if (glow > .02f) {
+            int margin = Math.max(1, size / 16);
+            g.blit(RenderPipelines.GUI_TEXTURED, icon.texture(), left - margin, top - margin, 0, 0,
+                    size + 2 * margin, size + 2 * margin, 1, 1, 1, 1, ((int)(92 * glow) << 24) | 0xbceaff);
+        }
+        int light = !enabled ? 110 : icon.selected() ? 255 : 220 + Math.round(35 * glow);
+        g.blit(RenderPipelines.GUI_TEXTURED, icon.texture(), left, top, 0, 0,
+                size, size, 1, 1, 1, 1, 0xff000000 | light * 0x010101);
+        if (icon.selected()) {
+            int mark = top + size + 2;
+            g.fill(x - 3, mark, x + 4, mark + 1, 0xffffdc8d);
+            g.fill(x - 1, mark - 1, x + 2, mark + 2, 0xfffff3c5);
+        }
+        if (icon.seconds() > 0) {
+            String digits = Integer.toString(icon.seconds());
+            g.drawString(font, digits, left + size - font.width(digits), top + size - font.lineHeight, 0xffffe2a8);
+        }
+    }
+
+    private void caption(GuiGraphics g, Icon icon, int d) {
+        Component text = label(icon.caption());
+        int bottom = height / 2 + d / 2;
+        int y = bottom + 10;
+        if (spec.chrome() != null && !spec.chrome().hint().isBlank()) {
+            y = bottom + 24 + font.lineHeight <= height ? bottom + 23 : bottom;
+        }
+        float scale = Math.min(1f, (float)Math.max(1, width - 18) / Math.max(1, font.width(text)));
+        g.pose().pushMatrix();
+        g.pose().translate(width / 2, Math.min(height - font.lineHeight - 1, y));
+        g.pose().scale(scale, scale);
+        g.drawCenteredString(font, text, 0, 0, 0xfffff4d8);
+        g.pose().popMatrix();
+    }
+
     @Override public void render(GuiGraphics g, int mx, int my, float delta) {
         int d = diameter(), cx = width / 2, cy = height / 2;
         int hovered = pending == null ? sector(mx, my) : -1;
@@ -174,8 +246,18 @@ final class RemoteRadialScreen extends Screen {
             }
         }
         }
+        long frame = now();
+        float blend = (float)(1 - Math.exp(-(frame - lastFrame) / 55.0));
+        lastFrame = frame;
         for (int i = 0; i < sectors().size(); i++) {
             var node = sectors().get(i);
+            hover[i] += ((i == hovered ? 1f : 0f) - hover[i]) * blend;
+            Icon icon = icons[i];
+            if (icon != null && icon.ready()) {
+                drawIcon(g, icon, i, spec.art().texture().isEmpty() ? d : drawn, snapshot.document().enabled(node.key()));
+                if (i == hovered) caption(g, icon, d);
+                continue;
+            }
             var layout = UiRadialLabels.layout(node.text(), d, i, sectors().size(),
                     spec.innerRadius(), spec.outerRadius(), text -> font.width(label(text)));
             if (layout.lines().isEmpty()) continue;

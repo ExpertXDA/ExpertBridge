@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.0.5
+
+- Radial menus can display a different PNG for each sector. Hover to enlarge and highlight the icon and read its caption below the wheel. Release the binding to select. Missing textures fall back to the sector label.
+- Single-block previews support face highlighting, mode captions and actions on click. Drag to rotate and scroll to zoom. This includes the previously unpublished 5.0.4 changes.
+- Compact translucent windows can use ink-style controls and animate article page changes. Reduced motion skips the page transition.
+- These client features use existing UI messages. Servers can keep Paper 5.0.1 and send text labels to older clients.
+
 ## 5.0.3
 
 - Fixed a small Fabric bug that hid your own accessories and familiars when a proxy and the game server used different player UUIDs.
