@@ -38,6 +38,8 @@ public final class FabricClient implements ClientModInitializer {
     }
 
     public void onInitializeClient() {
+        NativeCatalog.registerModelResolvers();
+        FabricLookNames.initialize();
         FabricCreativeCatalog.initialize();
         FabricWorkbenchButton.initialize();
         FabricLoader loader = FabricLoader.getInstance();

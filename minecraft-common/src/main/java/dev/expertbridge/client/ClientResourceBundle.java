@@ -236,7 +236,18 @@ final class ClientResourceBundle {
     }
     private static void unpack(String namespace, String hash, MeshCacheClient.BytesHandle archive,
                                long epoch, Attempt attempt, String scope) {
+        var cached = MeshCacheClient.catalog(scope, namespace, archive);
+        if (cached != null) {
+            installPrepared(namespace, hash, epoch, attempt, cached.meshes(), cached.definitions(),
+                    Map.of(), Map.of(), null);
+            return;
+        }
         var meshes = new LinkedHashMap<String, VisualMesh.Asset>();
+        // The proxy can request standalone mesh references by their rewritten ID.
+        // On a direct connection a catalog is installed by its archive digest.
+        boolean proxy = !scope.endsWith("\0standalone");
+        var encodedMeshes = proxy ? new HashMap<String, byte[]>() : null;
+        long[] encodedWeight = {0};
         var archiveMeshHashes = new HashMap<String, String>();
         var definitions = new LinkedHashMap<String, byte[]>();
         byte[][] manifest = {null};
@@ -254,6 +265,8 @@ final class ClientResourceBundle {
                 if (encoded.length > VisualMesh.MAX_ENCODED_BYTES)
                     throw new IllegalArgumentException("Resource archive mesh budget");
                 meshes.put(path, VisualMeshCodec.decode(encoded));
+                if (proxy) encodedMeshes.put(path, encoded);
+                encodedWeight[0] += encoded.length;
                 archiveMeshHashes.put(path, VisualMeshAssembly.sha256(encoded));
             })) return;
         } catch (IOException | IllegalArgumentException bad) { failed(attempt); return; }
@@ -276,12 +289,36 @@ final class ClientResourceBundle {
         if (hasAudio && audioPrepared == null) { failed(attempt); return; }
         if (inactive(attempt::active)) return;
         MeshCacheClient.putArchive(scope, archive);
-        for (var mesh : preparedMeshes) {
+        long weight = 256L + 2L * encodedWeight[0] + (manifest[0] == null ? 0 : manifest[0].length);
+        for (var definition : definitions.values()) weight += 4L * definition.length + 256;
+        for (var entry : meshes.entrySet()) {
             if (inactive(attempt::active)) return;
-            MeshCacheClient.put(scope, mesh);
-            var scoped = new dev.expertbridge.api.VisualMesh.Asset(VisualMeshAssembly.scopedMesh(mesh), mesh.parts(), mesh.texture());
-            MeshCacheClient.put(scope, scoped);
+            var mesh = entry.getValue();
+            if (proxy) {
+                byte[] encoded = encodedMeshes.get(entry.getKey());
+                String digest = archiveMeshHashes.get(entry.getKey());
+                MeshCacheClient.rememberDerived(scope, digest, encoded, mesh);
+                var scoped = new VisualMesh.Asset(VisualMeshAssembly.scopedMesh(mesh, digest), mesh.parts(), mesh.texture());
+                byte[] scopedBytes = VisualMeshCodec.encode(scoped);
+                MeshCacheClient.rememberDerived(scope, VisualMeshAssembly.sha256(scopedBytes), scopedBytes, scoped);
+            }
+            weight += 512L;
+            for (var part : mesh.parts())
+                weight += 128L + 48L * part.vertices().size() + 40L * part.triangles().size();
         }
+        var catalog = new MeshCacheClient.Catalog(preparedMeshes, Map.copyOf(preparedDefinitions));
+        if (!preparedMeshes.isEmpty() && audioEntries.isEmpty() && guiEntries.isEmpty() && mediaEntries.isEmpty()
+                && weight <= Integer.MAX_VALUE && attempt.active())
+            MeshCacheClient.rememberCatalog(scope, namespace, archive, catalog, (int) weight);
+        installPrepared(namespace, hash, epoch, attempt, preparedMeshes, catalog.definitions(),
+                guiPrepared, mediaPrepared, audioPrepared);
+    }
+
+    private static void installPrepared(String namespace, String hash, long epoch, Attempt attempt,
+                                        List<VisualMesh.Asset> preparedMeshes,
+                                        Map<ActionId, Visuals.PreparedMeshAsset> preparedDefinitions,
+                                        Map<net.minecraft.resources.Identifier, byte[]> guiPrepared,
+                                        Map<String, PcmAudio> mediaPrepared, ClientAudioBank.Prepared audioPrepared) {
         net.minecraft.client.Minecraft.getInstance().execute(() -> {
             if (!attempt.active()) return;
             try { ClientPcmBank.install(namespace, hash, mediaPrepared); }
@@ -294,7 +331,7 @@ final class ClientResourceBundle {
                 if (!attempt.active()) return;
                 ClientBridge.resourceReady(namespace, hash, failure == null);
                 if (failure == null) {
-                    ClientBridge.refreshResourceInventory();
+                    ClientBridge.queueResourceInventoryRefresh();
                     residentDefinitions.remove(namespace);
                     attempt.ownsCatalog = true;
                     NativeVisualMesh.warmCatalog(namespace, preparedMeshes,
@@ -302,7 +339,7 @@ final class ClientResourceBundle {
                             .whenComplete((ignored, warmupFailure) -> {
                         if (!attempt.active()) return;
                         if (warmupFailure == null && !preparedDefinitions.isEmpty())
-                            residentDefinitions.put(namespace, Map.copyOf(preparedDefinitions));
+                            residentDefinitions.put(namespace, preparedDefinitions);
                         if (warmupFailure == null) {
                             installed.putLast(namespace, new Installed(hash, preparedDefinitions.size(), audio));
                             if (installed.size() > 64) installed.pollFirstEntry();

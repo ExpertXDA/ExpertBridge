@@ -118,6 +118,10 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
         return owners.computeIfAbsent(key, Owned::new);
     }
 
+    @Override public boolean hasStoredCarrier(Position position) {
+        return loadedPositions.hasStoredCarrier(position);
+    }
+
     @Override public Optional<Instance> block(Position position) {
         checkThread();
         var physical = loadedBlock(position);
@@ -132,6 +136,14 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
         }
         var type = activeType(saved);
         return type == null ? Optional.empty() : Optional.of(instance(position, saved, type));
+    }
+
+    private boolean catalogDirty;
+
+    boolean catalogChanged() {
+        boolean changed = catalogDirty;
+        catalogDirty = false;
+        return changed;
     }
 
     @Override public Collection<Definition> definitions() {
@@ -175,8 +187,10 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
         var affected = pendingDefinitions;
         pendingDefinitions = new HashSet<>();
         if (!seededLoadedBlocks) {
-            for (var world : Bukkit.getWorlds()) for (var chunk : world.getLoadedChunks())
+            for (var world : Bukkit.getWorlds()) for (var chunk : world.getLoadedChunks()) {
                 forEachSaved(chunk, (block, saved) -> loadedPositions.add(saved.type(), position(block)));
+                loadedPositions.indexed(world.getUID(), chunk.getX(), chunk.getZ());
+            }
             seededLoadedBlocks = true;
         }
         for (var entry : loadedPositions.positions(affected)) {
@@ -242,6 +256,7 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
             var entry = registry.register(definition.id(), key, ContentRegistry.Kind.BLOCK, definition.revision());
             var replacement = new Type(this, definition, Map.copyOf(carriers), policy, selector, lifecycle, entry, nativeGroups);
             types.put(definition.id(), replacement);
+            catalogDirty = true;
             if (old != null) old.definition().placementItem().ifPresent(item -> byPlacementItem.remove(item, old));
             definition.placementItem().ifPresent(item -> byPlacementItem.put(item, replacement));
             if (old != null && old.lifecycle() != NO_LIFECYCLE) lifecycleTypes--;
@@ -365,6 +380,7 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
                 if (type.owner() != this) return false;
                 registry.remove(type.entry());
                 type.definition().placementItem().ifPresent(item -> byPlacementItem.remove(item, type));
+                catalogDirty = true;
                 if (type.lifecycle() != NO_LIFECYCLE) lifecycleTypes--;
                 if (useSound(type)) useSoundTypes--;
                 pendingDefinitions.add(type.definition().id());
@@ -416,6 +432,7 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void placeFromItem(BlockPlaceEvent event) {
         if (Thread.currentThread() != thread || byPlacementItem.isEmpty() || !event.canBuild()) return;
+        if (!items.marked(event.getItemInHand())) return;
         var item = items.registeredType(event.getItemInHand()).orElse(null);
         var type = byPlacementItem.get(item);
         if (type == null || registry.find(item).filter(entry -> entry.owner().equals(type.owner().key)).isEmpty()) return;
@@ -1085,6 +1102,7 @@ final class PaperCustomBlocks implements CustomBlocks, Listener, AutoCloseable {
             loadedPositions.add(saved.type(), position(block));
             restorePresentation(block, saved, true);
         });
+        loadedPositions.indexed(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ());
     }
 
     private void restorePresentation(Block block, Saved saved, boolean notify) {

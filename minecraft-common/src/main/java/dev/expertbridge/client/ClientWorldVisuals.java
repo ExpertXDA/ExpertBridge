@@ -39,7 +39,10 @@ public final class ClientWorldVisuals {
     }
     private static final WorldAssembly assembly=new WorldAssembly();
     // Encoded programs only. Render objects and the world's registry never survive a session.
-    private static final AvatarAssetCache<byte[]> programCache = new AvatarAssetCache<>(256, 4 * 1024 * 1024);
+    // Keep only the immutable, verified description across joins. The native
+    // palette still needs the target world's registry and is rebuilt on install.
+    private record CachedProgram(Program program, int wireSize) {}
+    private static final AvatarAssetCache<CachedProgram> programCache = new AvatarAssetCache<>(256, 8 * 1024 * 1024);
     private static final Map<ActionId,Definition> programs=new LinkedHashMap<>();
     private static final Map<UUID,Scope> scopes=new LinkedHashMap<>();
     private static final Map<UUID,Long> generations=new LinkedHashMap<>();
@@ -51,6 +54,7 @@ public final class ClientWorldVisuals {
     private static boolean announced;
     private static Boolean reportedFirstPerson;
     private static String programCacheScope = "";
+    private static long cacheUntil;
     private static boolean inventorySent;
     private static CachePlan cachePlan;
     private ClientWorldVisuals() {}
@@ -72,6 +76,7 @@ public final class ClientWorldVisuals {
             } else remove(scope.id, "epoch");
         }
         if (!keepBlocks) {
+            if (level != null) cacheUntil = now() + 120_000L;
             ClientBlockModels.reset(level);
             sourceClock.reset();
             level = null;
@@ -83,6 +88,15 @@ public final class ClientWorldVisuals {
         inventorySent = false;
         acceptedFrames=acceptedStates=particleEvents=requestedParticles=rejectedTransfers=runtimeFaults=0;
     }
+    static void expireStandby() {
+        if (cacheUntil != 0 && now() >= cacheUntil) {
+            programCache.clear();
+            programCacheScope = "";
+            cacheUntil = 0;
+            ClientBlockModels.expireTemplates();
+        }
+    }
+
     public static void tick() {
         var mc=Minecraft.getInstance();
         if(level!=null&&level!=mc.level) {
@@ -114,10 +128,11 @@ public final class ClientWorldVisuals {
                 ClientBridge.send(new Wire.WorldFeatures(epoch,WorldVisuals.VERSION,WorldWire.BLOCK_FRAME_PALETTE));
                 announced=true;
                 String scope = ClientBridge.network.equals("standalone") ? ClientBridge.cacheScope() : "";
-                if (!scope.equals(programCacheScope)) {
+                if (!scope.equals(programCacheScope) || cacheUntil != 0 && now >= cacheUntil) {
                     programCache.clear();
                     programCacheScope = scope;
                 }
+                cacheUntil = 0;
                 if (!scope.isEmpty() && programCache.size() != 0) {
                     var hashes = List.copyOf(programCache.keys());
                     ClientBridge.send(new Wire.WorldFeatures(epoch, WorldVisuals.VERSION, WorldWire.PROGRAM_CACHE));
@@ -158,7 +173,8 @@ public final class ClientWorldVisuals {
                         id = program.id();
                         define(program, complete.hash(), fragment.totalBytes(), false);
                         if (!programCacheScope.isEmpty() && !programCache.containsKey(complete.hash()))
-                            programCache.put(complete.hash(), complete.programBytes(), fragment.totalBytes(),
+                            programCache.put(complete.hash(), new CachedProgram(program, fragment.totalBytes()),
+                                    256 + 2 * fragment.totalBytes(),
                                     ignored -> false, ignored -> {});
                     }
                     case FRAME -> frame((Frame)complete.value());
@@ -199,11 +215,10 @@ public final class ClientWorldVisuals {
         for (int i = 0; i < 8 && !plan.pending().isEmpty(); i++) {
             if (i > 0 && System.nanoTime() - start >= 2_000_000L) break;
             String hash = plan.pending().removeFirst();
-            byte[] bytes = programCache.get(hash);
-            if (bytes == null) continue;
+            var cached = programCache.get(hash);
+            if (cached == null) continue;
             try {
-                if (!(WorldCodec.decode(bytes) instanceof Program program)) continue;
-                define(program, hash, bytes.length, true);
+                define(cached.program(), hash, cached.wireSize(), true);
                 plan.installed().add(hash);
             } catch (RuntimeException | LinkageError unavailable) {
                 // Missing or incompatible entries can be prepared again from the server.

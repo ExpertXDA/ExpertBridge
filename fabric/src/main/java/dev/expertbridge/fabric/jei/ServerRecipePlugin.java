@@ -55,6 +55,7 @@ public final class ServerRecipePlugin implements IModPlugin {
     private static Map<Identifier, Recipe> visible = Map.of();
     private static Map<Identifier, CatalogIngredient> ingredients = Map.of();
     private static Map<Item, List<CatalogIngredient>> variants = Map.of();
+    private static Map<String, CatalogIngredient> byIdentity = Map.of();
     private static Map<IRecipeType<Recipe>, List<Recipe>> rows = Map.of();
     private static IJeiRuntime runtime;
     private static Set<String> removedVanilla = Set.of();
@@ -91,10 +92,9 @@ public final class ServerRecipePlugin implements IModPlugin {
                     if (x < left - 1 || x >= left + 17 || y < top - 1 || y >= top + 17
                             || !slot.isActive() || !slot.hasItem()) continue;
                     var stack = slot.getItem();
-                    for (var entry : variants.getOrDefault(stack.getItem(), List.of())) {
-                        if (entry.matches(stack)) return factory.createBuilder(CatalogIngredient.TYPE, entry)
-                                .buildWithArea(left, top, 16, 16);
-                    }
+                    var entry = variant(stack);
+                    if (entry != null) return factory.createBuilder(CatalogIngredient.TYPE, entry)
+                            .buildWithArea(left, top, 16, 16);
                     break;
                 }
                 return Optional.empty();
@@ -123,7 +123,7 @@ public final class ServerRecipePlugin implements IModPlugin {
                 if (typed.isPresent()) {
                     var key = typed.get().key();
                     return candidates.stream().filter(recipe -> (output ? recipe.outputs() : recipe.inputs()).stream()
-                            .anyMatch(part -> part.variant() != null && part.key().equals(key))).toList();
+                            .anyMatch(part -> part.custom() && part.key().equals(key))).toList();
                 }
                 if (stack.isEmpty()) return List.of();
                 boolean custom = isVariant(stack);
@@ -133,19 +133,64 @@ public final class ServerRecipePlugin implements IModPlugin {
                 var uid = custom ? null : helper.getUid(stack, UidContext.Recipe);
                 return candidates.stream().filter(recipe -> (shortcut && item.equals(recipe.card().shortcut()))
                         || (output ? recipe.outputs() : recipe.inputs()).stream().anyMatch(part -> custom
-                                ? part.matches(stack) : part.variant() == null && part.stack().is(stack.getItem())
+                                ? part.matches(stack) : !part.custom() && part.stack().is(stack.getItem())
                                 && helper.getUid(part.stack(), UidContext.Recipe).equals(uid))).toList();
             }
         });
     }
 
+    static boolean focusSlot(AbstractContainerScreen<?> screen, double x, double y,
+                             com.mojang.blaze3d.platform.InputConstants.Key key) {
+        if (runtime == null || variants.isEmpty()) return false;
+        var keys = runtime.getKeyMappings();
+        var role = keys.getShowRecipe().isActiveAndMatches(key) ? RecipeIngredientRole.OUTPUT
+                : keys.getShowUses().isActiveAndMatches(key) ? RecipeIngredientRole.INPUT : null;
+        if (role == null) return false;
+        var bounds = runtime.getScreenHelper().getGuiProperties(screen).orElse(null);
+        if (bounds == null) return false;
+        for (var slot : screen.getMenu().slots) {
+            int left = bounds.guiLeft() + slot.x;
+            int top = bounds.guiTop() + slot.y;
+            if (x < left - 1 || x >= left + 17 || y < top - 1 || y >= top + 17
+                    || !slot.isActive() || !slot.hasItem()) continue;
+            var stack = slot.getItem();
+            var item = variant(stack);
+            if (item != null) {
+                runtime.getRecipesGui().show(runtime.getJeiHelpers().getFocusFactory()
+                        .createFocus(role, CatalogIngredient.TYPE, item));
+                return true;
+            }
+            break;
+        }
+        return false;
+    }
+
     private static boolean isVariant(ItemStack stack) {
-        return variants.getOrDefault(stack.getItem(), List.of()).stream().anyMatch(entry -> entry.matches(stack));
+        return variant(stack) != null;
+    }
+
+    private static CatalogIngredient variant(ItemStack stack) {
+        var options = variants.get(stack.getItem());
+        if (options == null && !dev.expertbridge.fabric.NativeCatalog.registered(stack.getItem())) return null;
+        String id = dev.expertbridge.fabric.NativeCatalog.identityOf(stack);
+        if (id != null) {
+            var entry = byIdentity.get(id);
+            if (entry != null && (entry.stack().is(stack.getItem()) || entry.display().is(stack.getItem()))) return entry;
+        }
+        if (options != null) for (var entry : options)
+            if (entry.identity() == null && entry.matches(stack)) return entry;
+        return null;
     }
 
     @Override public void onRuntimeAvailable(IJeiRuntime available) {
         if (!ServerRecipes.available()) return;
         runtime = available;
+        // Local registry entries are presentation aliases. Only the server's
+        // knowledge-filtered catalog should populate the JEI sidebar.
+        var nativeItems = runtime.getIngredientManager().getAllIngredients(VanillaTypes.ITEM_STACK).stream()
+                .filter(stack -> dev.expertbridge.fabric.NativeCatalog.registered(stack.getItem())).toList();
+        if (!nativeItems.isEmpty()) runtime.getJeiHelpers().getIngredientVisibility()
+                .hideIngredients(VanillaTypes.ITEM_STACK, nativeItems, List.of(UidContext.Ingredient));
         ServerRecipes.sync();
     }
 
@@ -154,6 +199,7 @@ public final class ServerRecipePlugin implements IModPlugin {
         visible = Map.of();
         rows = Map.of();
         variants = Map.of();
+        byIdentity = Map.of();
         categories = List.of();
         ingredients = Map.of();
         removedVanilla = Set.of();
@@ -232,7 +278,7 @@ public final class ServerRecipePlugin implements IModPlugin {
         for (var recipe : recipes) {
             requested.put(recipe.id(), recipe);
             Stream.concat(recipe.inputs().stream(), recipe.outputs().stream())
-                    .filter(item -> item.variant() != null).forEach(item -> nextItems.putIfAbsent(item.key(), item.count(1)));
+                    .filter(item -> item.custom()).forEach(item -> nextItems.putIfAbsent(item.key(), item.count(1)));
         }
         var itemManager = runtime.getIngredientManager();
         var obsolete = ingredients.entrySet().stream().filter(entry -> !nextItems.containsKey(entry.getKey()))
@@ -244,6 +290,8 @@ public final class ServerRecipePlugin implements IModPlugin {
         ingredients = Map.copyOf(nextItems);
         categories = List.copyOf(sections);
         visible = requested;
+        byIdentity = new java.util.HashMap<>();
+        for (var entry : ingredients.values()) if (entry.identity() != null) byIdentity.put(entry.identity(), entry);
         variants = ingredients.values().stream().collect(java.util.stream.Collectors.groupingBy(item -> item.stack().getItem()));
         // Use the plugin for every query. A second index via addRecipes would also match
         // ordinary ingredients by carrier, merging unrelated model variants in inventory R/U.

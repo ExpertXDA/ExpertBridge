@@ -48,6 +48,8 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
     private final MultimediaRouter router;
     private final String bind;
     private final int port;
+    private final String publicHost;
+    private final int publicPort;
     private final long idleNanos;
     private final UUID serverId;
     private final SecureRandom random = new SecureRandom();
@@ -65,6 +67,8 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         this.router = router;
         this.bind = bind;
         this.port = port;
+        publicHost = plugin.getConfig().getString("multimedia.native.plasmo-public-host", "").strip();
+        publicPort = Math.clamp(plugin.getConfig().getInt("multimedia.native.plasmo-public-port"), 0, 65535);
         this.idleNanos = idleNanos;
         var identity = plugin.getServer().getWorldContainer().getAbsolutePath() + "/" + plugin.getServer().getPort();
         serverId = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
@@ -140,8 +144,13 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                     if (link != null && in.available() == 16) {
                         UUID stream = MultimediaData.readId(in);
                         var delivery = link.announced.get(stream);
-                        if (delivery != null && router.canDeliver(id, link, delivery))
-                            payloads.send(player, PlasmoWire.CHANNEL, PlasmoWire.source(stream));
+                        if (delivery == null || !router.canDeliver(id, link, delivery)) return;
+                        if (delivery.playerSpeech()) {
+                            var speaker = Bukkit.getPlayer(delivery.publication().player());
+                            if (speaker == null || !player.canSee(speaker)) return;
+                            payloads.send(player, PlasmoWire.CHANNEL,
+                                    PlasmoWire.source(stream, speaker.getUniqueId(), speaker.getName()));
+                        } else payloads.send(player, PlasmoWire.CHANNEL, PlasmoWire.source(stream));
                     }
                 }
                 default -> { }
@@ -179,7 +188,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
             links.put(id, link);
             tokens.put(link.token, link);
             try {
-                payloads.send(player, PlasmoWire.CHANNEL, PlasmoWire.connect(link.token, relay.getLocalPort()));
+                payloads.send(player, PlasmoWire.CHANNEL, PlasmoWire.connect(link.token, publicHost, publicPort == 0 ? relay.getLocalPort() : publicPort));
             } catch (RuntimeException | IOException failure) {
                 link.close();
                 throw failure;
@@ -224,6 +233,14 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         if (now - maintenanceAt < 1_000_000_000L) return;
         maintenanceAt = now;
         var ping = new ArrayList<NativeLink>();
+        var speakers = new ArrayList<PlasmoWire.PlayerInfo>();
+        for (var player : Bukkit.getOnlinePlayers()) {
+            UUID id = player.getUniqueId();
+            if (!router.hasVoiceEndpoint(id)) continue;
+            var state = available.get(id);
+            speakers.add(new PlasmoWire.PlayerInfo(id, player.getName(),
+                    state != null && state.deafened(), state != null && state.muted()));
+        }
         for (var link : new ArrayList<>(links.values())) {
             var player = Bukkit.getPlayer(link.id);
             if (player == null) {
@@ -235,6 +252,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                 playerGone(link.id);
                 requestEnrollment(player);
             } else if (link.address != null) {
+                if (link.ready()) link.publishRoster(player, speakers);
                 ping.add(link);
             }
         }
@@ -276,6 +294,23 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
         long packetWindow;
         int packetCount;
         private OpusDecoder decoder;
+        private java.util.List<PlasmoWire.PlayerInfo> roster = java.util.List.of();
+
+        private void publishRoster(Player viewer, java.util.List<PlasmoWire.PlayerInfo> speakers) {
+            var visible = new ArrayList<PlasmoWire.PlayerInfo>();
+            for (var speaker : speakers) {
+                var player = Bukkit.getPlayer(speaker.id());
+                if (player != null && viewer.canSee(player) && router.voiceAudienceAllows(speaker.id(), id))
+                    visible.add(speaker);
+            }
+            if (roster.equals(visible)) return;
+            try {
+                payloads.send(viewer, PlasmoWire.CHANNEL, PlasmoWire.players(visible));
+                roster = visible;
+            } catch (IOException ignored) {
+                // Retry a failed roster update on the next maintenance pass.
+            }
+        }
 
         NativeLink(UUID id, DatagramSocket relay, InetAddress gameAddress, RSAPublicKey publicKey)
                 throws GeneralSecurityException, IOException {
@@ -354,6 +389,10 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
             return decoder.decode(opus, 0, opus.length, samples, 0, samples.length, false) == 960 ? samples : null;
         }
 
+        @Override float playbackGain(MultimediaRouter.Delivery delivery) {
+            return delivery.playerSpeech() ? delivery.sourceGain() : delivery.gain();
+        }
+
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!ready() || deafened) return;
             var key = new StreamKey(delivery);
@@ -383,7 +422,7 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                 out.write(coded);
                 MultimediaData.writeId(out, source);
                 out.writeByte(0);
-                out.writeShort(0);
+                out.writeShort(delivery.playerSpeech() ? Math.round(delivery.radius()) : 0);
             });
         }
 

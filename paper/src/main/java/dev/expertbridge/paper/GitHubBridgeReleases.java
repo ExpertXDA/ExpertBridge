@@ -31,7 +31,9 @@ final class GitHubBridgeReleases {
     private static final int MAX_JAR_BYTES = 32 * 1024 * 1024;
     private static final int MAX_RELEASE_BYTES = 1024 * 1024;
 
-    record Release(String version, URI page, Asset asset) {}
+    record Release(String version, URI page, Asset asset, String notes) {
+        Release(String version, URI page, Asset asset) { this(version, page, asset, ""); }
+    }
     record Asset(long id, int bytes, String sha256) {}
 
     private final String token;
@@ -80,7 +82,7 @@ final class GitHubBridgeReleases {
                         paper = new Asset(id, (int) bytes, digest.substring(7));
                 }
             }
-            return Optional.of(new Release(version, URI.create(PAGE + tag), paper));
+            return Optional.of(new Release(version, URI.create(PAGE + tag), paper, dev.expertbridge.core.ReleaseNotes.plain(string(json, "body"))));
         } catch (IllegalArgumentException | IllegalStateException | ClassCastException | com.google.gson.JsonParseException e) {
             throw new IOException("Invalid GitHub release response", e);
         }

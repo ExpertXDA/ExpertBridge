@@ -433,8 +433,13 @@ final class ClientMultimedia {
                     || client.screen instanceof BridgeMultimediaScreen screen && screen.watchingVideo()
                     || client.screen instanceof RemoteUiScreen remote
                         && (remote.allowsVoiceForCall(publisher) || remote.allowsVoiceForLiveVideo(video()));
+            // Keep an already authorized microphone open through the resource pack fade.
+            // A loading screen must never start a new capture or switch rooms.
+            boolean continuing = publisher != null && publisher.equals(audio.talkChannel)
+                    && client.player != null && client.level != null
+                    && client.getOverlay() instanceof net.minecraft.client.gui.screens.LoadingOverlay;
             boolean listeningForSpeech = publisher != null && captureReady
-                    && client.isWindowActive() && client.getOverlay() == null && voiceScreen
+                    && client.isWindowActive() && (client.getOverlay() == null || continuing) && voiceScreen
                     && (settings.activation() || BridgeKeyControls.talking(client));
             UUID wanted = listeningForSpeech ? publisher : null;
             if (!Objects.equals(audio.talkChannel, wanted)) {

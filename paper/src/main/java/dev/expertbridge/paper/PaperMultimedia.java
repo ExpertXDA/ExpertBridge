@@ -191,13 +191,17 @@ final class PaperMultimedia implements AutoCloseable {
     private void refreshAudience() {
         var online = java.util.List.copyOf(Bukkit.getOnlinePlayers());
         var hiddenByBukkit = new java.util.HashSet<UUID>();
+        var everyone = new java.util.HashSet<UUID>();
+        for (var player : online) everyone.add(player.getUniqueId());
         var visibility = new HashMap<UUID, Set<UUID>>();
         for (var receiver : online) {
-            var visible = new java.util.HashSet<UUID>();
+            Set<UUID> visible = everyone;
             for (var source : online) {
-                UUID sourceId = source.getUniqueId();
-                if (receiver == source || receiver.canSee(source)) visible.add(sourceId);
-                else hiddenByBukkit.add(sourceId);
+                if (receiver == source || receiver.canSee(source)) continue;
+                if (visible == everyone) visible = new java.util.HashSet<>(everyone);
+                var sourceId = source.getUniqueId();
+                visible.remove(sourceId);
+                hiddenByBukkit.add(sourceId);
             }
             visibility.put(receiver.getUniqueId(), visible);
         }
@@ -214,9 +218,12 @@ final class PaperMultimedia implements AutoCloseable {
         }
         unknownVanishWarned = !unresolved.isEmpty();
         var snapshot = new HashMap<UUID, MultimediaRouter.AudienceState>();
+        everyone.removeAll(unresolved);
+        var shared = Set.copyOf(everyone);
         for (var receiver : online) {
             var visible = visibility.get(receiver.getUniqueId());
-            visible.removeAll(unresolved);
+            if (visible == everyone) visible = shared;
+            else visible.removeAll(unresolved);
             snapshot.put(receiver.getUniqueId(), new MultimediaRouter.AudienceState(
                     receiver.getGameMode() == GameMode.SPECTATOR, visible));
         }
@@ -224,26 +231,17 @@ final class PaperMultimedia implements AutoCloseable {
     }
 
     private Set<UUID> externalViewers(Set<UUID> listeners) {
-        // A stock Simple client needs a control connection before it can join a listed room.
-        // Establishing this connection grants neither receive nor publish access to the room.
-        if (!(external.get(Provider.SIMPLE_VOICE_CHAT) instanceof SimpleVoiceNative simple)) return listeners;
-        var menus = router.voiceMenus().values();
-        if (menus.isEmpty()) return listeners;
+        // A stock client expects a handshake at login. Transport enrollment does
+        // not grant a room, microphone access, an audience or any PCM consent.
+        if (external.values().stream().noneMatch(adapter -> adapter instanceof SimpleVoiceNative
+                || adapter instanceof PlasmoVoiceNative)) return listeners;
         var viewers = new java.util.HashSet<>(listeners);
         for (var player : Bukkit.getOnlinePlayers()) {
             UUID id = player.getUniqueId();
-            if (viewers.contains(id) || !simple.canConnect(id) || !SimpleVoiceGroups.permitted(player)
-                    || provider(id) != Provider.SIMPLE_VOICE_CHAT) continue;
-            for (var menu : menus) {
-                try {
-                    if (menu.visible(id)) {
-                        viewers.add(id);
-                        break;
-                    }
-                } catch (RuntimeException ignored) {
-                    // A failed plug-in callback cannot authorize an invitation.
-                }
-            }
+            if (viewers.contains(id)) continue;
+            var adapter = external.get(provider(id));
+            if (adapter instanceof SimpleVoiceNative || adapter instanceof PlasmoVoiceNative)
+                viewers.add(id);
         }
         return viewers;
     }

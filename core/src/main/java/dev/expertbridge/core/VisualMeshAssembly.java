@@ -95,8 +95,12 @@ public final class VisualMeshAssembly {
 
     /** Content-addressed proxy identity. The validated definition includes its original ID. */
     public static ActionId scopedMesh(VisualMesh.Asset mesh) {
+        return scopedMesh(mesh, sha256(VisualMeshCodec.encode(mesh)));
+    }
+
+    /** Reuse the digest of a verified, canonical encoded mesh. */
+    public static ActionId scopedMesh(VisualMesh.Asset mesh, String hash) {
         String namespace = mesh.id().value().split(":", 2)[0];
-        String hash = sha256(VisualMeshCodec.encode(mesh));
         return new ActionId(namespace + ":m/" + hash.substring(0, 44));
     }
 

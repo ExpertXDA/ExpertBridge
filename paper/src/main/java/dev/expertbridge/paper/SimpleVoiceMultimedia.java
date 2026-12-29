@@ -134,6 +134,10 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             return decoder.decode(audio);
         }
 
+        @Override float playbackGain(MultimediaRouter.Delivery delivery) {
+            return packetFactory && delivery.playerSpeech() ? delivery.sourceGain() : delivery.gain();
+        }
+
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) {
             var receiver = service.getConnectionOf(id);
             if (!active(receiver) || receiver.isDisabled()) return;
@@ -158,6 +162,13 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             if (!router.canDeliver(id, this, delivery)) return;
             if (stream.legacyChannel() != null) {
                 stream.legacyChannel().send(encoded);
+                return;
+            }
+            if (delivery.playerSpeech()) {
+                var packet = service.createPacket().entitySoundPacketBuilder().channelId(playback.channel)
+                        .sender(publication.player()).entityUuid(publication.player()).whispering(false)
+                        .distance(delivery.radius()).opusEncodedData(encoded).sequenceNumber(playback.nextSequence()).build();
+                service.sendEntitySoundPacketTo(receiver, packet);
                 return;
             }
             var packet = service.createPacket().staticSoundPacketBuilder().channelId(playback.channel)

@@ -22,6 +22,8 @@ import net.minecraft.network.chat.Component;
 public final class FabricBridge implements ModInitializer {
     @Override
     public void onInitialize() {
+        if (net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType() == net.fabricmc.api.EnvType.CLIENT)
+            NativeCatalog.register();
         registerPayloadTypes();
         registerServerEvents();
         registerReceivers();

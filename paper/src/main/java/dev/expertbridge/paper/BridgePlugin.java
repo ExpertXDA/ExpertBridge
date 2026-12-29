@@ -103,6 +103,7 @@ public final class BridgePlugin extends JavaPlugin
         getServer().getScheduler().runTaskTimer(this, networkVisuals::refresh, 20, 20);
         customItems = new PaperCustomItems(this, content, ownerEnabled, api.visuals());
         getServer().getPluginManager().registerEvents(customItems, this);
+        getServer().getPluginManager().registerEvents(new PaperCarrierRules(customItems), this);
         getServer().getScheduler().runTaskTimer(this, customItems::refreshEquipment, 10, 10);
         getServer().getServicesManager().register(CustomItems.class, customItems, this, ServicePriority.Normal);
         getServer().getServicesManager().register(dev.expertbridge.api.CreativeCatalog.class,
@@ -111,6 +112,9 @@ public final class BridgePlugin extends JavaPlugin
         getServer().getPluginManager().registerEvents(customBlocks, this);
         getServer().getScheduler().runTaskTimer(this, customBlocks::refreshModels, 5, 5);
         getServer().getServicesManager().register(CustomBlocks.class, customBlocks, this, ServicePriority.Normal);
+        var customBiomes = new PaperCustomBiomes();
+        getServer().getServicesManager().register(dev.expertbridge.api.CustomBiomes.class, customBiomes,
+                this, ServicePriority.Normal);
         customMobs = new PaperCustomMobs(api.visuals(), content, customItems);
         getServer().getServicesManager().register(CustomMobs.class, customMobs, this, ServicePriority.Normal);
         getServer().getPluginManager().registerEvents(customMobs, this);
@@ -121,6 +125,9 @@ public final class BridgePlugin extends JavaPlugin
         command.setTabCompleter(this);
         getServer().getScheduler().runTaskTimer(this, () -> {
             try {
+                if (customItems.catalogChanged() | customBlocks.catalogChanged() | customMobs.catalogChanged())
+                    PaperNativeCatalog.export(this, customItems, customBlocks, customMobs);
+                customBiomes.publish();
                 customBlocks.flushChangedModels();
                 runtime.tick();
             } finally {

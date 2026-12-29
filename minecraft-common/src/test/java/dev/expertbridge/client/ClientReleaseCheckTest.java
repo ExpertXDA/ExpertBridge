@@ -27,6 +27,17 @@ class ClientReleaseCheckTest {
     }
 
     @Test
+    void displaysVerifiedReleaseNotesAsBoundedPlainText() {
+        var release = com.google.gson.JsonParser.parseString(release(false, "v4.1.2")).getAsJsonObject();
+        release.addProperty("body", "## New\n- **Bridge** §c\u202e");
+        var candidate = ClientReleaseCheck.candidate(release.toString(), "4.1.1", "fabric").orElseThrow();
+        var offer = ClientReleaseCheck.verifyInventory(inventory("1.21.11", "fabric"), candidate, "fabric", "1.21.11").orElseThrow();
+        assertEquals("New\n• Bridge c", offer.notes());
+        assertTrue(dev.expertbridge.core.ReleaseNotes.plain("a".repeat(12_001)).endsWith("…"));
+        assertEquals("", dev.expertbridge.core.ReleaseNotes.plain(null));
+    }
+
+    @Test
     void skipsAnIncompatibleOrInconsistentRelease() {
         var release = release(false, "v4.1.2");
         var candidate = ClientReleaseCheck.candidate(release, "4.1.1", "fabric").orElseThrow();

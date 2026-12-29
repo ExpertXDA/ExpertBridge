@@ -56,6 +56,8 @@ transport:
   async-preparation: true
   async-protected-dispatch: true
 multimedia:
+  # Optional clickable version notice after a player is admitted.
+  voice-join-version: ""
   enabled: true
   audio: true
   video: true
@@ -68,8 +70,12 @@ multimedia:
     audio-port: 25566
     video-port: 25567
     svc-port: 24454
+    svc-public-host: ""
+    svc-public-port: 0
     svc-groups: true
     plasmo-port: 24455
+    plasmo-public-host: ""
+    plasmo-public-port: 0
     # Use a public port override only when the game host forwards a different media port.
     audio-public-port: 0
     video-public-port: 0

@@ -21,19 +21,34 @@ import net.minecraft.world.item.TooltipFlag;
 import java.util.List;
 
 /** Only server-declared variants use our ingredient type. Vanilla JEI interpreters stay intact. */
-record CatalogIngredient(String provider, String variant, ItemStack stack) {
+record CatalogIngredient(String provider, String variant, String identity, ItemStack stack,
+                         Identifier key, ItemStack display) {
+    CatalogIngredient(String provider, String variant, String identity, ItemStack stack) {
+        this(provider, variant, identity, stack, key(provider, variant, identity, stack),
+                dev.expertbridge.fabric.NativeCatalog.display(identity, stack));
+    }
     static final IIngredientType<CatalogIngredient> TYPE = () -> CatalogIngredient.class;
 
     static void register(IModIngredientRegistration registration) {
         Codec<CatalogIngredient> codec = RecordCodecBuilder.create(instance -> instance.group(
                 Codec.STRING.fieldOf("provider").forGetter(CatalogIngredient::provider),
-                Codec.STRING.fieldOf("variant").forGetter(CatalogIngredient::variant),
+                Codec.STRING.optionalFieldOf("variant", "").forGetter(item -> item.variant == null ? "" : item.variant),
+                Codec.STRING.optionalFieldOf("identity", "").forGetter(item -> item.identity == null ? "" : item.identity),
                 ItemStack.CODEC.fieldOf("stack").forGetter(CatalogIngredient::stack)
         ).apply(instance, CatalogIngredient::new));
         registration.register(TYPE, List.of(), new Helper(), new Renderer(), codec);
     }
 
-    Identifier key() {
+    CatalogIngredient {
+        if (variant != null && variant.isBlank()) variant = null;
+        if (identity != null && identity.isBlank()) identity = null;
+    }
+
+    boolean custom() { return identity != null || variant != null; }
+
+    private static Identifier key(String provider, String variant, String identity, ItemStack stack) {
+        if (identity != null && !identity.isBlank()) return Identifier.parse(identity);
+        if (variant == null || variant.isBlank()) return null;
         var carrier = BuiltInRegistries.ITEM.getKey(stack.getItem());
         var model = Identifier.parse(variant);
         return Identifier.fromNamespaceAndPath(provider, carrier.getNamespace() + "/" + carrier.getPath()
@@ -41,7 +56,11 @@ record CatalogIngredient(String provider, String variant, ItemStack stack) {
     }
 
     boolean matches(ItemStack other) {
-        if (variant == null || !stack.is(other.getItem())) return false;
+        if (identity != null)
+            return (stack.is(other.getItem()) || display.is(other.getItem()))
+                    && identity.equals(dev.expertbridge.fabric.NativeCatalog.identityOf(other));
+        if (!stack.is(other.getItem())) return false;
+        if (variant == null) return false;
         var model = other.get(DataComponents.ITEM_MODEL);
         if (model != null && model.toString().equals(variant)) return true;
         var data = other.get(DataComponents.CUSTOM_MODEL_DATA);
@@ -49,11 +68,13 @@ record CatalogIngredient(String provider, String variant, ItemStack stack) {
     }
 
     CatalogIngredient count(int count) {
-        return new CatalogIngredient(provider, variant, stack.copyWithCount(count));
+        var copy = stack.copyWithCount(count);
+        return new CatalogIngredient(provider, variant, identity, copy, key,
+                display == stack ? copy : display.copyWithCount(count));
     }
 
     void add(IRecipeSlotBuilder slot) {
-        if (variant == null) slot.add(stack);
+        if (!custom()) slot.add(stack);
         else slot.add(TYPE, this);
     }
 
@@ -71,7 +92,7 @@ record CatalogIngredient(String provider, String variant, ItemStack stack) {
 
     private static final class Renderer implements IIngredientRenderer<CatalogIngredient> {
         @Override public void render(GuiGraphics graphics, CatalogIngredient item) {
-            graphics.renderItem(item.stack, 0, 0);
+            graphics.renderItem(item.display, 0, 0);
             graphics.renderItemDecorations(Minecraft.getInstance().font, item.stack, 0, 0);
         }
 

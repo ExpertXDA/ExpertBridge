@@ -39,12 +39,14 @@ final class SimpleVoiceNative implements ExternalMultimedia {
     private static final int MAX_PACKET = 1_500;
     private static final int MAX_OPUS = 1_275;
     private static final int MAGIC = 255;
-    private static final int MIC = 1, AUDIO = 3, AUTH = 5, AUTH_ACK = 6, KEEPALIVE = 8, CHECK = 9, CHECK_ACK = 10;
+    private static final int MIC = 1, PLAYER_AUDIO = 2, AUDIO = 3, AUTH = 5, AUTH_ACK = 6, KEEPALIVE = 8, CHECK = 9, CHECK_ACK = 10;
 
     private final BridgePlugin plugin;
     private final MultimediaRouter router;
     private final String bind;
     private final int port;
+    private final String publicHost;
+    private final int publicPort;
     private final long idleNanos;
     private final SecureRandom random = new SecureRandom();
     private final PaperCompatibilityPayloads payloads = new PaperCompatibilityPayloads();
@@ -63,6 +65,8 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         this.router = router;
         this.bind = bind;
         this.port = port;
+        publicHost = plugin.getConfig().getString("multimedia.native.svc-public-host", "").strip();
+        publicPort = Math.clamp(plugin.getConfig().getInt("multimedia.native.svc-public-port"), 0, 65535);
         this.idleNanos = idleNanos;
         var messenger = plugin.getServer().getMessenger();
         messenger.registerIncomingPluginChannel(plugin, REQUEST, this::request);
@@ -97,14 +101,16 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             var bytes = new ByteArrayOutputStream(48);
             var out = new DataOutputStream(bytes);
             out.write(link.key);
-            out.writeInt(link.socket.getLocalPort());
+            out.writeInt(publicPort == 0 ? link.socket.getLocalPort() : publicPort);
             MultimediaData.writeId(out, player.getUniqueId());
             out.writeByte(0); // Opus VOIP tuning.
             out.writeInt(1_024);
             out.writeDouble(48);
             out.writeInt(1_000);
             out.writeBoolean(groups != null);
-            out.writeByte(0); // Empty explicit host uses the Minecraft endpoint host.
+            byte[] host = publicHost.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            writeSize(out, host.length);
+            out.write(host);
             out.writeBoolean(false); // No request to enable client recording.
             payloads.send(player, SECRET, bytes.toByteArray());
         } catch (IOException failure) {
@@ -190,8 +196,11 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             }
             link.updatePermissions(player);
             if (link.address == null || now - link.lastSeen >= 10_000_000_000L) {
-                link.checked = false;
-                link.address = null;
+                if (link.address != null) {
+                    link.checked = false;
+                    link.address = null;
+                    sendSecret(player, link);
+                }
                 continue;
             }
             Thread.startVirtualThread(() -> {
@@ -315,6 +324,10 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             return decoder.decode(audio, 0, audio.length, samples, 0, samples.length, false) == 960 ? samples : null;
         }
 
+        @Override float playbackGain(MultimediaRouter.Delivery delivery) {
+            return delivery.playerSpeech() ? delivery.sourceGain() : delivery.gain();
+        }
+
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!canListen || !ready() || disabled.contains(id)) return;
             var publication = delivery.publication();
@@ -331,12 +344,13 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             int size = stream.encoder.encode(samples, 0, 960, coded, 0, coded.length);
             var bytes = new ByteArrayOutputStream();
             var out = new DataOutputStream(bytes);
-            out.writeByte(AUDIO);
+            out.writeByte(delivery.playerSpeech() ? PLAYER_AUDIO : AUDIO);
             MultimediaData.writeId(out, stream.channel);
             MultimediaData.writeId(out, publication.source());
             writeSize(out, size);
             out.write(coded, 0, size);
             out.writeLong(stream.nextSequence());
+            if (delivery.playerSpeech()) out.writeFloat(delivery.radius());
             out.writeByte(0);
             if (router.canDeliver(id, this, delivery)) send(bytes.toByteArray());
         }

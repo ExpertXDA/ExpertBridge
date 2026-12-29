@@ -44,7 +44,7 @@ public final class ServerRecipes {
                   List<CatalogIngredient> inputs, List<CatalogIngredient> outputs, Row card) {}
     record Category(Identifier id, Component title, ItemStack icon) {}
     record Source(String translationKey, String label, String description) {}
-    record Stack(String icon, int count, String variant) {}
+    record Stack(String icon, int count, String variant, String identity) {}
     record Row(String id, String category, String stationIcon, List<Stack> inputs, List<Stack> outputs,
                String heading, List<String> hints, Source source, String footer, String shortcut, List<Integer> grid) {}
     record Section(String id, String title, String icon) {}
@@ -87,6 +87,12 @@ public final class ServerRecipes {
 
     public static void initialize() {
         if (!available()) return;
+        net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
+            if (!(screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> container)) return;
+            net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.allowKeyPress(screen).register((current, event) ->
+                    !ServerRecipePlugin.focusSlot(container, mc.mouseHandler.getScaledXPos(mc.getWindow()),
+                            mc.mouseHandler.getScaledYPos(mc.getWindow()), com.mojang.blaze3d.platform.InputConstants.getKey(event)));
+        });
         PayloadTypeRegistry.playC2S().register(Request.TYPE, Request.CODEC);
         PayloadTypeRegistry.playS2C().register(Snapshot.TYPE, Snapshot.CODEC);
         ClientPlayNetworking.registerGlobalReceiver(Snapshot.TYPE,
@@ -212,8 +218,11 @@ public final class ServerRecipes {
 
     private static CatalogIngredient decodeStack(Payload payload, Stack stack) {
         if (stack.count() < 1 || stack.count() > 1_000_000) throw new IllegalArgumentException("Invalid count");
-        var part = new CatalogIngredient(payload.provider(), stack.variant(), item(stack.icon(), stack.count()));
-        if (stack.variant() != null && (stack.variant().length() > 256 || !stack.variant().contains(":")
+        var identity = stack.identity();
+        if (identity != null && (identity.length() > 128 || !identity.startsWith(payload.provider() + ":")
+                || Identifier.tryParse(identity) == null)) throw new IllegalArgumentException("Invalid item identity");
+        var part = new CatalogIngredient(payload.provider(), stack.variant(), identity, item(stack.icon(), stack.count()));
+        if (identity == null && stack.variant() != null && (stack.variant().length() > 256 || !stack.variant().contains(":")
                 || Identifier.tryParse(stack.variant()) == null || !part.matches(part.stack())))
             throw new IllegalArgumentException("Invalid item variant");
         return part;

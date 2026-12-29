@@ -15,6 +15,23 @@ final class LoadedBlockPositionsTest {
     private static final ActionId STAIR = new ActionId("fixture:stair");
 
     @Test
+    void offThreadGuardProtectsUnknownChunksAndOnlyMarkedCellsInScannedChunks() {
+        var index = new LoadedBlockPositions();
+        var world = UUID.randomUUID();
+        var position = new Position(world, -1, 200, -1);
+        var neighbor = new Position(world, -2, 200, -1);
+        org.junit.jupiter.api.Assertions.assertTrue(index.hasStoredCarrier(position));
+        index.add(LAMP, position);
+        index.indexed(world, -1, -1);
+        org.junit.jupiter.api.Assertions.assertTrue(index.hasStoredCarrier(position));
+        org.junit.jupiter.api.Assertions.assertFalse(index.hasStoredCarrier(neighbor));
+        index.remove(LAMP, position);
+        org.junit.jupiter.api.Assertions.assertFalse(index.hasStoredCarrier(position));
+        index.unload(world, -1, -1);
+        org.junit.jupiter.api.Assertions.assertTrue(index.hasStoredCarrier(neighbor));
+    }
+
+    @Test
     void positionsAreScopedToTheAffectedTypesAndDetachedFromReentrantChanges() {
         var index = new LoadedBlockPositions();
         var world = UUID.randomUUID();

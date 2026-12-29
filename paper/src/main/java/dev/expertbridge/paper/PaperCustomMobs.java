@@ -96,6 +96,7 @@ final class PaperCustomMobs implements CustomMobs, Listener, AutoCloseable {
     private final Map<UUID, Bound> entities = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Runnable> pendingEvents = new ConcurrentLinkedQueue<>();
     private boolean closed;
+    private boolean catalogDirty;
 
     PaperCustomMobs(Visuals visuals, ServerContentRegistry registry, PaperCustomItems items) {
         this.visuals = Objects.requireNonNull(visuals);
@@ -110,6 +111,12 @@ final class PaperCustomMobs implements CustomMobs, Listener, AutoCloseable {
                 .anyMatch(plugin -> plugin.isEnabled() && plugin.getName().equalsIgnoreCase(pluginName));
         if (closed || !enabled) throw new IllegalStateException("Custom mob owner is unavailable");
         return owners.computeIfAbsent(pluginName.toLowerCase(Locale.ROOT), Owned::new);
+    }
+
+    boolean catalogChanged() {
+        boolean changed = catalogDirty;
+        catalogDirty = false;
+        return changed;
     }
 
     @Override public Collection<Definition> definitions() {
@@ -284,6 +291,7 @@ final class PaperCustomMobs implements CustomMobs, Listener, AutoCloseable {
                 throw new IllegalStateException("Custom mob definition capacity reached");
             var entry = registry.register(definition.id(), key, ContentRegistry.Kind.MOB, definition.revision());
             definitions.put(definition.id(), new Registered(this, definition, type, entry));
+            catalogDirty = true;
         }
 
         @Override public Optional<Mob> spawn(ActionId type, String variant, Position position) {
@@ -323,6 +331,7 @@ final class PaperCustomMobs implements CustomMobs, Listener, AutoCloseable {
             definitions.values().removeIf(registered -> {
                 if (registered.owner() != this) return false;
                 registry.remove(registered.entry());
+                catalogDirty = true;
                 return true;
             });
             for (var bound : List.copyOf(entities.values())) if (bound.registered.owner() == this) bound.close();

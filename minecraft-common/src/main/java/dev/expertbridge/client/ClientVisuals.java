@@ -50,8 +50,11 @@ public final class ClientVisuals {
     private static final java.util.LinkedHashMap<String, ModelKey> modelKeys = new java.util.LinkedHashMap<>();
     private static final Set<dev.expertbridge.api.ActionId> meshIds = new HashSet<>();
     private static final Set<ActionId> referencedAssets = new HashSet<>();
+    private record ModelReferences(Asset source, List<ActionId> ids) {}
+    private static final Map<ActionId, ModelReferences> modelReferences = new HashMap<>();
     private static final Set<dev.expertbridge.api.ActionId> preparingMeshIds = new HashSet<>();
     private static long lastPreparationCheck;
+    private static boolean preparationDirty = true;
     private static net.minecraft.client.player.LocalPlayer identityPlayer;
     private static int identityTick;
     private static UUID offlineIdentity, playerInfoIdentity;
@@ -125,9 +128,11 @@ public final class ClientVisuals {
     public static void reset(long epoch) {
         activeEpoch = epoch;
         MeshCacheClient.resetSession();
-        removeAll();
+        // Preserve dynamic meshes as well as pinned catalogs before releasing the frame.
         NativeVisualMesh.clear();
+        removeAll();
         replica.reset(epoch);
+        ClientMobTypes.clear();
         ClientResourceBundle.clear();
         ClientAudioBank.clear();
         animationStarts.clear();
@@ -142,9 +147,11 @@ public final class ClientVisuals {
         lastResync = 0;
         lastLeaseResync = 0;
         modelKeys.clear();
+        modelReferences.clear();
         meshIds.clear();
         preparingMeshIds.clear();
         lastPreparationCheck = 0;
+        preparationDirty = true;
     }
 
     private static void removeAll() {
@@ -154,6 +161,7 @@ public final class ClientVisuals {
         preparedState.clear();
         preparingMeshIds.clear();
         lastPreparationCheck = 0;
+        preparationDirty = true;
     }
 
     private static void clearVisualFrame() {
@@ -205,6 +213,7 @@ public final class ClientVisuals {
                 : replica.animation(incomingAnimation.instance(), incomingAnimation.node());
         Transform oldPose = oldAnimation == null ? null : animationPose(oldAnimation, animationKey, now);
         if (frame.operation() instanceof VisualWire.Clear) {
+            modelReferences.clear();
             removeAll();
             lastLeaseResync = 0;
             animationStarts.clear();
@@ -217,6 +226,17 @@ public final class ClientVisuals {
         }
         boolean accepted = replica.accept(frame, now);
         if (accepted) {
+            var op = frame.operation();
+            if (op instanceof VisualWire.Clear) ClientMobTypes.clear();
+            else if (op instanceof VisualWire.Put put && replica.instances().get(put.instance().id()) == put.instance())
+                ClientMobTypes.put(put.instance());
+            else if (op instanceof VisualWire.Remove remove && !replica.instances().containsKey(remove.instance()))
+                ClientMobTypes.remove(remove.instance());
+            if (op instanceof VisualWire.Prepare || op instanceof VisualWire.Unprepare
+                    || op instanceof VisualWire.Define || op instanceof VisualWire.ForgetAsset
+                    || op instanceof VisualWire.MeshReference || op instanceof VisualWire.MeshChunk
+                    || op instanceof VisualWire.ForgetMesh || op instanceof VisualWire.Clear)
+                preparationDirty = true;
             // Bundle rejection has its own acknowledgement and retry policy. This frame
             // still belongs to the accepted scene sequence.
             ClientResourceBundle.accept(frame.operation(), activeEpoch, ClientBridge.cacheScope());
@@ -232,6 +252,7 @@ public final class ClientVisuals {
             if (frame.operation() instanceof VisualWire.Unprepare release
                     && prepared.remove(release.asset(), release.request())) preparedState.remove(release.asset());
             if (frame.operation() instanceof VisualWire.ForgetAsset release) {
+                modelReferences.remove(release.asset());
                 prepared.remove(release.asset());
                 preparedState.remove(release.asset());
             }
@@ -312,6 +333,7 @@ public final class ClientVisuals {
                 for (var cue : batch.cues()) ClientVisualCues.receive(current, cue, now);
             }
         }
+        if (!accepted) ClientMobTypes.clear();
         return accepted;
     }
 
@@ -336,6 +358,7 @@ public final class ClientVisuals {
 
     private static void expireInstances(long now) {
         for (UUID id : replica.expire(now)) {
+            ClientMobTypes.remove(id);
             String prefix = id + "/";
             frameKeys.remove(id);
             animationStarts.keySet().removeIf(key -> key.instance().equals(id));
@@ -399,6 +422,7 @@ public final class ClientVisuals {
     }
 
     public static void frame(float alpha) {
+        ClientLookNames.beginFrame();
         long started = System.nanoTime();
         var mc = Minecraft.getInstance();
         if (mc.level != level) {
@@ -425,8 +449,8 @@ public final class ClientVisuals {
             return;
         }
         if (replica.instances().isEmpty()) {
+            if (!renderedVisualFrame && (!preparationDirty || now - lastPreparationCheck < 50)) return;
             if (renderedVisualFrame) clearVisualFrame();
-            if (now - lastPreparationCheck < 50) return;
             meshIds.clear();
             prepareAssets(now);
             NativeVisualMesh.retain(meshIds);
@@ -452,11 +476,17 @@ public final class ClientVisuals {
         for (var instance : replica.instances().values()) {
             if (!referencedAssets.add(instance.asset())) continue;
             var asset = replica.assets().get(instance.asset());
-            if (asset != null)
+            if (asset == null) continue;
+            var refs = modelReferences.get(instance.asset());
+            if (refs == null || refs.source() != asset) {
+                var ids = new LinkedHashSet<ActionId>();
                 for (var part : asset.parts())
                     for (var model : part.models())
-                        if (model.item().length() <= 128)
-                            meshIds.add(modelKey(model.item()).action());
+                        if (model.item().length() <= 128) ids.add(modelKey(model.item()).action());
+                refs = new ModelReferences(asset, List.copyOf(ids));
+                modelReferences.put(instance.asset(), refs);
+            }
+            for (int i = 0; i < refs.ids().size(); i++) meshIds.add(refs.ids().get(i));
         }
         prepareAssets(now);
         NativeVisualMesh.retain(meshIds);
@@ -662,11 +692,12 @@ public final class ClientVisuals {
     }
 
     private static void prepareAssets(long now) {
-        if (now - lastPreparationCheck < 50) {
+        if (!preparationDirty || now - lastPreparationCheck < 50) {
             meshIds.addAll(preparingMeshIds);
             return;
         }
         lastPreparationCheck = now;
+        preparationDirty = false;
         preparingMeshIds.clear();
         // Resource preparation is independent of visible instances. A ready acknowledgement
         // is emitted only after validated data has been decoded and a native texture registered.
@@ -682,6 +713,7 @@ public final class ClientVisuals {
                 preparingMeshIds.add(id);
                 if (NativeVisualMesh.resolve(mesh, model.group()) == null) ready = false;
             }
+            if (!ready) preparationDirty = true;
             if (!Objects.equals(prepared.get(preparation.asset()), preparation.request())
                     || !Objects.equals(preparedState.get(preparation.asset()), ready)) {
                 ClientBridge.send(new Wire.VisualAssetReady(activeEpoch, preparation.asset(),

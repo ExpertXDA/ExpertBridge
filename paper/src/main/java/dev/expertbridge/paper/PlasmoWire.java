@@ -31,10 +31,14 @@ final class PlasmoWire {
     }
 
     static byte[] connect(UUID token, int port) throws IOException {
+        return connect(token, "", port);
+    }
+
+    static byte[] connect(UUID token, String host, int port) throws IOException {
         return encode(out -> {
             out.writeByte(CONNECTION);
             MultimediaData.writeId(out, token);
-            out.writeUTF("");
+            out.writeUTF(host);
             out.writeInt(port);
         });
     }
@@ -81,10 +85,32 @@ final class PlasmoWire {
         });
     }
 
+    record PlayerInfo(UUID id, String name, boolean disabled, boolean muted) {
+        void write(DataOutputStream out) throws IOException {
+            MultimediaData.writeId(out, id);
+            out.writeUTF(name);
+            out.writeBoolean(false);
+            out.writeBoolean(disabled);
+            out.writeBoolean(muted);
+        }
+    }
+
+    static byte[] players(java.util.List<PlayerInfo> players) throws IOException {
+        return encode(out -> {
+            out.writeByte(PLAYERS);
+            out.writeInt(players.size());
+            for (var player : players) player.write(out);
+        });
+    }
+
     static byte[] source(UUID stream) throws IOException {
+        return source(stream, null, null);
+    }
+
+    static byte[] source(UUID stream, UUID speaker, String nickname) throws IOException {
         return encode(out -> {
             out.writeByte(SOURCE);
-            out.writeUTF("DIRECT");
+            out.writeUTF(speaker == null ? "DIRECT" : "PLAYER");
             out.writeUTF("expertbridge");
             MultimediaData.writeId(out, stream);
             out.writeBoolean(false);
@@ -94,11 +120,15 @@ final class PlasmoWire {
             out.writeInt(0);
             out.writeBoolean(false);
             MultimediaData.writeId(out, LINE);
-            out.writeBoolean(false);
+            out.writeBoolean(speaker != null);
             out.writeInt(0);
-            out.writeBoolean(false);
-            out.writeBoolean(false);
-            out.writeBoolean(true); // Direct, camera-relative source. Bridge has already computed distance gain.
+            if (speaker != null) {
+                new PlayerInfo(speaker, nickname, false, false).write(out);
+            } else {
+                out.writeBoolean(false);
+                out.writeBoolean(false);
+                out.writeBoolean(true);
+            }
         });
     }
 }

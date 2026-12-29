@@ -45,6 +45,11 @@ final class MeshCacheClient {
         InputStream openStream() { return new ByteArrayInputStream(data); }
     }
     private static final AvatarAssetCache<Entry> resident = new AvatarAssetCache<>(900, 48 * 1024 * 1024);
+    // Derived meshes share the lifetime of the verified archive. Keep decoded catalogs
+    // inside a separate bounded budget, never write every mesh as a second encrypted file.
+    record Catalog(List<VisualMesh.Asset> meshes, java.util.Map<dev.expertbridge.api.ActionId,
+            dev.expertbridge.api.Visuals.PreparedMeshAsset> definitions) {}
+    private static final AvatarAssetCache<Catalog> catalogs = new AvatarAssetCache<>(32, 32 * 1024 * 1024);
     private static final Set<String> residentBundles = new HashSet<>();
     private static final Set<String> verifiedOnDisk = new HashSet<>();
     private static final ExecutorService io = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
@@ -64,6 +69,8 @@ final class MeshCacheClient {
     private static String scope = "";
     private static long generation;
     private static boolean warmed;
+    private static String previousScope = "";
+    private static long expires;
 
     private MeshCacheClient() {}
 
@@ -71,6 +78,10 @@ final class MeshCacheClient {
         long session = open(origin);
         if (origin.isEmpty()) {
             callback.accept(List.of());
+            return;
+        }
+        if (!needsWarm(session)) {
+            callback.accept(snapshot(session));
             return;
         }
         disk.thenAccept(cache -> submit(() -> {
@@ -117,15 +128,44 @@ final class MeshCacheClient {
         persist(origin, VisualMeshAssembly.sha256(encoded), new Entry(encoded, mesh));
     }
 
+    static synchronized Catalog catalog(String origin, String namespace, BytesHandle archive) {
+        if (!matches(origin) || !residentBundles.contains(archive.hash)) return null;
+        return catalogs.get(namespace + "/" + archive.hash);
+    }
+
+    static synchronized void rememberCatalog(String origin, String namespace, BytesHandle archive,
+                                              Catalog catalog, int bytes) {
+        if (matches(origin) && residentBundles.contains(archive.hash))
+            catalogs.put(namespace + "/" + archive.hash, catalog, bytes, key -> false, key -> {});
+    }
+
+    static synchronized void rememberDerived(String origin, String hash, byte[] encoded, VisualMesh.Asset mesh) {
+        if (!matches(origin) || resident.containsKey(hash)) return;
+        retain(generation, hash, new Entry(encoded, mesh));
+    }
+
     static void putArchive(String origin, BytesHandle archive) {
         persist(origin, archive.hash, new Entry(archive.data, null));
     }
 
     static synchronized void resetSession() {
+        if (!scope.isEmpty()) {
+            previousScope = scope;
+            expires = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(2);
+        }
         scope = "";
         generation++;
+    }
+
+    static synchronized void expire() {
+        if (scope.isEmpty() && !previousScope.isEmpty() && System.nanoTime() >= expires) discard();
+    }
+
+    static synchronized void discard() {
+        previousScope = "";
         warmed = false;
         resident.clear();
+        catalogs.clear();
         residentBundles.clear();
         verifiedOnDisk.clear();
     }
@@ -135,14 +175,17 @@ final class MeshCacheClient {
         warmed = true;
         // A failed scene frame can be a bad mesh reference. Lease expiry alone
         // leaves the verified meshes usable for the new scene snapshot.
-        if (reloadMeshes)
+        if (reloadMeshes) {
+            catalogs.clear();
             for (String hash : resident.keys()) if (!residentBundles.contains(hash)) resident.remove(hash);
+        }
         return snapshot(generation);
     }
 
     private static synchronized long open(String origin) {
         if (!scope.equals(origin)) {
             resetSession();
+            if (!previousScope.equals(origin) || System.nanoTime() >= expires) discard();
             scope = origin;
         }
         return generation;

@@ -285,21 +285,40 @@ final class SimpleVoiceGroups implements AutoCloseable {
                 });
             });
         });
+        var speakers = new LinkedHashMap<>(online);
+        for (var player : Bukkit.getOnlinePlayers()) {
+            UUID id = player.getUniqueId();
+            if (speakers.containsKey(id) || !router.hasVoiceEndpoint(id)) continue;
+            speakers.put(id, player);
+            menus.forEach((key, menu) -> {
+                try {
+                    if (menu.joined(id)) activeMenus.put(id, key);
+                } catch (RuntimeException unavailable) {
+                    // Ignore a stale menu until its owner withdraws it.
+                }
+            });
+        }
         online.forEach((id, viewer) -> {
             Peer peer = peers.get(id);
             for (var other : List.copyOf(peer.states.keySet())) {
-                if (online.containsKey(other) && viewer.canSee(online.get(other))) continue;
+                if (speakers.containsKey(other) && viewer.canSee(speakers.get(other))
+                        && router.voiceAudienceAllows(other, id)) continue;
                 peer.states.remove(other);
                 send(viewer, REMOVE_STATE, out -> MultimediaData.writeId(out, other));
             }
-            online.forEach((other, subject) -> {
-                if (!viewer.canSee(subject)) return;
+            speakers.forEach((other, subject) -> {
+                if (!viewer.canSee(subject) || !router.voiceAudienceAllows(other, id)) return;
                 var group = membership.get(other);
                 UUID managed = activeMenus.get(other);
                 UUID room = managed != null && peer.managed.containsKey(managed) && router.voiceAudienceAllows(other, id)
                         ? managed : group == null ? null : group.room().id();
-                var state = new State(subject.getName(), disabled.test(other), room);
-                if (!state.equals(peer.states.put(other, state))) send(viewer, STATE, out -> {
+                var previous = peer.states.get(other);
+                boolean muted = disabled.test(other);
+                if (previous != null && previous.disabled() == muted && previous.name().equals(subject.getName())
+                        && java.util.Objects.equals(previous.group(), room)) return;
+                var state = new State(subject.getName(), muted, room);
+                peer.states.put(other, state);
+                send(viewer, STATE, out -> {
                     out.writeBoolean(state.disabled());
                     out.writeBoolean(false);
                     MultimediaData.writeId(out, other);

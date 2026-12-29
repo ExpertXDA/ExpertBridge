@@ -82,6 +82,24 @@ final class PaperCustomItems implements CustomItems, Listener, AutoCloseable {
         return owners.computeIfAbsent(pluginName.toLowerCase(Locale.ROOT), Owned::new);
     }
 
+    private boolean catalogDirty;
+
+    boolean catalogChanged() {
+        boolean changed = catalogDirty;
+        catalogDirty = false;
+        return changed;
+    }
+
+    List<Definition> definitions() {
+        checkThread();
+        return types.values().stream().map(Type::definition).toList();
+    }
+
+    boolean marked(ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && stack.getPersistentDataContainer().has(itemKey, PersistentDataType.STRING);
+    }
+
     Optional<ActionId> registeredType(ItemStack stack) {
         checkThread();
         var data = stack.getPersistentDataContainer();
@@ -287,6 +305,7 @@ final class PaperCustomItems implements CustomItems, Listener, AutoCloseable {
                 throw new IllegalArgumentException("An item revision cannot change its carrier or maximum durability");
             var entry = registry.register(definition.id(), name, ContentRegistry.Kind.ITEM, definition.revision());
             types.put(definition.id(), new Type(this, definition, carrier, entry));
+            catalogDirty = true;
         }
 
         private boolean hasModel(ActionId id, boolean equipment) {
@@ -421,7 +440,7 @@ final class PaperCustomItems implements CustomItems, Listener, AutoCloseable {
             checkThread();
             if (!owners.remove(name, this)) return;
             List.copyOf(tracked.values()).forEach(PaperEquipmentVisuals::close);
-            types.values().removeIf(type -> release(type.owner(), type.entry()));
+            if (types.values().removeIf(type -> release(type.owner(), type.entry()))) catalogDirty = true;
             packs.values().removeIf(pack -> {
                 if (!release(pack.owner(), pack.entry())) return false;
                 retireOffers(pack);

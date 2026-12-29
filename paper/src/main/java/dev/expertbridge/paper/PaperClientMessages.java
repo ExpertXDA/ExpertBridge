@@ -83,6 +83,25 @@ final class PaperClientMessages {
         download(p, state, false);
     }
 
+    void announceVoiceVersion(Player player) {
+        var config = plugin.getConfig();
+        String version = config.getString("multimedia.voice-join-version", "").strip();
+        if (!config.getBoolean("multimedia.enabled", true) || !config.getBoolean("multimedia.audio", true)
+                || !GitHubBridgeReleases.isStableVersion(version)) return;
+        String repository = config.getString("client.download-repository", GitHubBridgeReleases.REPOSITORY).trim();
+        var page = resolveRequiredDownload(repository, version, config.getString("client.required-download-url"));
+        boolean russian = ru(player);
+        var message = new TextComponent(russian ? "Для голосового чата нужен " : "Voice chat requires ");
+        message.setColor(ChatColor.GRAY);
+        var link = new TextComponent("ExpertBridge " + version);
+        link.setColor(ChatColor.AQUA);
+        link.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, page.toString()));
+        link.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
+                new Text(russian ? "Открыть страницу релиза" : "Open release page")));
+        message.addExtra(link);
+        player.spigot().sendMessage(message);
+    }
+
     void announceInstalled(Player player) {
         showDownloads(player, ru(player) ? "Сервер обновил ExpertBridge" : "The server updated ExpertBridge", false);
     }

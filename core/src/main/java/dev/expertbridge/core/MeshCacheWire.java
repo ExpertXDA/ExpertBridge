@@ -6,13 +6,18 @@ import java.util.*;
 /** Compact digest inventory, transported only inside an authenticated session. */
 public final class MeshCacheWire {
     private MeshCacheWire() {}
+    private static final java.util.regex.Pattern DIGEST = java.util.regex.Pattern.compile("[0-9a-f]{64}");
+
+    static boolean validDigest(String hash) {
+        return hash != null && DIGEST.matcher(hash).matches();
+    }
     public static byte[] encode(Collection<String> hashes) {
         if (hashes.size() > 900) throw new IllegalArgumentException("Cache inventory limit");
         try {
-            var bytes = new ByteArrayOutputStream(); var out = new DataOutputStream(bytes);
+            var bytes = new ByteArrayOutputStream(2 + 32 * hashes.size()); var out = new DataOutputStream(bytes);
             out.writeShort(hashes.size());
             for (String hash : hashes) {
-                if (hash == null || !hash.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid digest");
+                if (!validDigest(hash)) throw new IllegalArgumentException("Invalid digest");
                 out.write(HexFormat.of().parseHex(hash));
             }
             return bytes.toByteArray();

@@ -272,6 +272,13 @@ public interface CustomBlocks {
     Owner owner(String pluginName);
 
     Optional<Instance> block(Position position);
+
+    /**
+     * Thread-safe guard for a possible saved carrier. This does not read or load chunks.
+     * Unknown or unindexed chunks are protected until the owner has checked their contents.
+     */
+    default boolean hasStoredCarrier(Position position) { return true; }
+
     Collection<Definition> definitions();
 
     interface Owner extends Subscription {

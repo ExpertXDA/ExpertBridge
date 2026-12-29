@@ -58,6 +58,9 @@ final class PaperCreativeCatalog implements CreativeCatalog, Listener {
                 if (meta.hasItemName()) display.itemName(meta.itemName());
                 if (meta.hasDisplayName()) display.displayName(meta.displayName());
                 if (meta.hasItemModel()) display.setItemModel(meta.getItemModel());
+                var key = new org.bukkit.NamespacedKey("expertbridge", "custom_item_type");
+                var id = meta.getPersistentDataContainer().get(key, org.bukkit.persistence.PersistentDataType.STRING);
+                if (id != null) display.getPersistentDataContainer().set(key, org.bukkit.persistence.PersistentDataType.STRING, id);
                 if (meta.hasCustomModelDataComponent()) display.setCustomModelDataComponent(meta.getCustomModelDataComponent());
                 if (meta instanceof PotionMeta sourcePotion && display instanceof PotionMeta previewPotion) {
                     if (sourcePotion.getBasePotionType() != null) previewPotion.setBasePotionType(sourcePotion.getBasePotionType());

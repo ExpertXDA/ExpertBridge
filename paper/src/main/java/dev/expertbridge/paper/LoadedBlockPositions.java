@@ -24,7 +24,22 @@ final class LoadedBlockPositions {
     private final Map<ChunkRef, Map<ActionId, Set<Position>>> chunks = new HashMap<>();
     private final Map<ActionId, Set<ChunkRef>> types = new HashMap<>();
 
-    void add(ActionId type, Position position) {
+    private final Set<ChunkRef> indexed = new HashSet<>();
+
+    synchronized void indexed(UUID world, int x, int z) {
+        indexed.add(new ChunkRef(world, x, z));
+    }
+
+    synchronized boolean hasStoredCarrier(Position position) {
+        var chunk = ChunkRef.of(position);
+        if (!indexed.contains(chunk)) return true;
+        var entries = chunks.get(chunk);
+        if (entries == null) return false;
+        for (var positions : entries.values()) if (positions.contains(position)) return true;
+        return false;
+    }
+
+    synchronized void add(ActionId type, Position position) {
         var chunk = ChunkRef.of(position);
         var inChunk = chunks.computeIfAbsent(chunk, ignored -> new HashMap<>());
         inChunk.computeIfAbsent(type, ignored -> {
@@ -33,7 +48,7 @@ final class LoadedBlockPositions {
         }).add(position);
     }
 
-    void remove(ActionId type, Position position) {
+    synchronized void remove(ActionId type, Position position) {
         var chunk = ChunkRef.of(position);
         var inChunk = chunks.get(chunk);
         if (inChunk == null) return;
@@ -57,14 +72,16 @@ final class LoadedBlockPositions {
         return entries;
     }
 
-    void unload(UUID world, int x, int z) {
+    synchronized void unload(UUID world, int x, int z) {
         var chunk = new ChunkRef(world, x, z);
+        indexed.remove(chunk);
         var removed = chunks.remove(chunk);
         if (removed != null)
             for (var type : removed.keySet()) removeTypeChunk(type, chunk);
     }
 
-    void unload(UUID world) {
+    synchronized void unload(UUID world) {
+        indexed.removeIf(chunk -> chunk.world().equals(world));
         var iterator = chunks.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -74,7 +91,8 @@ final class LoadedBlockPositions {
         }
     }
 
-    void clear() {
+    synchronized void clear() {
+        indexed.clear();
         chunks.clear();
         types.clear();
     }

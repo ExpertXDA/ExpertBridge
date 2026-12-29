@@ -138,7 +138,9 @@ public final class FabricCreativeCatalog {
         }
         for (var row : page.rows()) {
             if (!pendingEntries.add(row.entry())) throw new IllegalArgumentException("Duplicate creative row");
-            ItemStack stack = UiItemCodec.decode(row.item());
+            // The preview stays client-side. A grant always replays the separate
+            // server-issued stack through the vanilla click handler.
+            ItemStack stack = NativeCatalog.display(UiItemCodec.decode(row.item()));
             if (!stack.isEmpty()) {
                 if (row.entry() == tab.iconEntry()) {
                     tab = new Tab(tab.title(), tab.iconEntry(), stack.copy(), tab.entries());

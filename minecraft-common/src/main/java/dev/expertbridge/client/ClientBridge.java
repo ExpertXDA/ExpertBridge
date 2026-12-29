@@ -48,6 +48,13 @@ public final class ClientBridge {
     private static final Set<String> sessionTrust = new HashSet<>();
 
     private static Consumer<byte[]> sender;
+    private static final boolean LAB_TRAFFIC = Boolean.getBoolean("expertbridge.lab");
+    private static long receivedBytes, sentBytes, inventoryBytes, receivedPackets, sentPackets;
+
+    public static java.util.Map<String, Long> trafficDiagnostics() {
+        return java.util.Map.of("rx", receivedBytes, "tx", sentBytes, "inventory", inventoryBytes,
+                "receivedPackets", receivedPackets, "sentPackets", sentPackets);
+    }
     private static volatile Connection physicalConnection;
     private static long epoch;
     private static long sequence;
@@ -57,11 +64,17 @@ public final class ClientBridge {
     private static boolean allowed;
     private static boolean visualAnnounced;
     private static long visualInventoryDeadline;
+    private static long inventoryRefreshAt;
+    private static byte[] lastInventory;
     private static VisualSessionCrypto visualCrypto, pendingVisualCrypto;
     private static String error = "";
 
     public static void sender(Consumer<byte[]> transport) {
-        sender = transport;
+        sender = !LAB_TRAFFIC || transport == null ? transport : bytes -> {
+            sentBytes += bytes.length;
+            sentPackets++;
+            transport.accept(bytes);
+        };
     }
 
     public static void animationCompatibility(Predicate<String> installed) {
@@ -99,6 +112,8 @@ public final class ClientBridge {
     }
 
     public static void shutdown() {
+        NativeVisualMesh.discardStandby();
+        MeshCacheClient.discard();
         ClientSceneExtensions.disconnect();
         ClientCameras.reset();
         ClientSceneMedia.reset();
@@ -157,6 +172,10 @@ public final class ClientBridge {
     }
 
     public static void receive(byte[] bytes) {
+        if (LAB_TRAFFIC) {
+            receivedBytes += bytes.length;
+            receivedPackets++;
+        }
         final Wire.Packet packet;
         try {
             packet = Wire.decode(bytes);
@@ -271,6 +290,7 @@ public final class ClientBridge {
         ClientAvatarFreeTouchInput.reset();
         visualAnnounced = false;
         visualInventoryDeadline = 0;
+        inventoryRefreshAt = 0;
         visualCrypto = null;
         pendingVisualCrypto = null;
         network = packet.network();
@@ -354,6 +374,8 @@ public final class ClientBridge {
         try {
             pendingVisualCrypto.establish(accept.publicKey(), epoch);
             visualCrypto = pendingVisualCrypto;
+            lastInventory = null;
+            inventoryRefreshAt = 0;
             pendingVisualCrypto = null;
             send(new Wire.ResourceCatalog(epoch, "", "", Wire.ResourceCatalog.VISUAL_READY_BATCHES));
             if (ClientResourcePacks.supportsNativePackBatches())
@@ -403,7 +425,11 @@ public final class ClientBridge {
     private static boolean sendInventory(java.util.Collection<String> hashes) {
         if (visualCrypto == null) return false;
         try {
-            send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(MeshCacheWire.encode(hashes))));
+            byte[] inventory = MeshCacheWire.encode(hashes);
+            if (java.util.Arrays.equals(lastInventory, inventory)) return true;
+            send(new Wire.VisualEncrypted(epoch, visualCrypto.seal(inventory)));
+            lastInventory = inventory;
+            if (LAB_TRAFFIC) inventoryBytes += inventory.length;
             return true;
         } catch (java.security.GeneralSecurityException | IllegalArgumentException invalid) {
             beginVisualCrypto();
@@ -443,7 +469,14 @@ public final class ClientBridge {
         }
     }
 
+    static void queueResourceInventoryRefresh() {
+        // Multiple archives can complete in one login burst. Send one authenticated
+        // snapshot of the final inventory, with an upper bound on the delay.
+        if (inventoryRefreshAt == 0) inventoryRefreshAt = now() + 200;
+    }
+
     public static void refreshResourceInventory() {
+        inventoryRefreshAt = 0;
         if (!active() || visualCrypto == null) return;
         var crypto = visualCrypto;
         long currentEpoch = epoch;
@@ -459,6 +492,9 @@ public final class ClientBridge {
         if (Boolean.getBoolean("expertbridge.lab"))
             LogUtils.getLogger().info("BRIDGE_VISUAL_RESYNC reloadMeshes={} cachedReferences={}",
                     reloadMeshes, inventory.size());
+        // Explicit resync is a request to repeat the authoritative snapshot.
+        lastInventory = null;
+        inventoryRefreshAt = 0;
         if (!sendInventory(inventory)) return false;
         send(new Wire.VisualResync(epoch));
         return true;
@@ -491,6 +527,8 @@ public final class ClientBridge {
             RESOURCE_READINESS.clear();
             visualReadinessBatches = false;
             ClientVisuals.reset(epoch);
+            NativeVisualMesh.discardStandby();
+            MeshCacheClient.discard();
             ClientAnimations.reset(epoch);
             ClientWorldVisuals.reset(epoch);
         ClientCameras.reset();
@@ -503,6 +541,7 @@ public final class ClientBridge {
         ClientAvatarFreeTouchInput.reset();
             visualAnnounced = false;
             visualInventoryDeadline = 0;
+            inventoryRefreshAt = 0;
             visualCrypto = null;
             pendingVisualCrypto = null;
         }
@@ -534,6 +573,9 @@ public final class ClientBridge {
     }
 
     public static void tick() {
+        NativeVisualMesh.expireStandby();
+        MeshCacheClient.expire();
+        ClientWorldVisuals.expireStandby();
         var minecraft = Minecraft.getInstance();
         if (minecraft.getConnection() == null) {
             if (state != ClientState.UNKNOWN) departure();
@@ -558,6 +600,7 @@ public final class ClientBridge {
         retryHello(now);
         // A cold or busy cache can publish its verified hashes after the channel is available.
         if (visualInventoryDeadline != 0 && now >= visualInventoryDeadline && active()) advertiseVisualInventory(List.of());
+        if (inventoryRefreshAt != 0 && now >= inventoryRefreshAt) refreshResourceInventory();
         showConsent(minecraft);
         INPUT.tick(minecraft, now);
         if (sender != null && active()) {
@@ -617,6 +660,7 @@ public final class ClientBridge {
         visualReadinessBatches = false;
         visualAnnounced = false;
         visualInventoryDeadline = 0;
+        inventoryRefreshAt = 0;
         visualCrypto = null;
         pendingVisualCrypto = null;
         ClientVisuals.reset(epoch);

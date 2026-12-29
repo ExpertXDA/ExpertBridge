@@ -1,7 +1,8 @@
 {
   "expertbridge.update.title": "ExpertBridge %s is available",
-  "expertbridge.update.description": "ExpertBridge will download the update from GitHub, keep a backup and restart Minecraft.",
-  "expertbridge.update.download": "Update and restart",
+  "expertbridge.update.description": "Backup saved before restarting Minecraft.",
+  "expertbridge.update.no_notes": "No release notes were provided.",
+  "expertbridge.update.download": "Update",
   "expertbridge.update.later": "Later",
   "expertbridge.update.progress": "Downloading ExpertBridge %s…",
   "expertbridge.update.failed": "ExpertBridge could not update",

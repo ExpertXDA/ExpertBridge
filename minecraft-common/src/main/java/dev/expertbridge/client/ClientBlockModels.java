@@ -55,6 +55,42 @@ public final class ClientBlockModels {
     private static volatile Long2ObjectOpenHashMap<BlockState> masks = NO_MASKS;
     private static final CarrierMaskIndex<BlockPos, BlockState> carrierMasks = new CarrierMaskIndex<>();
     private static final Map<Identifier, Boolean> availableModels = new HashMap<>();
+    private static final Map<Identifier, net.minecraft.world.item.BlockItem> nativeBlocks = new HashMap<>();
+    private static final Set<Identifier> ambiguousModels = new HashSet<>();
+
+    public static void registerNativeBlock(Identifier model, net.minecraft.world.item.BlockItem item) {
+        if (ambiguousModels.contains(model)) return;
+        if (nativeBlocks.putIfAbsent(model, item) != null) {
+            nativeBlocks.remove(model);
+            ambiguousModels.add(model);
+        }
+    }
+
+    /** The chunk and all outgoing interactions keep the authoritative carrier.
+     * Expose a local block only for a confirmed, single, matching projection. */
+    public static BlockState nativeState(ClientLevel level, BlockPos pos, BlockState carrier) {
+        if (nativeBlocks.isEmpty() || visible == 0 || !Minecraft.getInstance().isSameThread()) return carrier;
+        var projection = projectedCells.get(pos.asLong());
+        if (projection == null || projection.nextAtCell != null || projection.level() != level || projection.isRemoved()
+                || projection.presented == null || projection.shownModel == null) return carrier;
+        var template = projection.presented;
+        if (!template.replace() || carrier != template.carrier()) return carrier;
+        var item = nativeBlocks.get(template.model());
+        return item == null ? carrier : item.getBlock().defaultBlockState();
+    }
+
+    public static java.util.Optional<net.minecraft.world.level.block.Block> nativeBlockAt(ClientLevel level, BlockPos pos) {
+        if (level == null || pos == null) return java.util.Optional.empty();
+        var chunk = level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, false);
+        if (chunk == null) return java.util.Optional.empty();
+        var carrier = chunk.getBlockState(pos);
+        var state = nativeState(level, pos, carrier);
+        return state == carrier ? java.util.Optional.empty() : java.util.Optional.of(state.getBlock());
+    }
+
+    private static final dev.expertbridge.core.AvatarAssetCache<Template> templates =
+            new dev.expertbridge.core.AvatarAssetCache<>(512, 2 * 1024 * 1024);
+    private static String templateScope = "";
     private static final LongAdder suppressed = new LongAdder();
     private static final BlockPos.MutableBlockPos lightPosition = new BlockPos.MutableBlockPos();
     private static final Direction[] SIDES = Direction.values();
@@ -182,7 +218,8 @@ public final class ClientBlockModels {
                 if (model == null) {
                     access.bridge$item(ItemStack.EMPTY);
                 } else {
-                    var item = new ItemStack(Items.PAPER);
+                    var nativeBlock = presented == null ? null : nativeBlocks.get(presented.model());
+                    var item = new ItemStack(nativeBlock == null ? Items.PAPER : nativeBlock);
                     item.set(DataComponents.ITEM_MODEL, model);
                     access.bridge$item(item);
                 }
@@ -234,6 +271,16 @@ public final class ClientBlockModels {
     private ClientBlockModels() {}
 
     static Template decode(ClientLevel level, byte[] bytes) {
+        var scope = ClientBridge.cacheScope();
+        if (!scope.equals(templateScope)) {
+            templates.clear();
+            templateScope = scope;
+        }
+        String key = scope.isEmpty() ? null : dev.expertbridge.core.VisualMeshAssembly.sha256(bytes);
+        if (key != null) {
+            var cached = templates.get(key);
+            if (cached != null) return cached;
+        }
         var presentation = BlockModelCodec.decode(bytes);
         try {
             var carrier = BlockStateParser.parseForBlock(level.registryAccess().lookupOrThrow(Registries.BLOCK),
@@ -242,8 +289,10 @@ public final class ClientBlockModels {
             var clip = model.animation().map(animation -> Clip.compile(presentation.animationStart(), animation)).orElse(null);
             var details = model.details().stream().map(tier -> new Detail(tier.fromDistance() * tier.fromDistance(),
                     Identifier.parse(tier.itemModel().value()))).toList();
-            return new Template(carrier, Identifier.parse(model.itemModel().value()), nativeTransform(model.transform()),
+            var result = new Template(carrier, Identifier.parse(model.itemModel().value()), nativeTransform(model.transform()),
                     model.replaceCarrier(), clip, details, clip == null ? staticBounds(model.transform()) : null);
+            if (key != null && clip == null) templates.put(key, result, bytes.length + 512, ignored -> false, ignored -> {});
+            return result;
         } catch (CommandSyntaxException invalid) {
             throw new IllegalArgumentException("Unknown client carrier state", invalid);
         }
@@ -414,6 +463,11 @@ public final class ClientBlockModels {
             }
         }
         return availableModels.computeIfAbsent(template.model(), ClientVisuals::itemModelAvailable) ? template.model() : null;
+    }
+
+    static void expireTemplates() {
+        templates.clear();
+        templateScope = "";
     }
 
     static void reset(ClientLevel previousLevel) {

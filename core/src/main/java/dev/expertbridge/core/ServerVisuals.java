@@ -214,7 +214,7 @@ public final class ServerVisuals implements Visuals {
         if (!active.test(id)) return;
         var v = viewers.get(id);
         if (v == null || v.epoch != epoch) { v = new Viewer(); v.epoch = epoch; viewers.put(id, v); }
-        if (hashes.size() > 900 || hashes.stream().anyMatch(h -> h == null || !h.matches("[0-9a-f]{64}")))
+        if (hashes.size() > 900 || hashes.stream().anyMatch(h -> !MeshCacheWire.validDigest(h)))
             throw new IllegalArgumentException("Invalid cache inventory");
         v.cachedHashes.clear(); v.cachedHashes.addAll(hashes);
         v.cachedBundleHashes.clear(); v.cachedBundleHashes.addAll(hashes);
@@ -226,7 +226,7 @@ public final class ServerVisuals implements Visuals {
         thread();
         var v = viewers.get(id);
         if (v == null || v.epoch != epoch) { v = new Viewer(); v.epoch = epoch; viewers.put(id, v); }
-        if (hashes.size() > 900 || hashes.stream().anyMatch(h -> h == null || !h.matches("[0-9a-f]{64}")))
+        if (hashes.size() > 900 || hashes.stream().anyMatch(h -> !MeshCacheWire.validDigest(h)))
             throw new IllegalArgumentException("Invalid cache inventory");
         v.cachedBundleHashes.clear(); v.cachedBundleHashes.addAll(hashes);
         if (hashes.isEmpty()) resetResourceInventory(id,v);

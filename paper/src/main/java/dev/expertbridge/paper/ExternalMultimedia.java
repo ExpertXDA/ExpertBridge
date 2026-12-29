@@ -94,7 +94,7 @@ interface ExternalMultimedia extends AutoCloseable {
                         }
                         case MultimediaRouter.Delivery delivery -> {
                             if (!stopped.get() && router.canDeliver(id, this, delivery)) {
-                                try { send(delivery, VoicePcm.decode48k(delivery.publication().frame(), delivery.gain())); }
+                                try { send(delivery, VoicePcm.decode48k(delivery.publication().frame(), playbackGain(delivery))); }
                                 catch (Exception ignored) { }
                             }
                         }
@@ -108,6 +108,9 @@ interface ExternalMultimedia extends AutoCloseable {
             }
         }
 
+        float playbackGain(MultimediaRouter.Delivery delivery) {
+            return delivery.gain();
+        }
         abstract short[] decode(byte[] audio, boolean stereo) throws Exception;
         abstract void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception;
         abstract void release();

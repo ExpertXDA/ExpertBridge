@@ -1,7 +1,8 @@
 {
   "expertbridge.update.title": "Доступен ExpertBridge %s",
-  "expertbridge.update.description": "ExpertBridge скачает обновление с GitHub, сохранит предыдущую версию и перезапустит Minecraft.",
-  "expertbridge.update.download": "Обновить и перезапустить",
+  "expertbridge.update.description": "Копия сохранится. Игра перезапустится.",
+  "expertbridge.update.no_notes": "Автор пока не опубликовал список изменений.",
+  "expertbridge.update.download": "Обновить",
   "expertbridge.update.later": "Позже",
   "expertbridge.update.progress": "Скачивается ExpertBridge %s…",
   "expertbridge.update.failed": "Не удалось обновить ExpertBridge",

@@ -79,6 +79,7 @@ final class PaperBridgeUpdates implements AutoCloseable {
     }
 
     void join(Player player) {
+        clientMessages.announceVoiceVersion(player);
         if (installedPage != null) clientMessages.announceInstalled(player);
         if (notifyOperators && player.isOp() && available != null) report(player, available);
     }
@@ -179,6 +180,8 @@ final class PaperBridgeUpdates implements AutoCloseable {
         String title = russian ? "ExpertBridge " + found.version() + (staged ? " готов к установке при рестарте" : " доступен")
                 : "ExpertBridge " + found.version() + (staged ? " staged for the next restart" : " is available");
         link(sender, title, found.page());
+        found.notes().lines().map(String::strip).filter(line -> !line.isEmpty()).limit(4)
+                .forEach(line -> sender.sendMessage(line.length() <= 150 ? line : line.substring(0, 149) + "…"));
         if (!staged && found.asset() != null && updateFolder != null && sender.hasPermission(PERMISSION))
             sender.sendMessage("/expertbridge update install");
     }

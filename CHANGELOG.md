@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.1.0
+
+- On Paper, stock Simple Voice Chat and Plasmo Voice clients can connect before joining a call. Voice routing, microphone permission and audience checks still apply. The native adapters support separate public hosts and UDP ports. Existing installations can keep the official voice plugins in AUTO mode.
+- Preserve active voice capture across resource loading overlays. Opening a new microphone session still requires a normal game screen.
+- Reuse validated geometry, textures and visual programs on reconnect. Coalesce repeated cache announcements and avoid repeated preparation scans on idle frames.
+- Fabric reads `config/expertbridge/native-catalog.tsv` before registries freeze. Paper exports this file under `plugins/ExpertBridge`. JEI and creative previews use the local IDs. Standard inventory packets retain the carrier stack. Client world queries can identify mapped blocks and mobs when the server presentation is active.
+- Paper protects marked items from vanilla trading, crafting and several other material uses. The new CustomBiomes service reads registered datapack biomes and updates loaded chunks.
+- The update dialog displays GitHub release notes. Configure `multimedia.voice-join-version` to show a clickable voice requirement on admission.
+- A compatible server can provide a local crosshair policy for player names. The client checks the target and occlusion each frame.
+
 ## 5.0.5
 
 - Radial menus can display a different PNG for each sector. Hover to enlarge and highlight the icon and read its caption below the wheel. Release the binding to select. Missing textures fall back to the sector label.

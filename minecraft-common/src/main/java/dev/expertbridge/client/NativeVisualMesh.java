@@ -102,6 +102,9 @@ public final class NativeVisualMesh {
     private static final LongAdder textureDecodes = new LongAdder();
 
     private static final Map<ActionId, Loaded> loaded = new HashMap<>();
+    private static final Map<ActionId, Loaded> standby = new LinkedHashMap<>();
+    private static String standbyScope = "";
+    private static long standbyUntil, standbyHits;
     private static final Set<ActionId> failed = new HashSet<>();
     private record Face(VisualMesh.Vertex a, VisualMesh.Vertex b, VisualMesh.Vertex c, Vector3f normal) {}
     record Geometry(List<Face> faces, Vector3fc[] extents, double radius) {}
@@ -121,7 +124,8 @@ public final class NativeVisualMesh {
     private static final int MAX_RESIDENT_MESHES = 640;
     private static final Map<String, Catalog> catalogs = new LinkedHashMap<>();
     private record Catalog(Map<ActionId, VisualMesh.Asset> meshes, CompletableFuture<Void> ready, long expires,
-                           java.util.function.BiConsumer<Integer, Integer> progress) {}
+                           java.util.function.BiConsumer<Integer, Integer> progress,
+                           java.util.ArrayDeque<VisualMesh.Asset> waiting) {}
     private static final Map<ActionId, Pending> pending = new LinkedHashMap<>();
     private static final Executor prepareWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(MAX_PENDING), runnable -> {
@@ -163,16 +167,50 @@ public final class NativeVisualMesh {
         catalogIds = retainedDynamicIds = Set.of();
         catalogWarmupPending = false;
         cancelled.forEach(catalog -> catalog.ready().completeExceptionally(new IllegalStateException("Expired visual session")));
-        textures.clear(NativeVisualMesh::dispose);
+        var scope = ClientBridge.cacheScope();
+        if (!scope.isEmpty()) {
+            if (!scope.equals(standbyScope)) discardStandby();
+            standbyScope = scope;
+            standbyUntil = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+            for (var entry : loaded.entrySet()) {
+                var previous = standby.put(entry.getKey(), entry.getValue());
+                if (previous != null) releaseLoaded(previous);
+            }
+        } else {
+            loaded.values().forEach(NativeVisualMesh::releaseLoaded);
+        }
         loaded.clear();
         pending.values().forEach(NativeVisualMesh::abandon);
         pending.clear();
-        geometryBytes = pendingBytes = 0;
-        geometry.clear();
-        geometryOwners.clear();
-        clips.clear();clipRadii.clear();
+        pendingBytes = 0;
         MeshMaterials.clear();
         failed.clear();
+    }
+
+    static void expireStandby() {
+        if (!standby.isEmpty() && (System.nanoTime() >= standbyUntil
+                || ClientBridge.active() && !standbyScope.equals(ClientBridge.cacheScope()))) discardStandby();
+    }
+
+    static void discardStandby() {
+        standby.values().forEach(NativeVisualMesh::releaseLoaded);
+        standby.clear();
+        standbyScope = "";
+    }
+
+    private static boolean restore(VisualMesh.Asset asset) {
+        if (standby.isEmpty()) return false;
+        expireStandby();
+        if (!ClientBridge.active()) return false;
+        var saved = standby.remove(asset.id());
+        if (saved == null) return false;
+        if (!saved.matches(asset)) {
+            releaseLoaded(saved);
+            return false;
+        }
+        loaded.put(asset.id(), saved);
+        standbyHits++;
+        return true;
     }
 
     private static Set<ActionId> catalogIds = Set.of();
@@ -233,7 +271,8 @@ public final class NativeVisualMesh {
     }
 
     public static Map<String, Long> diagnostics() {
-        return Map.ofEntries(Map.entry("meshTextures", (long) textures.size()),
+        return Map.ofEntries(Map.entry("standbyMeshes", (long) standby.size()), Map.entry("standbyHits", standbyHits),
+                Map.entry("meshTextures", (long) textures.size()),
                 Map.entry("meshAssets", (long) loaded.size()), Map.entry("meshGeometryCache", (long) geometry.size()),
                 Map.entry("meshGeometryBytes", geometryBytes), Map.entry("meshTextureBytes", (long) textures.bytes()),
                 Map.entry("meshPending", (long) pending.size()), Map.entry("meshPendingBytes", pendingBytes),
@@ -250,6 +289,7 @@ public final class NativeVisualMesh {
     static Draw resolve(VisualMesh.Asset asset, String key, double distanceSquared) {
         if (failed.contains(asset.id())) return null;
         var cached = loaded.get(asset.id());
+        if (cached == null && restore(asset)) cached = loaded.get(asset.id());
         if (cached == null) {
             schedule(asset);
             return null;
@@ -263,8 +303,10 @@ public final class NativeVisualMesh {
 
     private static void schedule(VisualMesh.Asset asset, boolean requireTexture) {
         if (pending.containsKey(asset.id()) || pending.size() >= MAX_PENDING) return;
+        if (restore(asset)) return;
         if (loaded.size() + pending.size() >= MAX_RESIDENT_MESHES) return;
         long bytes = asset.parts().stream().mapToLong(part -> 192L + 48L * part.vertices().size() + 96L * part.triangles().size()).sum();
+        if (geometryBytes + pendingBytes + bytes > GEOMETRY_BUDGET) discardStandby();
         if (geometryBytes + pendingBytes + bytes > GEOMETRY_BUDGET) return;
         var result = new CompletableFuture<Prepared>();
         try {
@@ -300,7 +342,7 @@ public final class NativeVisualMesh {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Mesh catalog pin limit"));
         }
         var warmup = new Catalog(Collections.unmodifiableMap(assets), new CompletableFuture<>(),
-                System.nanoTime() + 45_000_000_000L, progress);
+                System.nanoTime() + 45_000_000_000L, progress, new java.util.ArrayDeque<>(assets.values()));
         var replaced = catalogs.put(namespace, warmup);
         updateCatalogIds();
         catalogWarmupPending = true;
@@ -329,18 +371,26 @@ public final class NativeVisualMesh {
             Catalog catalog = item.getValue();
             if (catalog.ready().isDone()) continue;
             boolean failedWarmup = false;
-            int count = 0;
-            for (var mesh : catalog.meshes().values()) {
+            // Only inspect unfinished work. A ready mesh is pinned by catalogIds until
+            // this catalog is replaced or released, so its geometry cannot disappear.
+            var waiting = catalog.waiting();
+            int previous = waiting.size();
+            int remaining = previous;
+            while (remaining-- > 0) {
+                var mesh = waiting.removeFirst();
                 var resident = loaded.get(mesh.id());
-                if (failed.contains(mesh.id()) || resident != null && resident.source() != mesh && !resident.source().equals(mesh)) {
+                if (failed.contains(mesh.id()) || resident != null && !resident.matches(mesh)) {
                     failedWarmup = true;
                     break;
                 }
-                if (resident != null) count++;
-                else schedule(mesh);
+                if (resident != null) continue;
+                waiting.addLast(mesh);
+                if (pending.size() >= MAX_PENDING) break;
+                schedule(mesh);
             }
-            if (!catalog.meshes().isEmpty()) catalog.progress().accept(count, catalog.meshes().size());
-            if (count == catalog.meshes().size() && !failedWarmup) {
+            if (previous != waiting.size() && !failedWarmup)
+                catalog.progress().accept(catalog.meshes().size() - waiting.size(), catalog.meshes().size());
+            if (waiting.isEmpty() && !failedWarmup) {
                 catalog.ready().complete(null);
             } else if (failedWarmup || now - catalog.expires() >= 0) {
                 catalogs.remove(item.getKey(), catalog);
@@ -397,6 +447,7 @@ public final class NativeVisualMesh {
                     return true;
                 }
                 if (lease == null) {
+                    if (textures.bytes() + bytes > 16 * 1024 * 1024 || textures.size() >= 128) discardStandby();
                     prepared = null; // upload owns the image even when it fails
                     lease = textures.acquire(candidate.hash(), bytes, () -> upload(candidate));
                     if (lease == null) candidate.close(); // pool admission refused the upload

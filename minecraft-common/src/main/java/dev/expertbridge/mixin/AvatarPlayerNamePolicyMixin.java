@@ -15,6 +15,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class AvatarPlayerNamePolicyMixin {
  @Inject(method="submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/CameraRenderState;)V",at=@At("HEAD"),cancellable=true)
  private void bridge$playerNamePolicy(AvatarRenderState state,PoseStack poses,SubmitNodeCollector collector,CameraRenderState camera,CallbackInfo ci){
-  if(ClientAvatarRuntime.frame(state)!=null && AvatarNamePolicy.suppress(true,state.isInvisible,ClientAvatars.profile(state)))ci.cancel();
+  if(ClientLookNames.hide(state.id) || ClientAvatarRuntime.frame(state)!=null && AvatarNamePolicy.suppress(true,state.isInvisible,ClientAvatars.profile(state)))ci.cancel();
  }
 }

@@ -36,12 +36,15 @@ final class ClientReleaseCheck {
     private static final int MAX_INVENTORY_BYTES = 64 * 1024;
     private static final int MAX_JAR_BYTES = 128 * 1024 * 1024;
 
-    record Offer(String version, Asset jar, String loader, String minecraft) {
+    record Offer(String version, Asset jar, String loader, String minecraft, String notes) {
+        Offer(String version, Asset jar, String loader, String minecraft) {
+            this(version, jar, loader, minecraft, "");
+        }
         URI download() { return jar.download(); }
         String sha256() { return jar.digest().substring(7); }
     }
     record Asset(String name, String digest, URI download, int bytes) {}
-    record Candidate(String version, Asset jar, Asset inventory) {}
+    record Candidate(String version, Asset jar, Asset inventory, String notes) {}
 
     private ClientReleaseCheck() {}
 
@@ -71,7 +74,7 @@ final class ClientReleaseCheck {
         if (assets == null || !assets.isJsonArray()) return Optional.empty();
         var jar = uniqueAsset(assets, tag, jarName);
         var inventory = uniqueAsset(assets, tag, "INVENTORY.json");
-        return jar != null && inventory != null ? Optional.of(new Candidate(version, jar, inventory)) : Optional.empty();
+        return jar != null && inventory != null ? Optional.of(new Candidate(version, jar, inventory, dev.expertbridge.core.ReleaseNotes.plain(string(release, "body")))) : Optional.empty();
     }
 
     static Optional<Offer> verifyInventory(String body, Candidate candidate, String loader, String minecraft) {
@@ -82,7 +85,7 @@ final class ClientReleaseCheck {
         var jar = jars == null ? null : object(jars.get(loader));
         if (jar == null || !candidate.jar().name().equals(string(jar, "file"))
                 || !candidate.jar().digest().equals("sha256:" + string(jar, "sha256"))) return Optional.empty();
-        return Optional.of(new Offer(candidate.version(), candidate.jar(), loader, minecraft));
+        return Optional.of(new Offer(candidate.version(), candidate.jar(), loader, minecraft, candidate.notes()));
     }
 
     private static Asset uniqueAsset(JsonElement assets, String tag, String name) {

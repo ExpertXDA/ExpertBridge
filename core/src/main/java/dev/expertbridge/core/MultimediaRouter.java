@@ -26,7 +26,12 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
     private static final long WINDOW = 1_000_000_000L;
 
     public record Delivery(UUID channel, Publication publication, Category category,
-                           float gain, Position position, long revision, long audienceRevision) { }
+                           float gain, Position position, long revision, long audienceRevision,
+                           float radius, float sourceGain) {
+        public boolean playerSpeech() {
+            return category == Category.SPEECH && position != null && publication.player() != null;
+        }
+    }
 
     public record ExternalVoiceRoom(UUID channel, String owner, Provider provider, boolean sharing) { }
 
@@ -226,6 +231,14 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
             if (channel.policy.format().medium() == Medium.AUDIO
                     && channel.members.keySet().stream().anyMatch(changed::contains)) channel.revision++;
         }
+    }
+
+    /** Used by stock voice menus. A connected transport alone does not grant access. */
+    public synchronized boolean hasVoiceEndpoint(UUID player) {
+        var state = players.get(player);
+        if (state == null) return false;
+        var endpoint = state.endpoints.get(Medium.AUDIO);
+        return endpoint != null && endpoint.ready();
     }
 
     public synchronized boolean voiceAudienceAllows(UUID source, UUID receiver) {
@@ -934,7 +947,8 @@ public final class MultimediaRouter implements Multimedia, AutoCloseable {
                     boolean adapt = publication.frame().format() == Format.PCM_48K_MONO && !endpoint.supportsPcm48();
                     if (adapt && legacy == null) legacy = legacyAudio(publication);
                     endpoint.offer(new Delivery(this.id, adapt ? legacy : publication, policy.category(), gain,
-                            policy.routing() == Routing.SPATIAL ? position : null, revision, audience.revision()));
+                            policy.routing() == Routing.SPATIAL ? position : null, revision, audience.revision(),
+                            (float) policy.radius(), policy.gain()));
                 }
             }
         }
