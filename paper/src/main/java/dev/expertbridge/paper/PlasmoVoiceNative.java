@@ -145,11 +145,11 @@ final class PlasmoVoiceNative implements ExternalMultimedia, Listener {
                         UUID stream = MultimediaData.readId(in);
                         var delivery = link.announced.get(stream);
                         if (delivery == null || !router.canDeliver(id, link, delivery)) return;
-                        if (delivery.playerSpeech()) {
+                        if (delivery.publication().player() != null) {
                             var speaker = Bukkit.getPlayer(delivery.publication().player());
                             if (speaker == null || !player.canSee(speaker)) return;
                             payloads.send(player, PlasmoWire.CHANNEL,
-                                    PlasmoWire.source(stream, speaker.getUniqueId(), speaker.getName()));
+                                    PlasmoWire.source(stream, speaker.getUniqueId(), speaker.getName(), delivery.playerSpeech()));
                         } else payloads.send(player, PlasmoWire.CHANNEL, PlasmoWire.source(stream));
                     }
                 }

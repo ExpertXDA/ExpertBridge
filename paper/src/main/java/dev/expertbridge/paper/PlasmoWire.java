@@ -104,13 +104,13 @@ final class PlasmoWire {
     }
 
     static byte[] source(UUID stream) throws IOException {
-        return source(stream, null, null);
+        return source(stream, null, null, false);
     }
 
-    static byte[] source(UUID stream, UUID speaker, String nickname) throws IOException {
+    static byte[] source(UUID stream, UUID speaker, String nickname, boolean spatial) throws IOException {
         return encode(out -> {
             out.writeByte(SOURCE);
-            out.writeUTF(speaker == null ? "DIRECT" : "PLAYER");
+            out.writeUTF(spatial ? "PLAYER" : "DIRECT");
             out.writeUTF("expertbridge");
             MultimediaData.writeId(out, stream);
             out.writeBoolean(false);
@@ -120,12 +120,19 @@ final class PlasmoWire {
             out.writeInt(0);
             out.writeBoolean(false);
             MultimediaData.writeId(out, LINE);
-            out.writeBoolean(speaker != null);
+            out.writeBoolean(spatial);
             out.writeInt(0);
-            if (speaker != null) {
+            if (spatial) {
                 new PlayerInfo(speaker, nickname, false, false).write(out);
             } else {
-                out.writeBoolean(false);
+                // Direct audio is non-positional, but Plasmo uses its sender profile
+                // for the listener's per-player volume and mute controls.
+                out.writeBoolean(speaker != null);
+                if (speaker != null) {
+                    MultimediaData.writeId(out, speaker);
+                    out.writeUTF(nickname);
+                    out.writeInt(0); // No profile properties.
+                }
                 out.writeBoolean(false);
                 out.writeBoolean(true);
             }

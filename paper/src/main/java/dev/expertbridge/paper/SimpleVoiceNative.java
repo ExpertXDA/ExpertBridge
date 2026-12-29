@@ -43,6 +43,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
 
     private final BridgePlugin plugin;
     private final MultimediaRouter router;
+    private final SimpleVoiceSequences sequences = new SimpleVoiceSequences();
     private final String bind;
     private final int port;
     private final String publicHost;
@@ -212,6 +213,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
     }
 
     @Override public void playerGone(UUID id) {
+        sequences.remove(id);
         if (groups != null) groups.reset(id);
         requested.remove(id);
         disabled.remove(id);
@@ -220,6 +222,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
     }
 
     @Override public void close() {
+        sequences.clear();
         if (groups != null) groups.close();
         var relay = socket;
         socket = null;
@@ -240,10 +243,12 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         volatile boolean checked, canSpeak, canListen;
         private long packetWindow, sequence = -1;
         private int packetCount;
+        private final SimpleVoiceSequences.Receiver outgoing;
         private OpusDecoder decoder;
 
         NativeLink(UUID id, DatagramSocket socket, java.net.InetAddress gameAddress) {
             super(id, SimpleVoiceNative.this.router, Provider.SIMPLE_VOICE_CHAT);
+            outgoing = sequences.receiver(id);
             this.socket = socket;
             this.gameAddress = gameAddress;
             random.nextBytes(key);
@@ -331,13 +336,14 @@ final class SimpleVoiceNative implements ExternalMultimedia {
         @Override void send(MultimediaRouter.Delivery delivery, short[] samples) throws Exception {
             if (!canListen || !ready() || disabled.contains(id)) return;
             var publication = delivery.publication();
-            var key = new StreamKey(delivery);
+            var key = StreamKey.simpleVoice(delivery);
             var stream = streams.get(key);
             if (stream == null) {
                 if (streams.size() >= 32) streams.pollFirstEntry();
                 var encoder = new OpusEncoder(48_000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
                 encoder.setBitrate(32_000);
-                stream = new PlaybackStream<>(UUID.randomUUID(), encoder);
+                UUID channelId = publication.player() != null ? publication.player() : UUID.randomUUID();
+                stream = new PlaybackStream<>(channelId, encoder);
                 streams.put(key, stream);
             }
             var coded = new byte[MAX_OPUS];
@@ -349,7 +355,7 @@ final class SimpleVoiceNative implements ExternalMultimedia {
             MultimediaData.writeId(out, publication.source());
             writeSize(out, size);
             out.write(coded, 0, size);
-            out.writeLong(stream.nextSequence());
+            out.writeLong(outgoing.next(stream.channel));
             if (delivery.playerSpeech()) out.writeFloat(delivery.radius());
             out.writeByte(0);
             if (router.canDeliver(id, this, delivery)) send(bytes.toByteArray());

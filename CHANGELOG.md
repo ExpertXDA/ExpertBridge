@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.1.1
+
+- Simple Voice Chat applies each listener's player volume and mute settings to forwarded speech. Audio sequence numbers survive switching away from SVC and back during an ExpertChat call.
+- Plasmo Voice receives the speaker profile in private calls so per-player volume and mute apply to direct audio.
+- Paper-side fixes use the existing wire protocol. Fabric, Forge and NeoForge clients remain compatible with servers on 5.1.0.
+
 ## 5.1.0
 
 - On Paper, stock Simple Voice Chat and Plasmo Voice clients can connect before joining a call. Voice routing, microphone permission and audience checks still apply. The native adapters support separate public hosts and UDP ports. Existing installations can keep the official voice plugins in AUTO mode.

@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin {
     private final MultimediaRouter router;
+    private final SimpleVoiceSequences sequences = new SimpleVoiceSequences();
     private final Map<UUID, SimpleLink> links = new ConcurrentHashMap<>();
     private final boolean packetFactory;
     private volatile VoicechatServerApi api;
@@ -104,7 +105,10 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
         return link;
     }
 
+    @Override public void playerGone(UUID id) { sequences.remove(id); }
+
     @Override public void close() {
+        sequences.clear();
         closed = true;
         api = null;
         links.values().forEach(Link::close);
@@ -120,10 +124,12 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
     private final class SimpleLink extends Link {
         private final VoicechatServerApi service;
         private final LinkedHashMap<StreamKey, SimpleStream> encoders = new LinkedHashMap<>(16, .75f, true);
+        private final SimpleVoiceSequences.Receiver outgoing;
         private OpusDecoder decoder;
 
         SimpleLink(UUID id, VoicechatServerApi service) {
             super(id, SimpleVoiceMultimedia.this.router, Provider.SIMPLE_VOICE_CHAT);
+            outgoing = sequences.receiver(id);
             this.service = service;
         }
 
@@ -142,11 +148,11 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             var receiver = service.getConnectionOf(id);
             if (!active(receiver) || receiver.isDisabled()) return;
             var publication = delivery.publication();
-            var key = new StreamKey(delivery);
+            var key = StreamKey.simpleVoice(delivery);
             var stream = encoders.get(key);
             if (stream == null) {
                 if (encoders.size() >= 32) encoders.pollFirstEntry().getValue().close();
-                UUID channelId = UUID.randomUUID();
+                UUID channelId = publication.player() != null ? publication.player() : UUID.randomUUID();
                 StaticAudioChannel legacyChannel = null;
                 if (!packetFactory) {
                     legacyChannel = service.createStaticAudioChannel(channelId);
@@ -167,12 +173,12 @@ final class SimpleVoiceMultimedia implements ExternalMultimedia, VoicechatPlugin
             if (delivery.playerSpeech()) {
                 var packet = service.createPacket().entitySoundPacketBuilder().channelId(playback.channel)
                         .sender(publication.player()).entityUuid(publication.player()).whispering(false)
-                        .distance(delivery.radius()).opusEncodedData(encoded).sequenceNumber(playback.nextSequence()).build();
+                        .distance(delivery.radius()).opusEncodedData(encoded).sequenceNumber(outgoing.next(playback.channel)).build();
                 service.sendEntitySoundPacketTo(receiver, packet);
                 return;
             }
             var packet = service.createPacket().staticSoundPacketBuilder().channelId(playback.channel)
-                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(playback.nextSequence()).build();
+                    .sender(publication.source()).opusEncodedData(encoded).sequenceNumber(outgoing.next(playback.channel)).build();
             service.sendStaticSoundPacketTo(receiver, packet);
         }
 

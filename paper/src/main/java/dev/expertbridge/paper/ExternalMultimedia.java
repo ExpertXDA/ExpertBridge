@@ -7,7 +7,9 @@ import dev.expertbridge.api.Multimedia.Medium;
 import dev.expertbridge.api.Multimedia.Provider;
 import dev.expertbridge.core.MultimediaRouter;
 import dev.expertbridge.core.VoicePcm;
+import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -21,8 +23,38 @@ interface ExternalMultimedia extends AutoCloseable {
     @Override void close();
 
     record StreamKey(UUID channel, UUID source) {
+        // SVC looks up the listener's player volume by audio channel UUID.
+        // Keep one sequence per speaker across calls, groups and proximity.
+        static StreamKey simpleVoice(MultimediaRouter.Delivery delivery) {
+            UUID speaker = delivery.publication().player();
+            return speaker == null ? new StreamKey(delivery) : new StreamKey(speaker, speaker);
+        }
+
         StreamKey(MultimediaRouter.Delivery delivery) {
             this(delivery.channel(), delivery.publication().source());
+        }
+    }
+
+    /** SVC keeps the channel open across transport switches and discards older sequence numbers. */
+    final class SimpleVoiceSequences {
+        private final ConcurrentHashMap<UUID, Receiver> receivers = new ConcurrentHashMap<>();
+
+        Receiver receiver(UUID id) {
+            return receivers.computeIfAbsent(id, ignored -> new Receiver());
+        }
+
+        void remove(UUID id) { receivers.remove(id); }
+        void clear() { receivers.clear(); }
+
+        static final class Receiver {
+            private final LinkedHashMap<UUID, Long> next = new LinkedHashMap<>(16, .75f, true);
+
+            synchronized long next(UUID channel) {
+                long sequence = next.getOrDefault(channel, 0L);
+                next.put(channel, sequence + 1);
+                if (next.size() > 128) next.pollFirstEntry();
+                return sequence;
+            }
         }
     }
 
